@@ -193,7 +193,9 @@ describe('product tax class', () => {
 
       const edited = await h.adapter.updateProduct(String(created!.id), { basePrice: 6 });
       expect(edited!.taxClassId).toBe(cls.id);
-      expect((await h.adapter.getAllProducts({ q: `${mark}-5010` })).products[0].taxClassId).toBe(cls.id);
+      const listed = (await h.adapter.getAllProducts({ q: `${mark}-5010` })).products;
+      // Earlier tests in this file leave products with the same barcode, so pick this one by id.
+      expect(listed.find((p) => p.id === created!.id)?.taxClassId).toBe(cls.id);
 
       const cleared = await h.adapter.updateProduct(String(created!.id), { taxClassId: null });
       expect(cleared!.taxClassId).toBeNull();
