@@ -27,3 +27,7 @@ Optional tip step at checkout. Off by default.
 ## Not included
 
 Tip pooling and payout are out of scope. Check your local rules on how tips must be recorded and paid out.
+
+## Refunds
+
+A return refunds the tip in proportion to the value returned (`tip x returned value / order value`, cumulative across returns). The last return takes the rounding remainder, so all refunds together never exceed the tip taken. The tip refund is part of the return's total and is stored on the return as `tip_cents`.
