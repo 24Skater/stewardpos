@@ -152,6 +152,8 @@ export function mapOrderRow(order: DbRow): DbRow {
     discountTotal: centsToDollars(order.discount_total_cents),
     taxTotal: centsToDollars(order.tax_total_cents),
     total: centsToDollars(order.total_cents),
+    tip: centsToDollars(order.tip_cents ?? 0),
+    tipCents: Number(order.tip_cents ?? 0),
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -1195,8 +1197,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1217,7 +1219,8 @@ export class SQLiteAdapter {
           order.registerId ?? null,
           order.cashierUserId ?? null,
           order.drawerSessionId ?? null,
-          order.overrideByUserId ?? null
+          order.overrideByUserId ?? null,
+          toCents(Number(order.tip || 0))
         );
 
       const createdOrder = this.db
@@ -4511,7 +4514,8 @@ export class SQLiteAdapter {
              COALESCE(SUM(subtotal_cents), 0) as gross,
              COALESCE(SUM(discount_total_cents), 0) as discounts,
              COALESCE(SUM(tax_total_cents), 0) as tax,
-             COALESCE(SUM(total_cents), 0) as net
+             COALESCE(SUM(total_cents - tip_cents), 0) as net,
+             COALESCE(SUM(tip_cents), 0) as tips
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}`
         )
@@ -4523,6 +4527,7 @@ export class SQLiteAdapter {
         discounts: centsToDollars(row.discounts ?? 0),
         tax: centsToDollars(row.tax ?? 0),
         net: centsToDollars(row.net ?? 0),
+        tips: centsToDollars(row.tips ?? 0),
       };
     } catch (error) {
       logger.error('Error getting sales totals:', error);
@@ -4543,7 +4548,7 @@ export class SQLiteAdapter {
              strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') as date,
              COUNT(*) as order_count,
              COALESCE(SUM(subtotal_cents), 0) as gross,
-             COALESCE(SUM(total_cents), 0) as net
+             COALESCE(SUM(total_cents - tip_cents), 0) as net
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}
            GROUP BY 1
@@ -4758,7 +4763,7 @@ export class SQLiteAdapter {
              COALESCE(SUM(o.subtotal_cents), 0) as gross,
              COALESCE(SUM(o.discount_total_cents), 0) as discounts,
              COALESCE(SUM(o.tax_total_cents), 0) as tax,
-             COALESCE(SUM(o.total_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
            FROM registers r
            JOIN locations l ON l.id = r.location_id
            JOIN orders o ON o.register_id = r.id
@@ -4814,7 +4819,7 @@ export class SQLiteAdapter {
              COALESCE(u.name, 'Unknown') as cashier_name,
              COUNT(*) as order_count,
              COALESCE(SUM(o.subtotal_cents), 0) as gross,
-             COALESCE(SUM(o.total_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
            FROM orders o
            LEFT JOIN users u ON u.id = o.cashier_user_id
            WHERE o.created_at >= ? AND o.created_at <= ?${clause}
@@ -4870,7 +4875,7 @@ export class SQLiteAdapter {
              l.name as location_name,
              COUNT(DISTINCT o.register_id) as register_count,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.total_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
            FROM locations l
            JOIN registers r ON r.location_id = l.id
            JOIN orders o ON o.register_id = r.id

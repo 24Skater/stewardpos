@@ -18,6 +18,7 @@ import {
 } from '../../services/discountPricing';
 import { cardPortion, cashPortion, singleTender, validateTender } from '../../services/tender';
 import { priceCart as priceCartService, type CartLine } from '../../services/cartPricing';
+import { tipRequestSchema, type TipRequest } from '../../services/tips';
 
 const router = Router();
 
@@ -115,6 +116,7 @@ const quoteSchema = z.object({
     )
     .min(1),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
+  tip: tipRequestSchema.optional(),
 });
 
 const createOrderSchema = z.object({
@@ -124,6 +126,7 @@ const createOrderSchema = z.object({
   taxTotal: z.number().min(0).default(0),
   total: z.number().min(0).optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
+  tip: tipRequestSchema.optional(),
   paymentMethod: z.string(),
   /** Cash handed over. The server computes the change and rejects a shortfall. */
   cashTendered: z.number().min(0).optional(),
@@ -257,12 +260,15 @@ router.get('/:id', requirePermission('orders', 'read'), async (req: AuthRequest,
 function priceCart(
   req: AuthRequest,
   items: CartLine[],
-  appliedDiscounts: AppliedDiscountRequest[]
+  appliedDiscounts: AppliedDiscountRequest[],
+  tip?: TipRequest
 ) {
-  return priceCartService(items, appliedDiscounts, {
-    actingUserId: req.user?.id,
-    mayGrantManualDiscount: grantsManualDiscount(req),
-  });
+  return priceCartService(
+    items,
+    appliedDiscounts,
+    { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
+    tip
+  );
 }
 
 /**
@@ -271,8 +277,8 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts } = quoteSchema.parse(req.body);
-    const priced = await priceCart(req, items, appliedDiscounts);
+    const { items, appliedDiscounts, tip } = quoteSchema.parse(req.body);
+    const priced = await priceCart(req, items, appliedDiscounts, tip);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -364,7 +370,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       );
     }
 
-    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts);
+    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts, orderData.tip);
 
     // A discount whose catalog entry demands approval, or whose amount blew
     // past `approval_threshold` (migration 004, unenforced until now), needs

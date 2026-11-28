@@ -67,6 +67,16 @@ describe('ReceiptDialog figures', () => {
     expect(within(dialog).getByText('Sticker').parentElement).toHaveTextContent('$1.50');
   });
 
+  it('shows a separate Tip line only when there is a tip', () => {
+    const { dialog } = renderReceipt({ tip: 3 });
+    expect(within(dialog).getByText('Tip').parentElement).toHaveTextContent('$3.00');
+  });
+
+  it('omits the Tip line without a tip', () => {
+    const { dialog } = renderReceipt();
+    expect(within(dialog).queryByText('Tip')).not.toBeInTheDocument();
+  });
+
   it('shows subtotal, tax and total, and a discount only when there is one', () => {
     const { dialog } = renderReceipt({ discount: 0 });
 

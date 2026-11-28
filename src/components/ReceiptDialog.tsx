@@ -42,6 +42,7 @@ interface ReceiptDialogProps {
   total: number;
   subtotal?: number;
   tax?: number;
+  tip?: number;
   discount?: number;
   paymentMethod?: string;
   authCode?: string;
@@ -55,6 +56,7 @@ export default function ReceiptDialog({
   total,
   subtotal = 0,
   tax = 0,
+  tip = 0,
   discount = 0,
   paymentMethod = 'cash',
   authCode,
@@ -213,6 +215,12 @@ export default function ReceiptDialog({
               <span>Tax</span>
               <span>${tax.toFixed(2)}</span>
             </div>
+            {tip > 0 && (
+              <div className="total-line flex justify-between">
+                <span>Tip</span>
+                <span>${tip.toFixed(2)}</span>
+              </div>
+            )}
             <div className="grand-total flex justify-between font-bold text-base border-t border-dashed pt-2 mt-2">
               <span>TOTAL</span>
               <span>${total.toFixed(2)}</span>

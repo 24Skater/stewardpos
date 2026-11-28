@@ -46,6 +46,8 @@ export interface SalesSummary {
   tax: number;
   /** What was charged: `gross - discounts + tax`. */
   net: number;
+  /** Tips collected, never part of `net`. */
+  tips?: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   netAfterRefunds: number;

@@ -111,6 +111,12 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
           <span>Tax:</span>
           <span>${order.taxTotal.toFixed(2)}</span>
         </div>
+        {(order.tip ?? 0) > 0 && (
+          <div className="flex justify-between">
+            <span>Tip:</span>
+            <span>${(order.tip ?? 0).toFixed(2)}</span>
+          </div>
+        )}
         <div className="flex justify-between font-bold text-base border-t border-black pt-1 mt-1">
           <span>TOTAL:</span>
           <span>${order.total.toFixed(2)}</span>

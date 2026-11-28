@@ -171,6 +171,30 @@ describe('tender', () => {
   });
 });
 
+describe('tips', () => {
+  it('tenders and gives change against the total including the tip', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0, features: { tips: true } });
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Cash', tip: { presetBps: 2000 }, cashTendered: 30 });
+
+    expect(response.status).toBe(201);
+    expect(stored()).toMatchObject({ tip: 4, total: 24, changeGiven: 6 });
+    expect(stored().payments).toEqual([{ method: 'cash', amount: 24 }]);
+  });
+
+  it('refuses a tip while the feature is off', async () => {
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Cash', tip: { amountCents: 100 } });
+
+    expect(response.status).toBe(400);
+    expect(createOrder).not.toHaveBeenCalled();
+  });
+});
+
 describe('cash and change', () => {
   it('records what was tendered and what came back', async () => {
     await request(app)

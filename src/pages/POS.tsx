@@ -29,6 +29,8 @@ import { getDeviceToken, getSelectedRegisterId, subscribeToSelectedRegisterId } 
 import { ApiClientError } from "@/lib/api-client";
 import { SHIFT_REQUIRED, OVERRIDE_REQUIRED } from "@/lib/register-error-codes";
 import type { OverrideAction, EmvReceipt } from "@/lib/api";
+import TipSelector from "@/components/TipSelector";
+import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
 import type { AppliedDiscount } from "@/lib/register-math";
 import {
@@ -262,6 +264,7 @@ export default function POS() {
   const [barcodeInput, setBarcodeInput] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [tip, setTip] = useState<TipRequest | null>(null);
   const [customerEmail, setCustomerEmail] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   // A picked customer wins over a typed email; orders link to customers by email/phone.
@@ -277,6 +280,7 @@ export default function POS() {
   const [lastOrderTotal, setLastOrderTotal] = useState(0);
   const [lastOrderSubtotal, setLastOrderSubtotal] = useState(0);
   const [lastOrderTax, setLastOrderTax] = useState(0);
+  const [lastOrderTip, setLastOrderTip] = useState(0);
   const [lastOrderDiscount, setLastOrderDiscount] = useState(0);
   const [lastOrderPaymentMethod, setLastOrderPaymentMethod] = useState("");
   const [lastOrderItems, setLastOrderItems] = useState<CartItem[]>([]);
@@ -435,15 +439,24 @@ export default function POS() {
 
   const calculateTotals = () => totalsOf(cart, appliedDiscounts, taxRate);
 
+  const tipsEnabled = settings?.features?.tips === true;
+  const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
+  // Same base as the server: total less tax is the pre-tax, post-discount amount.
+  const tipBase = (() => {
+    const t = totalsOf(cart, appliedDiscounts, taxRate);
+    return t.total - t.taxTotal;
+  })();
+  const tipAmount = tipsEnabled ? tipDollarsFor(tip, tipBase) : 0;
+  const totalWithTip = Math.round((totalsOf(cart, appliedDiscounts, taxRate).total + tipAmount) * 100) / 100;
+
   const creditApplied = useMemo(
-    () => creditAppliedTo(totalsOf(cart, appliedDiscounts, taxRate).total, appliedCredit),
-    [appliedCredit, cart, appliedDiscounts, taxRate]
+    () => creditAppliedTo(totalWithTip, appliedCredit),
+    [appliedCredit, totalWithTip]
   );
 
   const amountDue = useMemo(
-    () =>
-      amountDueAfterCredit(totalsOf(cart, appliedDiscounts, taxRate).total, creditApplied),
-    [creditApplied, cart, appliedDiscounts, taxRate]
+    () => amountDueAfterCredit(totalWithTip, creditApplied),
+    [creditApplied, totalWithTip]
   );
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
@@ -788,7 +801,8 @@ export default function POS() {
         subtotal,
         discountTotal,
         taxTotal,
-        total,
+        total: totalWithTip,
+        ...(tip ? { tip } : {}),
         // The server recomputes the amounts; this says which discounts to honour.
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         paymentMethod: selectedPaymentMethod,
@@ -824,6 +838,8 @@ export default function POS() {
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
+      setTip(null);
+      setLastOrderTip(response.tip ?? 0);
       setCustomerEmail("");
       setSelectedCustomer(null);
       setAppliedDiscounts([]);
@@ -913,6 +929,7 @@ export default function POS() {
           notes: item.notes,
         })),
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
+        ...(tip ? { tip } : {}),
         storeCreditCode: appliedCredit?.code,
         currency: 'USD',
         description: 'POS Checkout',
@@ -1003,7 +1020,8 @@ export default function POS() {
         subtotal,
         discountTotal,
         taxTotal,
-        total,
+        total: totalWithTip,
+        ...(tip ? { tip } : {}),
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
@@ -1038,6 +1056,8 @@ export default function POS() {
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
+      setTip(null);
+      setLastOrderTip(response.tip ?? 0);
       setCustomerEmail('');
       setSelectedCustomer(null);
       setAppliedDiscounts([]);
@@ -1371,6 +1391,7 @@ export default function POS() {
         total={lastOrderTotal}
         subtotal={lastOrderSubtotal}
         tax={lastOrderTax}
+        tip={lastOrderTip}
         discount={lastOrderDiscount}
         paymentMethod={lastOrderPaymentMethod}
         authCode={lastOrderAuthCode}
@@ -1530,6 +1551,16 @@ export default function POS() {
               </div>}
             </TabsContent>
           </Tabs>
+
+          {tipsEnabled && (
+            <TipSelector
+              presetsBps={tipPresets}
+              allowCustom={settings?.config?.tipAllowCustom !== false}
+              baseDollars={tipBase}
+              value={tip}
+              onChange={setTip}
+            />
+          )}
 
           {/* Payment Method Selector */}
           <div className="border-t pt-4">
@@ -1743,6 +1774,12 @@ export default function POS() {
                   <span>${calculateTotals().taxTotal.toFixed(2)}</span>
                 </div>
               )}
+              {tipAmount > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Tip</span>
+                  <span>${tipAmount.toFixed(2)}</span>
+                </div>
+              )}
               <div className="border-t pt-2 flex justify-between items-center">
                 <span className="text-lg font-semibold text-foreground">Total</span>
                 {/*
@@ -1754,7 +1791,7 @@ export default function POS() {
                   another.
                 */}
                 <span className="text-2xl font-bold text-primary">
-                  ${calculateTotals().total.toFixed(2)}
+                  ${totalWithTip.toFixed(2)}
                 </span>
               </div>
             </div>

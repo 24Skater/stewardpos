@@ -56,3 +56,35 @@ describe('priceCart tax', () => {
     expect(priced).toMatchObject({ taxTotal: 0, total: 7 });
   });
 });
+
+describe('priceCart tip', () => {
+  const cart = [{ productId: 'p-tea', quantity: 1 }];
+  const withTips = { taxRateDefault: 0.08, features: { tips: true } };
+
+  it('adds a preset tip on the pre-tax amount and never taxes it', async () => {
+    getSettings.mockResolvedValue(withTips);
+    const priced = await priceCart(cart, [], actor, { presetBps: 2000 });
+    expect(priced).toMatchObject({ subtotal: 7, taxTotal: 0.56, tip: 1.4, total: 8.96 });
+  });
+
+  it('adds a custom amount in cents', async () => {
+    getSettings.mockResolvedValue(withTips);
+    const priced = await priceCart(cart, [], actor, { amountCents: 333 });
+    expect(priced).toMatchObject({ taxTotal: 0.56, tip: 3.33, total: 10.89 });
+  });
+
+  it('bases a preset on the inclusive pre-tax amount', async () => {
+    getSettings.mockResolvedValue({ ...withTips, taxMode: 'inclusive' });
+    const plain = await priceCart(cart, [], actor);
+    const priced = await priceCart(cart, [], actor, { presetBps: 2000 });
+    const base = Math.round(plain.total * 100) - Math.round(plain.taxTotal * 100);
+    expect(priced.tip).toBe(Math.floor((base * 2000 + 5000) / 10000) / 100);
+    expect(priced.taxTotal).toBe(plain.taxTotal);
+  });
+
+  it('rejects a tip when the feature is off and reports 0 otherwise', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.08 });
+    await expect(priceCart(cart, [], actor, { amountCents: 100 })).rejects.toThrow('Tips are not enabled');
+    expect((await priceCart(cart, [], actor)).tip).toBe(0);
+  });
+});

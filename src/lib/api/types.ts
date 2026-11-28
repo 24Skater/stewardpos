@@ -1,3 +1,4 @@
+import type { TipRequest } from "../tips";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -220,6 +221,8 @@ export interface Order {
   /** Cash handed over, and what was given back. Null on non-cash tenders. */
   amountTendered?: number | null;
   changeGiven?: number | null;
+  /** Tip included in `total`; reports keep it out of sales. */
+  tip?: number;
   items?: OrderItem[];
   /** One row per tender. `paymentMethod` is the summary: a name, or 'Split'. */
   payments?: Payment[];
@@ -320,6 +323,8 @@ export interface CreateOrderRequest {
   taxTotal?: number;
   total: number;
   appliedDiscounts?: AppliedDiscountRequest[];
+  /** The server turns this into cents; it never trusts a client total. */
+  tip?: TipRequest;
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;
@@ -528,6 +533,9 @@ export interface StoreConfig {
   terminalCredentials?: TerminalCredentials;
   /** Read-only: whether any terminal credential is stored. */
   terminalCredentialsConfigured?: boolean;
+  /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */
+  tipPresetsBps?: number[];
+  tipAllowCustom?: boolean;
 }
 
 export interface Settings {

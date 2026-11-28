@@ -45,7 +45,7 @@ vi.mock('../database', () => ({
 
 const reports = await import('../reports');
 
-const NO_SALES = { orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0 };
+const NO_SALES = { orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0, tips: 0 };
 const NO_RETURNS = { returnCount: 0, refunded: 0, pendingCount: 0, pendingAmount: 0 };
 
 beforeEach(() => {

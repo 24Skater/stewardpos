@@ -153,6 +153,8 @@ export interface SalesSummary extends ReportRange {
   discounts: number;
   tax: number;
   net: number;
+  /** Tips collected; never part of `net`. */
+  tips: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   /** `net - refunds`: what the shop actually kept. */
@@ -190,6 +192,7 @@ export async function getSalesSummary(
     discounts: totals.discounts,
     tax: totals.tax,
     net: totals.net,
+    tips: totals.tips,
     refunds: returns.refunded,
     netAfterRefunds: toDollars(netCents - refundCents),
     // Rounded to the cent rather than left as a repeating fraction: it is

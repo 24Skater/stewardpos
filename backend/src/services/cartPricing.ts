@@ -11,6 +11,7 @@ import {
   type AppliedDiscountRequest,
   type ValidatedDiscount,
 } from './discountPricing';
+import { resolveTipCents, type TipRequest } from './tips';
 
 /**
  * Pricing a cart authoritatively, for every caller that needs a total.
@@ -54,7 +55,9 @@ export interface PricedCart {
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
+  /** Includes `tip`. */
   total: number;
+  tip: number;
   appliedDiscounts: ValidatedDiscount[];
 }
 
@@ -68,7 +71,8 @@ interface TaxSettings {
 export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
-  actor: PricingActor
+  actor: PricingActor,
+  tip?: TipRequest
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -107,12 +111,22 @@ export async function priceCart(
     mayGrantManualDiscount: actor.mayGrantManualDiscount,
   });
 
+  const repriced = repriceOrder(lines, catalog, {
+    taxRate,
+    tax,
+    requestedDiscount: toDollars(validated.totalCents),
+  });
+  // Tip base is total minus tax: the pre-tax amount in both exclusive and inclusive modes.
+  const tipCents = resolveTipCents(
+    tip,
+    toCents(repriced.total) - toCents(repriced.taxTotal),
+    settings as Parameters<typeof resolveTipCents>[2]
+  );
+
   return {
-    ...repriceOrder(lines, catalog, {
-      taxRate,
-      tax,
-      requestedDiscount: toDollars(validated.totalCents),
-    }),
+    ...repriced,
+    tip: toDollars(tipCents),
+    total: toDollars(toCents(repriced.total) + tipCents),
     appliedDiscounts: validated.discounts,
   };
 }
