@@ -23,6 +23,8 @@ export type AuditEntity =
   | 'settings'
   | 'api_key'
   | 'webhook_subscription'
+  | 'tax_rate'
+  | 'tax_class'
   | 'location'
   | 'register'
   | 'register_credential'

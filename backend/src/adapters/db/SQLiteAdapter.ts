@@ -12,6 +12,34 @@ import type {
   WebhookSubscription,
 } from '../../services/webhookDelivery';
 
+const TAX_RATE_COLS = 'id, jurisdiction_id, name, rate_bps, active';
+
+const toTaxJurisdiction = (r: DbRow): TaxJurisdiction => ({ id: r.id, name: r.name });
+
+const toTaxRate = (r: DbRow): TaxRate => ({
+  id: r.id,
+  jurisdictionId: r.jurisdiction_id,
+  name: r.name,
+  rateBps: r.rate_bps,
+  active: r.active === 1,
+});
+
+const toTaxClass = (r: DbRow, links: DbRow[]): TaxClass => ({
+  id: r.id,
+  name: r.name,
+  kind: r.kind,
+  rateIds: links.filter((l) => l.class_id === r.id).map((l) => l.rate_id),
+});
+
+/** A bad jurisdiction or rate id is the caller's mistake (400); anything else is a fault. */
+function taxWriteError(error: unknown, action: string): Error {
+  if ((error as { code?: string } | null)?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+    return new ValidationError('Unknown jurisdiction or rate');
+  }
+  logger.error(`Error trying to ${action}:`, error);
+  return new DatabaseError(`Failed to ${action}`);
+}
+
 const WEBHOOK_SUB_COLS = `id, url, events, active, created_at,
   (secret_prev_enc IS NOT NULL AND secret_prev_expires_at > ?) AS rotating`;
 
@@ -28,6 +56,11 @@ function toWebhookSubscription(r: DbRow): WebhookSubscription {
 import {
   DbRow,
   asRows,
+  type TaxJurisdiction,
+  type TaxRate,
+  type TaxRateInput,
+  type TaxClass,
+  type TaxClassInput,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -868,6 +901,160 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error marking webhook delivery:', error);
       throw new DatabaseError('Failed to update webhook delivery');
+    }
+  }
+
+  // Tax engine: jurisdictions, rates, classes
+  async listTaxJurisdictions(): Promise<TaxJurisdiction[]> {
+    try {
+      return (this.db.prepare('SELECT id, name FROM tax_jurisdictions ORDER BY name').all() as DbRow[]).map(toTaxJurisdiction);
+    } catch (error) {
+      logger.error('Error listing tax jurisdictions:', error);
+      throw new DatabaseError('Failed to list tax jurisdictions');
+    }
+  }
+
+  async createTaxJurisdiction(name: string): Promise<TaxJurisdiction> {
+    try {
+      const id = crypto.randomUUID();
+      this.db.prepare('INSERT INTO tax_jurisdictions (id, name) VALUES (?, ?)').run(id, name);
+      return { id, name };
+    } catch (error) {
+      logger.error('Error creating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to create tax jurisdiction');
+    }
+  }
+
+  async updateTaxJurisdiction(id: string, name: string): Promise<TaxJurisdiction | null> {
+    try {
+      const changed = this.db.prepare('UPDATE tax_jurisdictions SET name = ? WHERE id = ?').run(name, id).changes;
+      return changed > 0 ? { id, name } : null;
+    } catch (error) {
+      logger.error('Error updating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to update tax jurisdiction');
+    }
+  }
+
+  async deleteTaxJurisdiction(id: string): Promise<boolean> {
+    try {
+      return this.db.prepare('DELETE FROM tax_jurisdictions WHERE id = ?').run(id).changes > 0;
+    } catch (error) {
+      logger.error('Error deleting tax jurisdiction:', error);
+      throw new DatabaseError('Failed to delete tax jurisdiction');
+    }
+  }
+
+  async listTaxRates(): Promise<TaxRate[]> {
+    try {
+      return (this.db.prepare(`SELECT ${TAX_RATE_COLS} FROM tax_rates ORDER BY name`).all() as DbRow[]).map(toTaxRate);
+    } catch (error) {
+      logger.error('Error listing tax rates:', error);
+      throw new DatabaseError('Failed to list tax rates');
+    }
+  }
+
+  private getTaxRate(id: string): TaxRate | null {
+    const row = this.db.prepare(`SELECT ${TAX_RATE_COLS} FROM tax_rates WHERE id = ?`).get(id) as DbRow | undefined;
+    return row ? toTaxRate(row) : null;
+  }
+
+  async createTaxRate(input: TaxRateInput): Promise<TaxRate> {
+    try {
+      const id = crypto.randomUUID();
+      this.db
+        .prepare('INSERT INTO tax_rates (id, jurisdiction_id, name, rate_bps, active) VALUES (?, ?, ?, ?, ?)')
+        .run(id, input.jurisdictionId, input.name, input.rateBps, input.active ? 1 : 0);
+      return this.getTaxRate(id) as TaxRate;
+    } catch (error) {
+      throw taxWriteError(error, 'create tax rate');
+    }
+  }
+
+  async updateTaxRate(id: string, patch: Partial<TaxRateInput>): Promise<TaxRate | null> {
+    try {
+      this.db
+        .prepare(
+          `UPDATE tax_rates SET jurisdiction_id = COALESCE(?, jurisdiction_id), name = COALESCE(?, name),
+             rate_bps = COALESCE(?, rate_bps), active = COALESCE(?, active) WHERE id = ?`
+        )
+        .run(
+          patch.jurisdictionId ?? null,
+          patch.name ?? null,
+          patch.rateBps ?? null,
+          patch.active === undefined ? null : patch.active ? 1 : 0,
+          id
+        );
+      return this.getTaxRate(id);
+    } catch (error) {
+      throw taxWriteError(error, 'update tax rate');
+    }
+  }
+
+  async deleteTaxRate(id: string): Promise<boolean> {
+    try {
+      return this.db.prepare('DELETE FROM tax_rates WHERE id = ?').run(id).changes > 0;
+    } catch (error) {
+      logger.error('Error deleting tax rate:', error);
+      throw new DatabaseError('Failed to delete tax rate');
+    }
+  }
+
+  async listTaxClasses(): Promise<TaxClass[]> {
+    try {
+      const rows = this.db.prepare('SELECT id, name, kind FROM tax_classes ORDER BY name').all() as DbRow[];
+      const links = this.db.prepare('SELECT class_id, rate_id FROM tax_class_rates').all() as DbRow[];
+      return rows.map((r) => toTaxClass(r, links));
+    } catch (error) {
+      logger.error('Error listing tax classes:', error);
+      throw new DatabaseError('Failed to list tax classes');
+    }
+  }
+
+  private getTaxClass(id: string): TaxClass | null {
+    const row = this.db.prepare('SELECT id, name, kind FROM tax_classes WHERE id = ?').get(id) as DbRow | undefined;
+    if (!row) return null;
+    return toTaxClass(row, this.db.prepare('SELECT class_id, rate_id FROM tax_class_rates WHERE class_id = ?').all(id) as DbRow[]);
+  }
+
+  private setTaxClassRates(id: string, rateIds: string[]): void {
+    this.db.prepare('DELETE FROM tax_class_rates WHERE class_id = ?').run(id);
+    const insert = this.db.prepare('INSERT INTO tax_class_rates (class_id, rate_id) VALUES (?, ?)');
+    for (const rateId of new Set(rateIds)) insert.run(id, rateId);
+  }
+
+  async createTaxClass(input: TaxClassInput): Promise<TaxClass> {
+    try {
+      const id = crypto.randomUUID();
+      this.db.transaction(() => {
+        this.db.prepare('INSERT INTO tax_classes (id, name, kind) VALUES (?, ?, ?)').run(id, input.name, input.kind);
+        this.setTaxClassRates(id, input.rateIds);
+      })();
+      return this.getTaxClass(id) as TaxClass;
+    } catch (error) {
+      throw taxWriteError(error, 'create tax class');
+    }
+  }
+
+  async updateTaxClass(id: string, patch: Partial<TaxClassInput>): Promise<TaxClass | null> {
+    try {
+      this.db.transaction(() => {
+        this.db
+          .prepare('UPDATE tax_classes SET name = COALESCE(?, name), kind = COALESCE(?, kind) WHERE id = ?')
+          .run(patch.name ?? null, patch.kind ?? null, id);
+        if (patch.rateIds && this.getTaxClass(id)) this.setTaxClassRates(id, patch.rateIds);
+      })();
+      return this.getTaxClass(id);
+    } catch (error) {
+      throw taxWriteError(error, 'update tax class');
+    }
+  }
+
+  async deleteTaxClass(id: string): Promise<boolean> {
+    try {
+      return this.db.prepare('DELETE FROM tax_classes WHERE id = ?').run(id).changes > 0;
+    } catch (error) {
+      logger.error('Error deleting tax class:', error);
+      throw new DatabaseError('Failed to delete tax class');
     }
   }
 

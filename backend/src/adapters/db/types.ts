@@ -2,6 +2,32 @@
  * Shared types for the database adapters.
  */
 
+export interface TaxJurisdiction {
+  id: string;
+  name: string;
+}
+
+/** Rates are basis points: 8.25% is 825. */
+export interface TaxRate {
+  id: string;
+  jurisdictionId: string;
+  name: string;
+  rateBps: number;
+  active: boolean;
+}
+
+export type TaxClassKind = 'taxable' | 'exempt' | 'rates';
+
+export interface TaxClass {
+  id: string;
+  name: string;
+  kind: TaxClassKind;
+  rateIds: string[];
+}
+
+export type TaxRateInput = Omit<TaxRate, 'id'>;
+export type TaxClassInput = Omit<TaxClass, 'id'>;
+
 import { toCents, toDollars } from '../../services/pricing';
 
 /**
