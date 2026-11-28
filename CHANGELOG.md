@@ -58,6 +58,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Archiving or permanently deleting a customer no longer fails when they have a loyalty account, returns, store credit or discount usage.** Those rows pointed at the customer and blocked the delete. Archiving now keeps returns, store credit and discount usage as unlinked ledger rows, like orders, and removes the loyalty account; permanent delete removes the loyalty account and discount usage too.
 - **The unreconciled-payments list could miss a charge from the last millisecond.** On Postgres the cutoff is now computed by the database, so a charge authorized just before the check is listed.
 - **Editing a variant on either inventory screen silently discarded the change.**
   Product update does not touch variants — they are a sub-resource — so a
