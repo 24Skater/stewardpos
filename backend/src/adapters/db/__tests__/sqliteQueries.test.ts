@@ -310,6 +310,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
       discounts: 1,
       tax: 1.12,
       net: 20.12,
+      tips: 0,
     });
   });
 
@@ -332,6 +333,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
       discounts: 0,
       tax: 0,
       net: 0,
+      tips: 0,
     });
   });
 

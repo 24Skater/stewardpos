@@ -1,3 +1,4 @@
+import { tipConfigSchema } from '../../services/tips';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -569,6 +570,10 @@ const updateSettingsSchema = z.object({
         );
       },
       { message: 'lowStockThreshold must be a whole number of units' }
+    )
+    .refine((config) => tipConfigSchema.safeParse(config ?? {}).success, {
+      message: 'tipPresetsBps must be up to 6 whole numbers from 0 to 10000 and tipAllowCustom a boolean',
+    }
     ),
   // Receipt branding
   storeAddress: z.string().optional().nullable(),

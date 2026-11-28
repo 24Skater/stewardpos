@@ -13,6 +13,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Tax setup data model and admin API: jurisdictions, rates (basis points) and classes, with the existing default tax rate migrated into one rate so totals do not change. See `docs/guides/tax.md`.
 - Tax engine: checkout and quotes now price tax through tax classes and rates (exclusive or inclusive, rounded per line or per order), record a per-rate breakdown in `order_tax_lines`, and fall back to the single default tax rate when no Standard class exists, so existing totals do not change. Check your local tax rules.
+- Tips: optional tip step at checkout (feature `tips`, off by default) with configurable percentage presets and custom amounts. The tip is never taxed, is stored in `orders.tip_cents`, appears on its own receipt line, counts in cash drawer expected cash, and is reported separately from net sales. See `docs/guides/tips.md`.
 - Feature switches and provider settings (all off by default) with a Features tab in Settings.
 - Email provider (SMTP or Resend) chosen in Settings with a test send, and a Messages page logging every send attempt.
 - Editable message templates with per-message on/off switches (Admin > Templates); the receipt resend uses them.

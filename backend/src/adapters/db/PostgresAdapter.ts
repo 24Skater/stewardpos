@@ -114,6 +114,8 @@ export function mapOrderRow(order: DbRow): DbRow {
     discountTotal: centsToDollars(order.discount_total_cents),
     taxTotal: centsToDollars(order.tax_total_cents),
     total: centsToDollars(order.total_cents),
+    tip: centsToDollars(order.tip_cents ?? 0),
+    tipCents: Number(order.tip_cents ?? 0),
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -1283,8 +1285,8 @@ export class PostgresAdapter {
 
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -1305,6 +1307,7 @@ export class PostgresAdapter {
           order.cashierUserId ?? null,
           order.drawerSessionId ?? null,
           order.overrideByUserId ?? null,
+          toCents(Number(order.tip || 0)),
         ]
       );
 
@@ -4619,7 +4622,8 @@ export class PostgresAdapter {
            COALESCE(SUM(subtotal_cents), 0) as gross,
            COALESCE(SUM(discount_total_cents), 0) as discounts,
            COALESCE(SUM(tax_total_cents), 0) as tax,
-           COALESCE(SUM(total_cents), 0) as net
+           COALESCE(SUM(total_cents - tip_cents), 0) as net,
+           COALESCE(SUM(tip_cents), 0) as tips
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
@@ -4632,6 +4636,7 @@ export class PostgresAdapter {
         gross: centsToDollars(row.gross),
         discounts: centsToDollars(row.discounts),
         tax: centsToDollars(row.tax),
+        tips: centsToDollars(row.tips),
         net: centsToDollars(row.net),
       };
     } catch (error) {
@@ -4653,7 +4658,7 @@ export class PostgresAdapter {
            to_char(created_at, 'YYYY-MM-DD') as date,
            COUNT(*) as order_count,
            COALESCE(SUM(subtotal_cents), 0) as gross,
-           COALESCE(SUM(total_cents), 0) as net
+           COALESCE(SUM(total_cents - tip_cents), 0) as net
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}
@@ -4879,7 +4884,7 @@ export class PostgresAdapter {
            COALESCE(SUM(o.subtotal_cents), 0) as gross,
            COALESCE(SUM(o.discount_total_cents), 0) as discounts,
            COALESCE(SUM(o.tax_total_cents), 0) as tax,
-           COALESCE(SUM(o.total_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
          FROM registers r
          JOIN locations l ON l.id = r.location_id
          JOIN orders o ON o.register_id = r.id
@@ -4938,7 +4943,7 @@ export class PostgresAdapter {
            COALESCE(u.name, 'Unknown') as cashier_name,
            COUNT(*) as order_count,
            COALESCE(SUM(o.subtotal_cents), 0) as gross,
-           COALESCE(SUM(o.total_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
          FROM orders o
          LEFT JOIN users u ON u.id = o.cashier_user_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
@@ -4996,7 +5001,7 @@ export class PostgresAdapter {
            l.name as location_name,
            COUNT(DISTINCT o.register_id) as register_count,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.total_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
          FROM locations l
          JOIN registers r ON r.location_id = l.id
          JOIN orders o ON o.register_id = r.id

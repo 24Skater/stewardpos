@@ -155,3 +155,18 @@ describe('EMV receipt fields', () => {
     expect(screen.queryByText(/App:/)).not.toBeInTheDocument();
   });
 });
+
+describe('Receipt tip', () => {
+  it('prints a separate Tip line when the order carries one', () => {
+    render(<Receipt order={order({ tip: 2.5, total: 6 })} orderItems={ITEMS} settings={SETTINGS} />);
+
+    expect(screen.getByText('Tip:')).toBeInTheDocument();
+    expect(screen.getByText('$2.50')).toBeInTheDocument();
+  });
+
+  it('omits the Tip line when there is no tip', () => {
+    render(<Receipt order={order()} orderItems={ITEMS} settings={SETTINGS} />);
+
+    expect(screen.queryByText('Tip:')).not.toBeInTheDocument();
+  });
+});

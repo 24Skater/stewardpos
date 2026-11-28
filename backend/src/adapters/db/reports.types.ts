@@ -31,8 +31,10 @@ export interface SalesTotals {
   gross: number;
   discounts: number;
   tax: number;
-  /** Sum of `orders.total`: what was actually charged. */
+  /** Sum of `orders.total` less tips: net sales. */
   net: number;
+  /** Tips collected, kept out of every sales figure. */
+  tips: number;
 }
 
 /** One day's takings, keyed by local calendar date (`YYYY-MM-DD`). */

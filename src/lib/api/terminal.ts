@@ -1,3 +1,4 @@
+import type { TipRequest } from "../tips";
 import { apiClient } from '../api-client';
 import type { EmvReceipt } from './types';
 
@@ -48,6 +49,7 @@ export interface CreateChargeRequest {
     notes?: string;
   }>;
   appliedDiscounts?: Array<Record<string, unknown>>;
+  tip?: TipRequest;
   /** The server takes the credit's share off the card, and checks it is usable. */
   storeCreditCode?: string;
   currency?: string;

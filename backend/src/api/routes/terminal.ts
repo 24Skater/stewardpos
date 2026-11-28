@@ -14,6 +14,7 @@ import { recordChargeOutcome } from '../../services/paymentOutcome';
 import { priceCart, pricingActor } from '../../services/cartPricing';
 import { toCents } from '../../services/pricing';
 import { getOpenShift } from '../../services/registerShifts';
+import { tipRequestSchema } from '../../services/tips';
 import { TerminalUnavailableError } from '../../terminal/errors';
 import logger from '../../utils/logger';
 
@@ -64,6 +65,7 @@ const chargeSchema = z.object({
     )
     .min(1, 'A card payment needs something to sell'),
   appliedDiscounts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  tip: tipRequestSchema.optional(),
   /** Resolved server-side; the credit's share comes off the card, not the sale. */
   storeCreditCode: z.string().optional(),
   currency: z.string().default('USD'),
@@ -76,7 +78,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
     const parsed = chargeSchema.safeParse(req.body);
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
 
-    const { items, appliedDiscounts, storeCreditCode, currency, readerId, description } =
+    const { items, appliedDiscounts, tip, storeCreditCode, currency, readerId, description } =
       parsed.data;
     const dbAdapter = db.getAdapter();
     const register = await resolveCallerRegister(req);
@@ -84,7 +86,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
 
     // The same function that prices a quote and prices the order, so the figure
     // on the card is the figure recorded, by construction rather than by care.
-    const priced = await priceCart(items, appliedDiscounts as never, pricingActor(req.user));
+    const priced = await priceCart(items, appliedDiscounts as never, pricingActor(req.user), tip);
 
     // A store credit is settled out of band, so it reduces what the card is
     // asked for. Charging the full total here would take the credit's share
