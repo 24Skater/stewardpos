@@ -1476,6 +1476,15 @@ export class SQLiteAdapter {
       // Delete from original tables
       this.db.prepare('DELETE FROM quote_items WHERE quote_id IN (SELECT id FROM quotes WHERE customer_id = ?)').run(id);
       this.db.prepare('DELETE FROM quotes WHERE customer_id = ?').run(id);
+      // Returns, store credit and discount usage are ledger rows like orders: keep them, unlinked.
+      // Loyalty accounts belong to the person and have no archive table, so they go with them.
+      this.db.prepare('UPDATE returns SET customer_id = NULL WHERE customer_id = ?').run(id);
+      this.db.prepare('UPDATE store_credits SET customer_id = NULL WHERE customer_id = ?').run(id);
+      this.db.prepare('UPDATE discount_usage SET customer_id = NULL WHERE customer_id = ?').run(id);
+      this.db.prepare(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = ?)'
+      ).run(id);
+      this.db.prepare('DELETE FROM customer_loyalty WHERE customer_id = ?').run(id);
       this.db.prepare('DELETE FROM customers WHERE id = ?').run(id);
 
       return true;
@@ -1547,8 +1556,15 @@ export class SQLiteAdapter {
       if (customerEmail) {
         this.db.prepare('DELETE FROM orders WHERE customer_email = ?').run(customerEmail);
       }
-      
-      // 6. Finally delete the customer
+
+      // 6. Discount usage and loyalty accounts linked to the customer directly, not through an order
+      this.db.prepare('DELETE FROM discount_usage WHERE customer_id = ?').run(id);
+      this.db.prepare(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = ?)'
+      ).run(id);
+      this.db.prepare('DELETE FROM customer_loyalty WHERE customer_id = ?').run(id);
+
+      // 7. Finally delete the customer
       this.db.prepare('DELETE FROM customers WHERE id = ?').run(id);
 
       return true;

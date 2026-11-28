@@ -289,6 +289,52 @@ describeSqlite('customers on SQLite', () => {
     });
   });
 
+  /** Rows that point at the customer directly; each one used to make DELETE FROM customers fail. */
+  function seedCustomerLinks(customerId: string): void {
+    h.db.prepare("INSERT INTO loyalty_programs (id, name) VALUES ('lp-1', 'Points')").run();
+    h.db.prepare("INSERT INTO customer_loyalty (id, customer_id, program_id) VALUES ('cl-1', ?, 'lp-1')").run(customerId);
+    h.db
+      .prepare("INSERT INTO loyalty_transactions (id, customer_loyalty_id, transaction_type, points) VALUES ('lt-1', 'cl-1', 'earn', 10)")
+      .run();
+    h.db
+      .prepare(
+        `INSERT INTO discount_usage (id, discount_source, discount_type, discount_value_scaled, discount_amount_cents, customer_id)
+         VALUES ('du-1', 'promo', 'fixed', 500, 500, ?)`
+      )
+      .run(customerId);
+  }
+
+  it('archives a customer with loyalty, returns, credit and discount usage, keeping the ledger rows', async () => {
+    const id = String((await h.adapter.createCustomer(ada)).id);
+    const admin = await seedUser(h.adapter, 'admin@example.com');
+    const order = await h.adapter.createOrder({ subtotal: 5, total: 5, paymentMethod: 'Cash', customerEmail: ada.email });
+    await h.adapter.createStoreCredit({ customerId: id, code: 'ADA-2', originalAmount: 5, remainingAmount: 5 });
+    await h.adapter.createReturn({
+      originalOrderId: order.id, returnNumber: 'R-2', customerId: id, subtotal: 5, total: 5, items: [],
+    });
+    seedCustomerLinks(id);
+
+    expect(await h.adapter.archiveCustomer(id, admin)).toBe(true);
+
+    expect(await h.adapter.getCustomerById(id)).toBeNull();
+    expect(h.db.prepare("SELECT customer_id FROM returns WHERE return_number = 'R-2'").get()).toEqual({ customer_id: null });
+    expect(await h.adapter.getStoreCreditByCode('ADA-2')).not.toBeNull();
+    expect(h.db.prepare("SELECT customer_id FROM discount_usage WHERE id = 'du-1'").get()).toEqual({ customer_id: null });
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM customer_loyalty').get()).toEqual({ n: 0 });
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM loyalty_transactions').get()).toEqual({ n: 0 });
+  });
+
+  it('permanently deletes a customer who has a loyalty account and discount usage', async () => {
+    const id = String((await h.adapter.createCustomer(ada)).id);
+    seedCustomerLinks(id);
+
+    expect(await h.adapter.permanentDeleteCustomer(id)).toBe(true);
+
+    expect(await h.adapter.getCustomerById(id)).toBeNull();
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM customer_loyalty').get()).toEqual({ n: 0 });
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM discount_usage').get()).toEqual({ n: 0 });
+  });
+
   it('permanently deletes a customer with their orders, credits and quotes, and nobody else’s', async () => {
     const id = String((await h.adapter.createCustomer(ada)).id);
     const other = String((await h.adapter.createCustomer({ name: 'Bob', email: 'bob@example.com' })).id);

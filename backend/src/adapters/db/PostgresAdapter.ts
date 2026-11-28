@@ -1576,6 +1576,16 @@ export class PostgresAdapter {
 
       await client.query('DELETE FROM quote_items WHERE quote_id IN (SELECT id FROM quotes WHERE customer_id = $1)', [id]);
       await client.query('DELETE FROM quotes WHERE customer_id = $1', [id]);
+      // Returns, store credit and discount usage are ledger rows like orders: keep them, unlinked.
+      // Loyalty accounts belong to the person and have no archive table, so they go with them.
+      await client.query('UPDATE returns SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query('UPDATE store_credits SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query('UPDATE discount_usage SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = $1)',
+        [id]
+      );
+      await client.query('DELETE FROM customer_loyalty WHERE customer_id = $1', [id]);
       await client.query('DELETE FROM customers WHERE id = $1', [id]);
 
       await client.query('COMMIT');
@@ -1654,8 +1664,16 @@ export class PostgresAdapter {
       if (customerEmail) {
         await client.query('DELETE FROM orders WHERE customer_email = $1', [customerEmail]);
       }
-      
-      // 6. Finally delete the customer
+
+      // 6. Discount usage and loyalty accounts linked to the customer directly, not through an order
+      await client.query('DELETE FROM discount_usage WHERE customer_id = $1', [id]);
+      await client.query(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = $1)',
+        [id]
+      );
+      await client.query('DELETE FROM customer_loyalty WHERE customer_id = $1', [id]);
+
+      // 7. Finally delete the customer
       await client.query('DELETE FROM customers WHERE id = $1', [id]);
 
       await client.query('COMMIT');
