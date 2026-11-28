@@ -83,7 +83,7 @@ describe('AdminSettings — general', () => {
     renderPage();
 
     expect(await screen.findByDisplayValue('Corner Store')).toBeInTheDocument();
-    expect(screen.getByLabelText(/default tax rate/i)).toHaveValue(8.25);
+    expect(screen.getByRole('link', { name: 'Tax screen' })).toHaveAttribute('href', '/admin/tax');
     expect(screen.getByLabelText('Store Email')).toHaveValue('hi@shop.test');
   });
 
@@ -94,7 +94,6 @@ describe('AdminSettings — general', () => {
     renderPage();
 
     expect(await screen.findByLabelText('Store Name')).toHaveValue('');
-    expect(screen.getByLabelText(/default tax rate/i)).toHaveValue(8);
     expect(console.warn).toHaveBeenCalled();
   });
 
@@ -106,26 +105,14 @@ describe('AdminSettings — general', () => {
     fireEvent.change(screen.getByLabelText('Store Name'), { target: { value: 'Corner Shop' } });
     fireEvent.change(screen.getByLabelText('Store Email'), { target: { value: 'new@shop.test' } });
     fireEvent.change(screen.getByLabelText('Store Phone'), { target: { value: '556' } });
-    fireEvent.change(screen.getByLabelText(/default tax rate/i), { target: { value: '7.5' } });
     save();
 
     await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({ title: 'Settings saved successfully' }));
     expect(sentPayload()).toMatchObject({
-      storeName: 'Corner Shop', storeEmail: 'new@shop.test', storePhone: '556', taxRateDefault: 0.075,
+      storeName: 'Corner Shop', storeEmail: 'new@shop.test', storePhone: '556',
       config: { terminalCredentials: {}, demoMode: true, authMethods: { local: true, google: true, oidc: false } },
     });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: expect.arrayContaining(['settings']) });
-  });
-
-  it('treats a cleared tax rate as zero', async () => {
-    renderPage();
-    await screen.findByDisplayValue('Corner Store');
-
-    fireEvent.change(screen.getByLabelText(/default tax rate/i), { target: { value: '' } });
-    save();
-
-    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
-    expect(sentPayload().taxRateDefault).toBe(0);
   });
 
   it('reports a failed save', async () => {

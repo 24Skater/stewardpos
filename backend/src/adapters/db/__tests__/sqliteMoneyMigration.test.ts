@@ -56,7 +56,8 @@ describeSqlite('migration 035 (money to integer cents) on SQLite', () => {
     ).run(NOISY, NOISY);
     db.prepare("INSERT INTO payments (id, order_id, method, amount, created_at) VALUES ('pay1', 'o1', 'cash', 0.37, 1000)").run();
 
-    applyMigrations(db, 35, 35);
+    // Through the latest migration: the adapter reads the current schema (order_tax_lines and later).
+    applyMigrations(db, 35, Number.MAX_SAFE_INTEGER);
     db.close();
 
     const { SQLiteAdapter } = await import('../SQLiteAdapter');

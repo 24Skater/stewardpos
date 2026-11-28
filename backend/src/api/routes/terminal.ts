@@ -11,7 +11,7 @@ import {
 import db from '../../services/database';
 import { resolveTerminal } from '../../services/terminalGateway';
 import { recordChargeOutcome } from '../../services/paymentOutcome';
-import { priceCart, pricingActor } from '../../services/cartPricing';
+import { priceCart, pricingActor, taxExemptionSchema } from '../../services/cartPricing';
 import { toCents } from '../../services/pricing';
 import { getOpenShift } from '../../services/registerShifts';
 import { tipRequestSchema } from '../../services/tips';
@@ -68,6 +68,7 @@ const chargeSchema = z.object({
   tip: tipRequestSchema.optional(),
   /** Resolved server-side; the credit's share comes off the card, not the sale. */
   storeCreditCode: z.string().optional(),
+  taxExemption: taxExemptionSchema.optional(),
   currency: z.string().default('USD'),
   readerId: z.string().optional(),
   description: z.string().optional(),
@@ -78,7 +79,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
     const parsed = chargeSchema.safeParse(req.body);
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
 
-    const { items, appliedDiscounts, tip, storeCreditCode, currency, readerId, description } =
+    const { items, appliedDiscounts, tip, storeCreditCode, taxExemption, currency, readerId, description } =
       parsed.data;
     const dbAdapter = db.getAdapter();
     const register = await resolveCallerRegister(req);
@@ -86,7 +87,10 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
 
     // The same function that prices a quote and prices the order, so the figure
     // on the card is the figure recorded, by construction rather than by care.
-    const priced = await priceCart(items, appliedDiscounts as never, pricingActor(req.user), tip);
+    const priced = await priceCart(items, appliedDiscounts as never, pricingActor(req.user), {
+      tip,
+      taxExempt: taxExemption !== undefined,
+    });
 
     // A store credit is settled out of band, so it reduces what the card is
     // asked for. Charging the full total here would take the credit's share

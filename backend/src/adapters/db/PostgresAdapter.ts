@@ -43,6 +43,7 @@ import type {
   ReturnsTotals,
   SalesByCashier,
   SalesByDay,
+  TaxByRateRow,
   SalesByLocation,
   SalesByRegister,
   SalesTotals,
@@ -133,6 +134,18 @@ export function mapOrderRow(order: DbRow): DbRow {
     cashierName: order.cashier_name ?? null,
     drawerSessionId: order.drawer_session_id ?? null,
     overrideByUserId: order.override_by_user_id ?? null,
+    taxExemptCertificate: order.tax_exempt_certificate ?? null,
+    taxExemptReason: order.tax_exempt_reason ?? null,
+  };
+}
+
+/** One `order_tax_lines` row as the API publishes it, in dollars. */
+export function mapOrderTaxLineRow(row: DbRow): DbRow {
+  return {
+    name: row.name,
+    rateBps: Number(row.rate_bps),
+    taxableAmount: centsToDollars(row.taxable_cents),
+    taxAmount: centsToDollars(row.tax_cents),
   };
 }
 
@@ -729,6 +742,7 @@ export class PostgresAdapter {
         basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -805,8 +819,8 @@ export class PostgresAdapter {
 
       // Insert product
       const productResult = await client.query(
-        `INSERT INTO products (name, description, category, base_price_cents, image, barcode)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING *`,
         [
           product.name,
@@ -815,6 +829,7 @@ export class PostgresAdapter {
           toCents(Number(product.basePrice)),
           product.image,
           product.barcode,
+          product.taxClassId ?? null,
         ]
       );
 
@@ -855,6 +870,7 @@ export class PostgresAdapter {
         basePrice: centsToDollars(newProduct.base_price_cents),
         image: newProduct.image,
         barcode: newProduct.barcode,
+        taxClassId: newProduct.tax_class_id ?? null,
         variants,
         createdAt: new Date(newProduct.created_at).getTime(),
         updatedAt: new Date(newProduct.updated_at).getTime(),
@@ -883,8 +899,9 @@ export class PostgresAdapter {
              base_price_cents = COALESCE($4, base_price_cents),
              image = COALESCE($5, image),
              barcode = COALESCE($6, barcode),
+             tax_class_id = CASE WHEN $7::boolean THEN $8::uuid ELSE tax_class_id END,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $7
+         WHERE id = $9
          RETURNING *`,
         [
           product.name ?? null,
@@ -893,6 +910,8 @@ export class PostgresAdapter {
           toCentsOrNull(product.basePrice),
           product.image ?? null,
           product.barcode ?? null,
+          'taxClassId' in product,
+          product.taxClassId ?? null,
           id,
         ]
       );
@@ -910,6 +929,7 @@ export class PostgresAdapter {
         basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
       };
@@ -1285,8 +1305,8 @@ export class PostgresAdapter {
 
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -1308,6 +1328,8 @@ export class PostgresAdapter {
           order.drawerSessionId ?? null,
           order.overrideByUserId ?? null,
           toCents(Number(order.tip || 0)),
+          order.taxExemptCertificate ?? null,
+          order.taxExemptReason ?? null,
         ]
       );
 
@@ -1516,10 +1538,16 @@ export class PostgresAdapter {
         [id]
       );
 
+      const taxLinesResult = await this.pool.query(
+        'SELECT * FROM order_tax_lines WHERE order_id = $1 ORDER BY name, rate_bps',
+        [id]
+      );
+
       return {
         ...mapOrderRow(order),
         items: itemsResult.rows.map(mapOrderItemRow),
         payments: paymentsResult.rows.map(mapPaymentRow),
+        taxLines: taxLinesResult.rows.map(mapOrderTaxLineRow),
       };
     } catch (error) {
       logger.error('Error getting order by ID:', error);
@@ -1545,6 +1573,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         createdAt: new Date(c.created_at).getTime(),
         updatedAt: new Date(c.updated_at).getTime(),
       }));
@@ -1557,8 +1586,8 @@ export class PostgresAdapter {
   async createCustomer(customer: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
       const result = await this.pool.query(
-        `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes, tax_exempt_certificate)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *`,
         [
           customer.name,
@@ -1571,6 +1600,7 @@ export class PostgresAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
         ]
       );
 
@@ -1587,6 +1617,7 @@ export class PostgresAdapter {
         zip: created.zip,
         country: created.country,
         notes: created.notes,
+        taxExemptCertificate: created.tax_exempt_certificate ?? null,
         createdAt: new Date(created.created_at).getTime(),
         updatedAt: new Date(created.updated_at).getTime(),
       };
@@ -1620,6 +1651,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: new Date(c.created_at).getTime(),
@@ -1645,8 +1677,9 @@ export class PostgresAdapter {
            zip = COALESCE($8, zip),
            country = COALESCE($9, country),
            notes = COALESCE($10, notes),
+           tax_exempt_certificate = COALESCE($11, tax_exempt_certificate),
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $11
+         WHERE id = $12
          RETURNING *`,
         [
           customer.name,
@@ -1659,6 +1692,7 @@ export class PostgresAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
           id,
         ]
       );
@@ -1680,6 +1714,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: new Date(c.created_at).getTime(),
@@ -4676,6 +4711,44 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error getting sales by day:', error);
       throw new DatabaseError('Failed to get sales by day');
+    }
+  }
+
+  async getTaxByRate(range: ReportRange, filter?: RegisterFilter): Promise<TaxByRateRow[]> {
+    try {
+      const { clause, params: filterParams } = this.registerFilterSQL(
+        filter,
+        'o.register_id',
+        'o.cashier_user_id',
+        3
+      );
+      // Grouped on the snapshot columns, so a rate renamed or repriced mid-range reports as two rows.
+      const result = await this.pool.query(
+        `SELECT
+           t.name AS name,
+           t.rate_bps AS rate_bps,
+           COUNT(DISTINCT t.order_id) AS order_count,
+           COALESCE(SUM(t.taxable_cents), 0) AS taxable,
+           COALESCE(SUM(t.tax_cents), 0) AS tax
+         FROM order_tax_lines t
+         JOIN orders o ON o.id = t.order_id
+         WHERE o.created_at >= to_timestamp($1 / 1000.0)
+           AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
+         GROUP BY t.name, t.rate_bps
+         ORDER BY t.name, t.rate_bps`,
+        [range.from, range.to, ...filterParams]
+      );
+
+      return result.rows.map((row) => ({
+        name: row.name as string,
+        rateBps: Number(row.rate_bps),
+        orderCount: Number(row.order_count),
+        taxableAmount: centsToDollars(row.taxable),
+        taxAmount: centsToDollars(row.tax),
+      }));
+    } catch (error) {
+      logger.error('Error getting tax by rate:', error);
+      throw new DatabaseError('Failed to get tax by rate');
     }
   }
 

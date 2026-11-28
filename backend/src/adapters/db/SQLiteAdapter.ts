@@ -88,6 +88,7 @@ import type {
   ReturnsTotals,
   SalesByCashier,
   SalesByDay,
+  TaxByRateRow,
   SalesByLocation,
   SalesByRegister,
   SalesTotals,
@@ -171,6 +172,18 @@ export function mapOrderRow(order: DbRow): DbRow {
     cashierName: order.cashier_name ?? null,
     drawerSessionId: order.drawer_session_id ?? null,
     overrideByUserId: order.override_by_user_id ?? null,
+    taxExemptCertificate: order.tax_exempt_certificate ?? null,
+    taxExemptReason: order.tax_exempt_reason ?? null,
+  };
+}
+
+/** One `order_tax_lines` row as the API publishes it, in dollars. */
+export function mapOrderTaxLineRow(row: DbRow): DbRow {
+  return {
+    name: row.name,
+    rateBps: Number(row.rate_bps),
+    taxableAmount: centsToDollars(row.taxable_cents),
+    taxAmount: centsToDollars(row.tax_cents),
   };
 }
 
@@ -631,6 +644,7 @@ export class SQLiteAdapter {
           basePrice: centsToDollars(product.base_price_cents),
           image: product.image,
           barcode: product.barcode,
+          taxClassId: product.tax_class_id ?? null,
           variants: variants.map(mapVariantRow),
           createdAt: product.created_at,
           updatedAt: product.updated_at,
@@ -689,8 +703,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const productResult = this.db
         .prepare(
-          `INSERT INTO products (name, description, category, base_price_cents, image, barcode, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           product.name ?? null,
@@ -699,6 +713,7 @@ export class SQLiteAdapter {
           toCentsOrNull(product.basePrice),
           product.image ?? null,
           product.barcode ?? null,
+          product.taxClassId ?? null,
           now,
           now
         );
@@ -748,6 +763,7 @@ export class SQLiteAdapter {
         basePrice: centsToDollars(createdProduct.base_price_cents),
         image: createdProduct.image,
         barcode: createdProduct.barcode,
+        taxClassId: createdProduct.tax_class_id ?? null,
         variants,
         createdAt: createdProduct.created_at,
         updatedAt: createdProduct.updated_at,
@@ -777,6 +793,7 @@ export class SQLiteAdapter {
                base_price_cents = COALESCE(?, base_price_cents),
                image = COALESCE(?, image),
                barcode = COALESCE(?, barcode),
+               tax_class_id = CASE WHEN ? THEN ? ELSE tax_class_id END,
                updated_at = ?
            WHERE id = ?`
         )
@@ -787,6 +804,8 @@ export class SQLiteAdapter {
           toCentsOrNull(product.basePrice),
           product.image,
           product.barcode,
+          'taxClassId' in product ? 1 : 0,
+          product.taxClassId ?? null,
           now,
           id
         );
@@ -807,6 +826,7 @@ export class SQLiteAdapter {
         basePrice: centsToDollars(updated.base_price_cents),
         image: updated.image,
         barcode: updated.barcode,
+        taxClassId: updated.tax_class_id ?? null,
         createdAt: updated.created_at,
         updatedAt: updated.updated_at,
       };
@@ -1197,8 +1217,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1220,7 +1240,9 @@ export class SQLiteAdapter {
           order.cashierUserId ?? null,
           order.drawerSessionId ?? null,
           order.overrideByUserId ?? null,
-          toCents(Number(order.tip || 0))
+          toCents(Number(order.tip || 0)),
+          order.taxExemptCertificate ?? null,
+          order.taxExemptReason ?? null
         );
 
       const createdOrder = this.db
@@ -1427,10 +1449,15 @@ export class SQLiteAdapter {
         .prepare('SELECT * FROM payments WHERE order_id = ? ORDER BY created_at')
         .all(id) as DbRow[];
 
+      const taxLines = this.db
+        .prepare('SELECT * FROM order_tax_lines WHERE order_id = ? ORDER BY name, rate_bps')
+        .all(id) as DbRow[];
+
       return {
         ...mapOrderRow(order),
         items: items.map(mapOrderItemRow),
         payments: payments.map(mapPaymentRow),
+        taxLines: taxLines.map(mapOrderTaxLineRow),
       };
     } catch (error) {
       logger.error('Error getting order by ID:', error);
@@ -1457,6 +1484,7 @@ export class SQLiteAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         createdAt: c.created_at,
         updatedAt: c.updated_at,
       }));
@@ -1471,8 +1499,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const result = this.db
         .prepare(
-          `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes, tax_exempt_certificate, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           customer.name,
@@ -1485,6 +1513,7 @@ export class SQLiteAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
           now,
           now
         );
@@ -1505,6 +1534,7 @@ export class SQLiteAdapter {
         zip: created.zip,
         country: created.country,
         notes: created.notes,
+        taxExemptCertificate: created.tax_exempt_certificate ?? null,
         createdAt: created.created_at,
         updatedAt: created.updated_at,
       };
@@ -1536,6 +1566,7 @@ export class SQLiteAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: c.created_at,
@@ -1571,6 +1602,7 @@ export class SQLiteAdapter {
              zip = COALESCE(?, zip),
              country = COALESCE(?, country),
              notes = COALESCE(?, notes),
+             tax_exempt_certificate = COALESCE(?, tax_exempt_certificate),
              updated_at = ?
            WHERE id = ?`
         )
@@ -1585,6 +1617,7 @@ export class SQLiteAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
           now,
           id
         );
@@ -1605,6 +1638,7 @@ export class SQLiteAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: c.created_at,
@@ -4565,6 +4599,42 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error getting sales by day:', error);
       throw new DatabaseError('Failed to get sales by day');
+    }
+  }
+
+  async getTaxByRate(range: ReportRange, filter?: RegisterFilter): Promise<TaxByRateRow[]> {
+    try {
+      const { clause, params: filterParams } = this.registerFilterSQL(
+        filter,
+        'o.register_id',
+        'o.cashier_user_id'
+      );
+      const rows = this.db
+        .prepare(
+          `SELECT
+             t.name AS name,
+             t.rate_bps AS rate_bps,
+             COUNT(DISTINCT t.order_id) AS order_count,
+             COALESCE(SUM(t.taxable_cents), 0) AS taxable,
+             COALESCE(SUM(t.tax_cents), 0) AS tax
+           FROM order_tax_lines t
+           JOIN orders o ON o.id = t.order_id
+           WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+           GROUP BY t.name, t.rate_bps
+           ORDER BY t.name, t.rate_bps`
+        )
+        .all(range.from, range.to, ...filterParams) as DbRow[];
+
+      return rows.map((row) => ({
+        name: String(row.name),
+        rateBps: Number(row.rate_bps),
+        orderCount: Number(row.order_count ?? 0),
+        taxableAmount: centsToDollars(row.taxable ?? 0),
+        taxAmount: centsToDollars(row.tax ?? 0),
+      }));
+    } catch (error) {
+      logger.error('Error getting tax by rate:', error);
+      throw new DatabaseError('Failed to get tax by rate');
     }
   }
 

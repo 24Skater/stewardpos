@@ -119,6 +119,7 @@ export interface Product {
   basePrice: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
   variants: ProductVariant[];
   createdAt: number;
   updatedAt: number;
@@ -131,6 +132,7 @@ export interface CreateProductRequest {
   basePrice: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
   variants?: Omit<ProductVariant, 'id'>[];
 }
 
@@ -141,6 +143,7 @@ export interface UpdateProductRequest {
   basePrice?: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
 }
 
 /**
@@ -194,6 +197,19 @@ export interface OrderItem {
   notes?: string;
 }
 
+export interface OrderTaxLine {
+  name: string;
+  rateBps: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
+/** Asks the server to price the sale with no tax; needs the `taxExemption` feature switch. */
+export interface TaxExemption {
+  certificateNumber: string;
+  reason?: string;
+}
+
 export interface Order {
   id: string;
   createdAt: number;
@@ -223,6 +239,11 @@ export interface Order {
   changeGiven?: number | null;
   /** Tip included in `total`; reports keep it out of sales. */
   tip?: number;
+  /** The certificate a tax-exempt sale was rung under. */
+  taxExemptCertificate?: string | null;
+  taxExemptReason?: string | null;
+  /** One row per rate charged, as sold; empty on an exempt or untaxed sale. */
+  taxLines?: OrderTaxLine[];
   items?: OrderItem[];
   /** One row per tender. `paymentMethod` is the summary: a name, or 'Split'. */
   payments?: Payment[];
@@ -255,6 +276,8 @@ export interface QuoteCartLine {
 export interface QuoteCartRequest {
   items: QuoteCartLine[];
   appliedDiscounts?: AppliedDiscountRequest[];
+  taxExemption?: TaxExemption;
+  tip?: TipRequest;
 }
 
 /**
@@ -269,7 +292,9 @@ export interface QuotedCart {
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
+  /** Includes `tip`. */
   total: number;
+  tip?: number;
   appliedDiscounts: Array<{
     source: string;
     id?: string;
@@ -325,6 +350,7 @@ export interface CreateOrderRequest {
   appliedDiscounts?: AppliedDiscountRequest[];
   /** The server turns this into cents; it never trusts a client total. */
   tip?: TipRequest;
+  taxExemption?: TaxExemption;
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;
@@ -363,6 +389,8 @@ export interface Customer {
   zip?: string;
   country?: string;
   notes?: string;
+  /** Default certificate offered when this customer's sale is rung tax exempt. */
+  taxExemptCertificate?: string | null;
   tags?: string[];
   smsConsent?: boolean;
   lastOrderAt?: number;
@@ -382,6 +410,7 @@ export interface CreateCustomerRequest {
   zip?: string;
   country?: string;
   notes?: string;
+  taxExemptCertificate?: string;
 }
 
 export type UpdateCustomerRequest = Partial<CreateCustomerRequest>;

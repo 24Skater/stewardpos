@@ -1,4 +1,7 @@
+import { z } from 'zod';
 import db from './database';
+import { isFeatureOn } from './features';
+import { ForbiddenError } from '../utils/errors';
 import {
   repriceOrder,
   toCents,
@@ -68,11 +71,17 @@ interface TaxSettings {
   taxDefaultTaxable?: boolean;
 }
 
+/** The certificate a tax-exempt sale is rung under. Tax itself is never client-supplied. */
+export const taxExemptionSchema = z.object({
+  certificateNumber: z.string().trim().min(1).max(100),
+  reason: z.string().trim().max(500).optional(),
+});
+
 export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  tip?: TipRequest
+  options: { tip?: TipRequest; taxExempt?: boolean } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -83,6 +92,10 @@ export async function priceCart(
   }
 
   const settings = await adapter.getSettings();
+  // Checked where the tax is computed, so no caller (till, terminal) can skip the switch.
+  if (options.taxExempt && !isFeatureOn(settings, 'taxExemption')) {
+    throw new ForbiddenError('Tax exemption is not enabled for this store');
+  }
   const cfg = (settings ?? {}) as TaxSettings;
   const taxRate = Number(cfg.taxRateDefault ?? 0);
   const tax: TaxContext = {
@@ -92,6 +105,7 @@ export async function priceCart(
     classes: await adapter.listTaxClasses(),
     rates: await adapter.listTaxRates(),
     legacyRateBps: 0, // filled from taxRate by repriceOrder
+    exempt: options.taxExempt === true,
   };
 
   const lines = items.map((item) => ({
@@ -118,7 +132,7 @@ export async function priceCart(
   });
   // Tip base is total minus tax: the pre-tax amount in both exclusive and inclusive modes.
   const tipCents = resolveTipCents(
-    tip,
+    options.tip,
     toCents(repriced.total) - toCents(repriced.taxTotal),
     settings as Parameters<typeof resolveTipCents>[2]
   );

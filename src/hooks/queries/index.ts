@@ -10,6 +10,7 @@ export { useCreateOrder, useOrder, useOrders } from './useOrders';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,
+  useTaxByRateReport,
   useRegisterReport,
   useCashierReport,
   useLocationReport,

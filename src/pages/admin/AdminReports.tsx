@@ -6,18 +6,20 @@ import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { quotesApi, type ReportRangeQuery } from '@/lib/api';
-import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert } from 'lucide-react';
+import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import ReportRangePicker from '@/components/ReportRangePicker';
 import SalesReport, { money } from '@/components/reports/SalesReport';
 import RegisterReport from '@/components/reports/RegisterReport';
 import CashierReport from '@/components/reports/CashierReport';
 import LossPreventionReport from '@/components/reports/LossPreventionReport';
+import TaxByRateReport from '@/components/reports/TaxByRateReport';
 import {
   useSalesReport,
   useRegisterReport,
   useCashierReport,
   useLossPreventionReport,
+  useTaxByRateReport,
   useRegisters,
   useLocations,
 } from '@/hooks/queries';
@@ -76,6 +78,7 @@ export default function AdminReports() {
   const registerReport = useRegisterReport(query);
   const cashierReport = useCashierReport(query);
   const lossPreventionReport = useLossPreventionReport(query);
+  const taxReport = useTaxByRateReport(query);
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -243,6 +246,10 @@ export default function AdminReports() {
               <ShieldAlert className="w-4 h-4" />
               Loss Prevention
             </TabsTrigger>
+            <TabsTrigger value="tax" className="flex items-center gap-2">
+              <Percent className="w-4 h-4" />
+              Tax
+            </TabsTrigger>
             <TabsTrigger value="services" className="flex items-center gap-2">
               <Briefcase className="w-4 h-4" />
               Services
@@ -295,6 +302,16 @@ export default function AdminReports() {
                 lossPreventionReport.error
                   ? getErrorMessage(lossPreventionReport.error, 'The report could not be loaded')
                   : null
+              }
+            />
+          </TabsContent>
+
+          <TabsContent value="tax" className="space-y-6">
+            <TaxByRateReport
+              data={taxReport.data ?? null}
+              loading={taxReport.isLoading}
+              error={
+                taxReport.error ? getErrorMessage(taxReport.error, 'The report could not be loaded') : null
               }
             />
           </TabsContent>

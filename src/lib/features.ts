@@ -2,6 +2,7 @@
 export const FEATURES = [
   { key: 'tips', label: 'Tips' },
   { key: 'taxEngine', label: 'Tax engine' },
+  { key: 'taxExemption', label: 'Tax exemption at sale' },
   { key: 'modifiers', label: 'Modifiers' },
   { key: 'openPrice', label: 'Open-price items' },
   { key: 'giftCards', label: 'Gift cards' },

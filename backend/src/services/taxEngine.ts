@@ -23,6 +23,8 @@ export interface TaxContext {
   rates: TaxRate[];
   /** settings.tax_rate_default in basis points; used when there is no Standard class. */
   legacyRateBps: number;
+  /** A tax-exempt sale (certificate on file): every line yields 0. */
+  exempt?: boolean;
 }
 
 export interface TaxLineInput {
@@ -91,7 +93,7 @@ function defaultRates(ctx: TaxContext): AppliedRate[] {
 }
 
 function ratesFor(line: TaxLineInput, ctx: TaxContext, fallback: AppliedRate[]): AppliedRate[] {
-  if (line.nonTaxable) return [];
+  if (line.nonTaxable || ctx.exempt) return [];
   const cls = line.taxClassId ? ctx.classes.find((c) => c.id === line.taxClassId) : undefined;
   if (cls?.kind === 'exempt') return [];
   if (cls?.kind === 'rates') return classRates(cls, ctx);

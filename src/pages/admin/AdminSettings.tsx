@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -337,16 +338,14 @@ export default function AdminSettings() {
 
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="taxRate">Default Tax Rate (%)</Label>
-                    <Input
-                      id="taxRate"
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      max="100"
-                      value={(settings.taxRateDefault * 100).toFixed(2)}
-                      onChange={(e) => setSettings({ ...settings, taxRateDefault: parseFloat(e.target.value) / 100 || 0 })}
-                    />
+                    <Label>Sales tax</Label>
+                    <p className="text-sm text-muted-foreground">
+                      Rates, jurisdictions and product classes are set up on the{' '}
+                      <Link to="/admin/tax" className="underline">
+                        Tax screen
+                      </Link>
+                      .
+                    </p>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="timezone">Timezone</Label>

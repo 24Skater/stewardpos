@@ -5,11 +5,12 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const getProductById = vi.fn();
 const updateProduct = vi.fn();
+const listTaxClasses = vi.fn();
 const createAuditLog = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getProductById, updateProduct, createAuditLog }),
+    getAdapter: () => ({ getUserByEmail, getProductById, updateProduct, createAuditLog, listTaxClasses }),
   },
 }));
 
@@ -44,6 +45,7 @@ beforeEach(() => {
   });
   getProductById.mockResolvedValue(STORED);
   createAuditLog.mockResolvedValue({});
+  listTaxClasses.mockResolvedValue([{ id: 'c1', name: 'Food', kind: 'exempt', rateIds: [] }]);
   updateProduct.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
     ...STORED,
     ...patch,
@@ -95,6 +97,26 @@ describe('PUT /api/products/:id', () => {
       .put('/api/products/p1')
       .set('Authorization', `Bearer ${adminToken()}`)
       .send({ basePrice: -1 });
+
+    expect(response.status).toBe(400);
+    expect(updateProduct).not.toHaveBeenCalled();
+  });
+});
+
+describe('PUT /api/products/:id tax class', () => {
+  const put = (body: Record<string, unknown>) =>
+    request(app).put('/api/products/p1').set('Authorization', `Bearer ${adminToken()}`).send(body);
+
+  it('assigns a known tax class and can clear it with null', async () => {
+    expect((await put({ taxClassId: 'c1' })).status).toBe(200);
+    expect(updateProduct.mock.calls[0][1]).toEqual({ taxClassId: 'c1' });
+
+    expect((await put({ taxClassId: null })).status).toBe(200);
+    expect(updateProduct.mock.calls[1][1]).toEqual({ taxClassId: null });
+  });
+
+  it('rejects a tax class that does not exist', async () => {
+    const response = await put({ taxClassId: 'nope' });
 
     expect(response.status).toBe(400);
     expect(updateProduct).not.toHaveBeenCalled();

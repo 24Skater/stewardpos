@@ -135,3 +135,70 @@ describeSqlite('order tax lines on SQLite', () => {
     expect(await h.adapter.getProductById(productId)).toMatchObject({ taxClassId: null });
   });
 });
+
+describeSqlite('tax exemption, receipt lines and tax by rate on SQLite', () => {
+  const h = useFreshSqlite();
+  const RANGE = { from: Date.parse('2001-01-01T00:00:00.000Z'), to: Date.parse('2001-01-31T23:59:59.999Z') };
+  let seq = 0;
+
+  async function sell(taxLines: Array<{ name: string; rateBps: number; taxableCents: number; taxCents: number }>, extra = {}) {
+    seq += 1;
+    const { productId, variantId } = await seedProduct(h.adapter, `Widget ${seq}`, 5);
+    const order = await h.adapter.createOrder({
+      items: [{ productId, variantId, nameSnapshot: 'Widget', quantity: 1, unitPrice: 10, lineDiscount: 0, lineTotal: 10 }],
+      subtotal: 10, taxTotal: taxLines.reduce((a, t) => a + t.taxCents, 0) / 100, total: 10, paymentMethod: 'Cash',
+      taxLines: taxLines.map((t) => ({ rateId: null, ...t })),
+      ...extra,
+    });
+    h.db.prepare('UPDATE orders SET created_at = ? WHERE id = ?').run(Date.parse('2001-01-10T10:00:00.000Z'), order.id);
+    return String(order.id);
+  }
+
+  it('stores the exemption certificate and returns it with the tax lines', async () => {
+    const id = await sell([], { taxExemptCertificate: 'EX-123', taxExemptReason: 'Resale' });
+    expect(await h.adapter.getOrderById(id)).toMatchObject({
+      taxExemptCertificate: 'EX-123', taxExemptReason: 'Resale', taxLines: [],
+    });
+    const plain = await sell([{ name: 'State', rateBps: 600, taxableCents: 1000, taxCents: 60 }]);
+    expect(await h.adapter.getOrderById(plain)).toMatchObject({
+      taxExemptCertificate: null,
+      taxLines: [{ name: 'State', rateBps: 600, taxableAmount: 10, taxAmount: 0.6 }],
+    });
+  });
+
+  it('sums tax by rate over a range', async () => {
+    await sell([{ name: 'State', rateBps: 600, taxableCents: 1000, taxCents: 60 }, { name: 'City', rateBps: 250, taxableCents: 1000, taxCents: 25 }]);
+    await sell([{ name: 'State', rateBps: 600, taxableCents: 1000, taxCents: 60 }]);
+    expect(await h.adapter.getTaxByRate(RANGE)).toEqual([
+      { name: 'City', rateBps: 250, orderCount: 1, taxableAmount: 10, taxAmount: 0.25 },
+      { name: 'State', rateBps: 600, orderCount: 2, taxableAmount: 20, taxAmount: 1.2 },
+    ]);
+    expect(await h.adapter.getTaxByRate({ from: 0, to: 1 })).toEqual([]);
+  });
+
+  it('keeps a default exemption certificate on a customer', async () => {
+    const c = await h.adapter.createCustomer({ name: 'Acme', taxExemptCertificate: 'EX-9' });
+    expect(c.taxExemptCertificate).toBe('EX-9');
+    expect((await h.adapter.getAllCustomers()).find((x) => x.id === c.id)?.taxExemptCertificate).toBe('EX-9');
+    expect(await h.adapter.updateCustomer(String(c.id), { taxExemptCertificate: 'EX-10' })).toMatchObject({ taxExemptCertificate: 'EX-10' });
+    expect(await h.adapter.getCustomerById(String(c.id))).toMatchObject({ taxExemptCertificate: 'EX-10' });
+    expect(await h.adapter.updateCustomer(String(c.id), { name: 'Acme 2' })).toMatchObject({ taxExemptCertificate: 'EX-10' });
+  });
+});
+
+describeSqlite('product tax class on SQLite', () => {
+  const h = useFreshSqlite();
+
+  it('creates with a class, keeps it on a partial edit, and clears it with null', async () => {
+    const cls = await h.adapter.createTaxClass({ name: 'Food', kind: 'exempt', rateIds: [] });
+    const created = await h.adapter.createProduct({ name: 'Bread', category: 'Bakery', basePrice: 3, taxClassId: cls.id, variants: [] });
+    expect(created.taxClassId).toBe(cls.id);
+
+    const edited = await h.adapter.updateProduct(String(created.id), { basePrice: 4 });
+    expect(edited?.taxClassId).toBe(cls.id);
+    expect((await h.adapter.getAllProducts({})).products.find((p) => p.id === created.id)?.taxClassId).toBe(cls.id);
+
+    const cleared = await h.adapter.updateProduct(String(created.id), { taxClassId: null });
+    expect(cleared?.taxClassId).toBeNull();
+  });
+});

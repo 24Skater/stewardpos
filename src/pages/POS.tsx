@@ -17,6 +17,7 @@ import type {
   PaymentRequest,
   Product,
   StoreCredit,
+  TaxExemption,
   ValidatedPromo,
 } from "@/lib/api";
 import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
@@ -32,7 +33,7 @@ import type { OverrideAction, EmvReceipt } from "@/lib/api";
 import TipSelector from "@/components/TipSelector";
 import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
-import type { AppliedDiscount } from "@/lib/register-math";
+import type { AppliedDiscount, CartTotals } from "@/lib/register-math";
 import {
   amountDueAfterCredit,
   buildPayments as buildPaymentsFor,
@@ -267,6 +268,13 @@ export default function POS() {
   const [tip, setTip] = useState<TipRequest | null>(null);
   const [customerEmail, setCustomerEmail] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  // Tax-exempt sale: the certificate is sent with the sale and the server prices it with no tax.
+  const [taxExemption, setTaxExemption] = useState<TaxExemption | null>(null);
+  const [exemptDialogOpen, setExemptDialogOpen] = useState(false);
+  const [exemptCertificate, setExemptCertificate] = useState("");
+  const [exemptReason, setExemptReason] = useState("");
+  // What the server says the cart costs, keyed by the request it answered.
+  const [quoted, setQuoted] = useState<{ key: string; totals: CartTotals; tip: number } | null>(null);
   // A picked customer wins over a typed email; orders link to customers by email/phone.
   const customerFields = () => {
     const email = (selectedCustomer ? selectedCustomer.email ?? "" : customerEmail).trim();
@@ -437,17 +445,71 @@ export default function POS() {
 
   const toDiscountRequests = (applied: AppliedDiscount[]) => discountRequestsOf(applied);
 
-  const calculateTotals = () => totalsOf(cart, appliedDiscounts, taxRate);
-
   const tipsEnabled = settings?.features?.tips === true;
+  const sentTip = tipsEnabled ? tip : null;
+  // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
+  // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
+  const quoteKey = JSON.stringify({
+    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null]),
+    discounts: toDiscountRequests(appliedDiscounts),
+    exempt: taxExemption?.certificateNumber ?? null,
+    tip: sentTip,
+  });
+  const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
+  // Totals before the tip; `total` here never includes it.
+  const totals: CartTotals = useMemo(
+    () => quoteCurrent?.totals ?? totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate),
+    [quoteCurrent, cart, appliedDiscounts, taxExemption, taxRate]
+  );
+  const calculateTotals = () => totals;
+
+  useEffect(() => {
+    if (cart.length === 0) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const q = await ordersApi.quote({
+            items: cart.map((i) => ({
+              productId: i.productId,
+              ...(i.variantId ? { variantId: i.variantId } : {}),
+              quantity: i.quantity,
+              ...(i.notes ? { notes: i.notes } : {}),
+            })),
+            appliedDiscounts: toDiscountRequests(appliedDiscounts),
+            ...(taxExemption ? { taxExemption } : {}),
+            ...(sentTip ? { tip: sentTip } : {}),
+          });
+          if (!stale && q) {
+            setQuoted({
+              key: quoteKey,
+              totals: {
+                subtotal: q.subtotal,
+                discountTotal: q.discountTotal,
+                taxTotal: q.taxTotal,
+                total: Math.round((q.total - (q.tip ?? 0)) * 100) / 100,
+              },
+              tip: q.tip ?? 0,
+            });
+          }
+        } catch (error) {
+          logger.warn("Quote failed; showing local totals", error);
+        }
+      })();
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+    // quoteKey captures every input the quote depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey]);
+
   const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
   // Same base as the server: total less tax is the pre-tax, post-discount amount.
-  const tipBase = (() => {
-    const t = totalsOf(cart, appliedDiscounts, taxRate);
-    return t.total - t.taxTotal;
-  })();
-  const tipAmount = tipsEnabled ? tipDollarsFor(tip, tipBase) : 0;
-  const totalWithTip = Math.round((totalsOf(cart, appliedDiscounts, taxRate).total + tipAmount) * 100) / 100;
+  const tipBase = totals.total - totals.taxTotal;
+  const tipAmount = quoteCurrent ? quoteCurrent.tip : tipsEnabled ? tipDollarsFor(tip, tipBase) : 0;
+  const totalWithTip = Math.round((totals.total + tipAmount) * 100) / 100;
 
   const creditApplied = useMemo(
     () => creditAppliedTo(totalWithTip, appliedCredit),
@@ -458,6 +520,19 @@ export default function POS() {
     () => amountDueAfterCredit(totalWithTip, creditApplied),
     [creditApplied, totalWithTip]
   );
+
+  const openExemptDialog = () => {
+    setExemptCertificate(taxExemption?.certificateNumber ?? selectedCustomer?.taxExemptCertificate ?? "");
+    setExemptReason(taxExemption?.reason ?? "");
+    setExemptDialogOpen(true);
+  };
+
+  const applyExemption = () => {
+    const certificateNumber = exemptCertificate.trim();
+    if (!certificateNumber) return;
+    setTaxExemption({ certificateNumber, ...(exemptReason.trim() ? { reason: exemptReason.trim() } : {}) });
+    setExemptDialogOpen(false);
+  };
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
     buildPaymentsFor(method, appliedCredit, creditApplied, amountDue);
@@ -805,6 +880,7 @@ export default function POS() {
         ...(tip ? { tip } : {}),
         // The server recomputes the amounts; this says which discounts to honour.
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
+        ...(taxExemption ? { taxExemption } : {}),
         paymentMethod: selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
@@ -842,6 +918,7 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail("");
       setSelectedCustomer(null);
+      setTaxExemption(null);
       setAppliedDiscounts([]);
       // Reset to first enabled payment method for next sale
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
@@ -931,6 +1008,7 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
         ...(tip ? { tip } : {}),
         storeCreditCode: appliedCredit?.code,
+        ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
       });
@@ -1023,6 +1101,7 @@ export default function POS() {
         total: totalWithTip,
         ...(tip ? { tip } : {}),
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
+        ...(taxExemption ? { taxExemption } : {}),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
         ...customerFields(),
@@ -1060,6 +1139,7 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail('');
       setSelectedCustomer(null);
+      setTaxExemption(null);
       setAppliedDiscounts([]);
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
       else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
@@ -1780,6 +1860,19 @@ export default function POS() {
                   <span>${tipAmount.toFixed(2)}</span>
                 </div>
               )}
+              {taxExemption && (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Tax exempt ({taxExemption.certificateNumber})</span>
+                  <Button variant="ghost" size="sm" onClick={() => setTaxExemption(null)}>
+                    Remove exemption
+                  </Button>
+                </div>
+              )}
+              {!taxExemption && settings?.features?.taxExemption === true && (
+                <Button variant="outline" size="sm" data-testid="tax-exempt" onClick={openExemptDialog}>
+                  Tax exempt
+                </Button>
+              )}
               <div className="border-t pt-2 flex justify-between items-center">
                 <span className="text-lg font-semibold text-foreground">Total</span>
                 {/*
@@ -1796,6 +1889,39 @@ export default function POS() {
               </div>
             </div>
           </div>
+
+          <Dialog open={exemptDialogOpen} onOpenChange={setExemptDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Tax exempt sale</DialogTitle>
+                <DialogDescription>
+                  Record the customer&apos;s certificate. The sale is priced with no tax.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <Label htmlFor="exempt-certificate">Certificate number</Label>
+                  <Input
+                    id="exempt-certificate"
+                    value={exemptCertificate}
+                    onChange={(e) => setExemptCertificate(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="exempt-reason">Reason (optional)</Label>
+                  <Input id="exempt-reason" value={exemptReason} onChange={(e) => setExemptReason(e.target.value)} />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setExemptDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button onClick={applyExemption} disabled={!exemptCertificate.trim()}>
+                  Apply exemption
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           {/* Terminal Status Panel */}
           {terminalState.phase !== 'idle' && (

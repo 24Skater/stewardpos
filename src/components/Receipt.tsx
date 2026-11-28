@@ -107,10 +107,24 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
             <span>−${order.discountTotal.toFixed(2)}</span>
           </div>
         )}
-        <div className="flex justify-between">
-          <span>Tax:</span>
-          <span>${order.taxTotal.toFixed(2)}</span>
-        </div>
+        {order.taxLines && order.taxLines.length > 0 ? (
+          order.taxLines.map((line) => (
+            <div key={`${line.name}-${line.rateBps}`} className="flex justify-between">
+              <span>
+                {line.name} ({(line.rateBps / 100).toFixed(2)}%):
+              </span>
+              <span>${line.taxAmount.toFixed(2)}</span>
+            </div>
+          ))
+        ) : (
+          <div className="flex justify-between">
+            <span>Tax:</span>
+            <span>${order.taxTotal.toFixed(2)}</span>
+          </div>
+        )}
+        {order.taxExemptCertificate ? (
+          <p>Tax exempt, certificate {order.taxExemptCertificate}</p>
+        ) : null}
         {(order.tip ?? 0) > 0 && (
           <div className="flex justify-between">
             <span>Tip:</span>

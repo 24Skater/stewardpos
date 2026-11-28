@@ -124,3 +124,11 @@ describe('repriceOrder with configured tax', () => {
     expect(priced.taxTotal).toBe(0.57);
   });
 });
+
+describe('computeTax exempt sale', () => {
+  it('yields 0 for every line when the context is exempt', () => {
+    const r = computeTax([{ lineId: 'a', netCents: 1000 }], ctx({ exempt: true }));
+    expect(r.totalTaxCents).toBe(0);
+    expect(r.byRate).toEqual([]);
+  });
+});
