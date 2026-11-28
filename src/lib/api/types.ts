@@ -277,6 +277,7 @@ export interface QuoteCartRequest {
   items: QuoteCartLine[];
   appliedDiscounts?: AppliedDiscountRequest[];
   taxExemption?: TaxExemption;
+  tip?: TipRequest;
 }
 
 /**
@@ -291,7 +292,9 @@ export interface QuotedCart {
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
+  /** Includes `tip`. */
   total: number;
+  tip?: number;
   appliedDiscounts: Array<{
     source: string;
     id?: string;
