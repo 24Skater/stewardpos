@@ -20,3 +20,9 @@ Migration on a SQLite DB with `tax_rate_default = 0.0825` creates exactly one ra
 `docs/guides/tax.md` (setup half), with "tax law varies; this is not tax advice".
 
 Out of scope: applying rates (T-11).
+
+## Pre-step findings
+- `cartPricing.priceCart` passes `settings.taxRateDefault` (a decimal fraction, 0.0825 = 8.25%) to `repriceOrder`.
+- `pricing.ts` `repriceOrder` sums line totals in cents, subtracts the order-level discount, then computes `taxCents = Math.round(taxableCents * taxRate)` once on the whole order. Tax is rounded per ORDER, not per line.
+- So `tax_rounding` defaults to `order`. Rate bps = `round(tax_rate_default * 10000)`.
+- Migration number is 038 (latest existing is 037), not 034.

@@ -5,6 +5,11 @@ import { DatabaseError, ValidationError } from '../../utils/errors';
 import {
   DbRow,
   asRows,
+  type TaxJurisdiction,
+  type TaxRate,
+  type TaxRateInput,
+  type TaxClass,
+  type TaxClassInput,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -420,6 +425,47 @@ function mapRegisterOverrideSummary(row: DbRow): DbRow {
  */
 function isInvalidTextRepresentation(error: unknown): boolean {
   return (error as { code?: string } | null)?.code === '22P02';
+}
+
+const TAX_RATE_COLS = 'id, jurisdiction_id, name, rate_bps, active';
+const TAX_CLASS_COLS = `c.id, c.name, c.kind,
+  COALESCE((SELECT array_agg(rate_id::text) FROM tax_class_rates WHERE class_id = c.id), '{}') AS rate_ids`;
+
+const toTaxJurisdiction = (r: DbRow): TaxJurisdiction => ({ id: r.id, name: r.name });
+
+const toTaxRate = (r: DbRow): TaxRate => ({
+  id: r.id,
+  jurisdictionId: r.jurisdiction_id,
+  name: r.name,
+  rateBps: Number(r.rate_bps),
+  active: r.active,
+});
+
+const toTaxClass = (r: DbRow): TaxClass => ({ id: r.id, name: r.name, kind: r.kind, rateIds: r.rate_ids });
+
+function isForeignKeyViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '23503';
+}
+
+/** A bad jurisdiction or rate id is the caller's mistake (400); anything else is a fault. */
+function taxWriteError(error: unknown, action: string): Error {
+  if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+    return new ValidationError('Unknown jurisdiction or rate');
+  }
+  logger.error(`Error trying to ${action}:`, error);
+  return new DatabaseError(`Failed to ${action}`);
+}
+
+async function setTaxClassRates(
+  q: { query: (text: string, values?: unknown[]) => Promise<unknown> },
+  classId: string,
+  rateIds: string[]
+): Promise<void> {
+  await q.query('DELETE FROM tax_class_rates WHERE class_id = $1', [classId]);
+  await q.query('INSERT INTO tax_class_rates (class_id, rate_id) SELECT $1::uuid, unnest($2::uuid[]) ON CONFLICT DO NOTHING', [
+    classId,
+    rateIds,
+  ]);
 }
 
 const WEBHOOK_SUB_COLS = `id, url, events, active, created_at,
@@ -951,6 +997,160 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error marking webhook delivery:', error);
       throw new DatabaseError('Failed to update webhook delivery');
+    }
+  }
+
+  // Tax engine: jurisdictions, rates, classes
+  async listTaxJurisdictions(): Promise<TaxJurisdiction[]> {
+    try {
+      const result = await this.pool.query('SELECT id, name FROM tax_jurisdictions ORDER BY name');
+      return result.rows.map(toTaxJurisdiction);
+    } catch (error) {
+      logger.error('Error listing tax jurisdictions:', error);
+      throw new DatabaseError('Failed to list tax jurisdictions');
+    }
+  }
+
+  async createTaxJurisdiction(name: string): Promise<TaxJurisdiction> {
+    try {
+      const result = await this.pool.query('INSERT INTO tax_jurisdictions (name) VALUES ($1) RETURNING id, name', [name]);
+      return toTaxJurisdiction(result.rows[0]);
+    } catch (error) {
+      logger.error('Error creating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to create tax jurisdiction');
+    }
+  }
+
+  async updateTaxJurisdiction(id: string, name: string): Promise<TaxJurisdiction | null> {
+    try {
+      const result = await this.pool.query('UPDATE tax_jurisdictions SET name = $2 WHERE id = $1 RETURNING id, name', [id, name]);
+      return result.rows[0] ? toTaxJurisdiction(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to update tax jurisdiction');
+    }
+  }
+
+  async deleteTaxJurisdiction(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_jurisdictions WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax jurisdiction:', error);
+      throw new DatabaseError('Failed to delete tax jurisdiction');
+    }
+  }
+
+  async listTaxRates(): Promise<TaxRate[]> {
+    try {
+      const result = await this.pool.query(`SELECT ${TAX_RATE_COLS} FROM tax_rates ORDER BY name`);
+      return result.rows.map(toTaxRate);
+    } catch (error) {
+      logger.error('Error listing tax rates:', error);
+      throw new DatabaseError('Failed to list tax rates');
+    }
+  }
+
+  async createTaxRate(input: TaxRateInput): Promise<TaxRate> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO tax_rates (jurisdiction_id, name, rate_bps, active) VALUES ($1, $2, $3, $4)
+         RETURNING ${TAX_RATE_COLS}`,
+        [input.jurisdictionId, input.name, input.rateBps, input.active]
+      );
+      return toTaxRate(result.rows[0]);
+    } catch (error) {
+      throw taxWriteError(error, 'create tax rate');
+    }
+  }
+
+  async updateTaxRate(id: string, patch: Partial<TaxRateInput>): Promise<TaxRate | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE tax_rates SET jurisdiction_id = COALESCE($2, jurisdiction_id), name = COALESCE($3, name),
+           rate_bps = COALESCE($4, rate_bps), active = COALESCE($5, active)
+         WHERE id = $1 RETURNING ${TAX_RATE_COLS}`,
+        [id, patch.jurisdictionId ?? null, patch.name ?? null, patch.rateBps ?? null, patch.active ?? null]
+      );
+      return result.rows[0] ? toTaxRate(result.rows[0]) : null;
+    } catch (error) {
+      throw taxWriteError(error, 'update tax rate');
+    }
+  }
+
+  async deleteTaxRate(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_rates WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax rate:', error);
+      throw new DatabaseError('Failed to delete tax rate');
+    }
+  }
+
+  async listTaxClasses(): Promise<TaxClass[]> {
+    try {
+      const result = await this.pool.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c ORDER BY c.name`);
+      return result.rows.map(toTaxClass);
+    } catch (error) {
+      logger.error('Error listing tax classes:', error);
+      throw new DatabaseError('Failed to list tax classes');
+    }
+  }
+
+  async createTaxClass(input: TaxClassInput): Promise<TaxClass> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const created = await client.query('INSERT INTO tax_classes (name, kind) VALUES ($1, $2) RETURNING id', [input.name, input.kind]);
+      const id = created.rows[0].id as string;
+      await setTaxClassRates(client, id, input.rateIds);
+      const row = await client.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c WHERE c.id = $1`, [id]);
+      await client.query('COMMIT');
+      return toTaxClass(row.rows[0]);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw taxWriteError(error, 'create tax class');
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateTaxClass(id: string, patch: Partial<TaxClassInput>): Promise<TaxClass | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const updated = await client.query(
+        'UPDATE tax_classes SET name = COALESCE($2, name), kind = COALESCE($3, kind) WHERE id = $1 RETURNING id',
+        [id, patch.name ?? null, patch.kind ?? null]
+      );
+      if (!updated.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      if (patch.rateIds) await setTaxClassRates(client, id, patch.rateIds);
+      const row = await client.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c WHERE c.id = $1`, [id]);
+      await client.query('COMMIT');
+      return toTaxClass(row.rows[0]);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw taxWriteError(error, 'update tax class');
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteTaxClass(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_classes WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax class:', error);
+      throw new DatabaseError('Failed to delete tax class');
     }
   }
 
