@@ -5,6 +5,7 @@ import {
   toDollars,
   type PriceableProduct,
 } from './pricing';
+import type { TaxContext } from './taxEngine';
 import {
   validateAppliedDiscounts,
   type AppliedDiscountRequest,
@@ -57,6 +58,13 @@ export interface PricedCart {
   appliedDiscounts: ValidatedDiscount[];
 }
 
+interface TaxSettings {
+  taxRateDefault?: number;
+  taxMode?: TaxContext['mode'];
+  taxRounding?: TaxContext['rounding'];
+  taxDefaultTaxable?: boolean;
+}
+
 export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
@@ -71,7 +79,16 @@ export async function priceCart(
   }
 
   const settings = await adapter.getSettings();
-  const taxRate = Number((settings as { taxRateDefault?: number } | null)?.taxRateDefault ?? 0);
+  const cfg = (settings ?? {}) as TaxSettings;
+  const taxRate = Number(cfg.taxRateDefault ?? 0);
+  const tax: TaxContext = {
+    mode: cfg.taxMode ?? 'exclusive',
+    rounding: cfg.taxRounding ?? 'order',
+    defaultTaxable: cfg.taxDefaultTaxable ?? true,
+    classes: await adapter.listTaxClasses(),
+    rates: await adapter.listTaxRates(),
+    legacyRateBps: 0, // filled from taxRate by repriceOrder
+  };
 
   const lines = items.map((item) => ({
     productId: item.productId,
@@ -82,7 +99,7 @@ export async function priceCart(
 
   // Priced once without discounts first: a percentage discount needs a subtotal
   // to apply to, and that subtotal has to come from the catalog too.
-  const undiscounted = repriceOrder(lines, catalog, { taxRate });
+  const undiscounted = repriceOrder(lines, catalog, { taxRate, tax });
 
   const validated = await validateAppliedDiscounts(appliedDiscounts, adapter, {
     subtotalCents: toCents(undiscounted.subtotal),
@@ -93,6 +110,7 @@ export async function priceCart(
   return {
     ...repriceOrder(lines, catalog, {
       taxRate,
+      tax,
       requestedDiscount: toDollars(validated.totalCents),
     }),
     appliedDiscounts: validated.discounts,

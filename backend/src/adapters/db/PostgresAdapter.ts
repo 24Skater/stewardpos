@@ -21,6 +21,7 @@ import {
   type PaymentAttempt,
   type PaymentAttemptCreate,
   type PaymentAttemptUpdate,
+  type OrderTaxLineInput,
 } from './types';
 import { toCents } from '../../services/pricing';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
@@ -783,6 +784,7 @@ export class PostgresAdapter {
         basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -1359,6 +1361,15 @@ export class PostgresAdapter {
             }
           }
         }
+      }
+
+      // The per-rate tax breakdown rides in the same transaction as the order it explains.
+      for (const t of (order.taxLines as OrderTaxLineInput[] | undefined) ?? []) {
+        await client.query(
+          `INSERT INTO order_tax_lines (order_id, rate_id, name, rate_bps, taxable_cents, tax_cents)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [newOrder.id, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents]
+        );
       }
 
       // Payments, and any store credit they spend, inside the same transaction as
@@ -2349,6 +2360,9 @@ export class PostgresAdapter {
       const s = result.rows[0];
       return {
         taxRateDefault: s.tax_rate_default ? parseFloat(s.tax_rate_default) : 0,
+        taxMode: s.tax_mode,
+        taxRounding: s.tax_rounding,
+        taxDefaultTaxable: s.tax_default_taxable !== false,
         storeName: s.store_name,
         storeEmail: s.store_email,
         storePhone: s.store_phone,

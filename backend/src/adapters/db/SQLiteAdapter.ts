@@ -72,6 +72,7 @@ import {
   type PaymentAttempt,
   type PaymentAttemptCreate,
   type PaymentAttemptUpdate,
+  type OrderTaxLineInput,
 } from './types';
 import { toCents } from '../../services/pricing';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
@@ -668,6 +669,7 @@ export class SQLiteAdapter {
         basePrice: centsToDollars(product.base_price_cents),
         image: product.image,
         barcode: product.barcode,
+        taxClassId: product.tax_class_id ?? null,
         variants: variants.map(mapVariantRow),
         createdAt: product.created_at,
         updatedAt: product.updated_at,
@@ -1271,6 +1273,15 @@ export class SQLiteAdapter {
             }
           }
         }
+      }
+
+      for (const t of (order.taxLines as OrderTaxLineInput[] | undefined) ?? []) {
+        this.db
+          .prepare(
+            `INSERT INTO order_tax_lines (order_id, rate_id, name, rate_bps, taxable_cents, tax_cents)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .run(createdOrder.id, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents);
       }
 
       // See the Postgres adapter: payments and any store credit they spend belong
@@ -2252,6 +2263,9 @@ export class SQLiteAdapter {
 
       return {
         taxRateDefault: s.tax_rate_default,
+        taxMode: s.tax_mode,
+        taxRounding: s.tax_rounding,
+        taxDefaultTaxable: s.tax_default_taxable !== 0,
         storeName: s.store_name,
         storeEmail: s.store_email,
         storePhone: s.store_phone,

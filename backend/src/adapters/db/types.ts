@@ -25,6 +25,15 @@ export interface TaxClass {
   rateIds: string[];
 }
 
+/** One row of order_tax_lines, in cents, as written by createOrder. */
+export interface OrderTaxLineInput {
+  rateId: string | null;
+  name: string;
+  rateBps: number;
+  taxableCents: number;
+  taxCents: number;
+}
+
 export type TaxRateInput = Omit<TaxRate, 'id'>;
 export type TaxClassInput = Omit<TaxClass, 'id'>;
 

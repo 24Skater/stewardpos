@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
-import { describeSqlite, useFreshSqlite } from './sqliteHarness';
+import { describeSqlite, seedProduct, useFreshSqlite } from './sqliteHarness';
 import { ValidationError } from '../../../utils/errors';
 
 const MIGRATIONS = path.join(__dirname, '../../../../migrations/sqlite');
@@ -96,5 +96,42 @@ describeSqlite('tax CRUD on SQLite', () => {
     expect((await h.adapter.listTaxClasses()).find((x) => x.id === c.id)?.rateIds).toEqual([r2.id]);
     expect(await h.adapter.deleteTaxClass(c.id)).toBe(true);
     expect(await h.adapter.deleteTaxClass(c.id)).toBe(false);
+  });
+});
+
+describeSqlite('order tax lines on SQLite', () => {
+  const h = useFreshSqlite();
+
+  it('writes the breakdown with the order, and rolls it back with a failed order', async () => {
+    const { productId, variantId } = await seedProduct(h.adapter, 'Widget', 2);
+    const item = (quantity: number) => ({
+      productId,
+      variantId,
+      nameSnapshot: 'Widget',
+      quantity,
+      unitPrice: 5,
+      lineDiscount: 0,
+      lineTotal: 5 * quantity,
+    });
+    const taxLines = [{ rateId: null, name: 'Tax', rateBps: 800, taxableCents: 500, taxCents: 40 }];
+
+    const order = await h.adapter.createOrder({
+      items: [item(1)], subtotal: 5, taxTotal: 0.4, total: 5.4, paymentMethod: 'Cash', taxLines,
+    });
+    expect(h.db.prepare('SELECT rate_id, name, rate_bps, taxable_cents, tax_cents FROM order_tax_lines WHERE order_id = ?').all(order.id)).toEqual([
+      { rate_id: null, name: 'Tax', rate_bps: 800, taxable_cents: 500, tax_cents: 40 },
+    ]);
+
+    await expect(
+      h.adapter.createOrder({ items: [item(5)], subtotal: 25, total: 25, paymentMethod: 'Cash', taxLines })
+    ).rejects.toThrow('Not enough stock');
+    expect((h.db.prepare('SELECT COUNT(*) AS c FROM order_tax_lines').get() as { c: number }).c).toBe(1);
+  });
+
+  it('exposes tax settings and a product tax class to pricing', async () => {
+    const { productId } = await seedProduct(h.adapter, 'Widget', 1);
+    await h.adapter.updateSettings({ storeName: 'S' });
+    expect(await h.adapter.getSettings()).toMatchObject({ taxMode: 'exclusive', taxRounding: 'order', taxDefaultTaxable: true });
+    expect(await h.adapter.getProductById(productId)).toMatchObject({ taxClassId: null });
   });
 });
