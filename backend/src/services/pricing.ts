@@ -247,13 +247,11 @@ export function repriceOrder(
   const applied = new Map(tax.byRate.map((r) => [r.rateId, r]));
   tax.lines.forEach((result, i) => {
     items[i].taxCents = result.taxCents;
-    items[i].taxDetail = result.rates.map((r) => ({
-      rateId: r.rateId,
-      name: applied.get(r.rateId)?.name ?? '',
-      rateBps: applied.get(r.rateId)?.rateBps ?? 0,
-      cents: r.cents,
-      taxableCents: lineCents[i] - discounts[i],
-    }));
+    items[i].taxDetail = result.rates.map((r) => {
+      // Every rate on a line is in byRate: the engine builds both from the same groups.
+      const { name, rateBps } = applied.get(r.rateId) as TaxByRate;
+      return { rateId: r.rateId, name, rateBps, cents: r.cents, taxableCents: lineCents[i] - discounts[i] };
+    });
   });
 
   return {
