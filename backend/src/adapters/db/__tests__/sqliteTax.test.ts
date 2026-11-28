@@ -70,6 +70,19 @@ describeSqlite('tax CRUD on SQLite', () => {
     expect(await h.adapter.deleteTaxRate(r.id)).toBe(false);
   });
 
+  it('refuses a bad reference on update and cascades a jurisdiction delete', async () => {
+    const j = await h.adapter.createTaxJurisdiction('Cascade');
+    const r = await h.adapter.createTaxRate({ jurisdictionId: j.id, name: 'R', rateBps: 5, active: true });
+    await expect(h.adapter.updateTaxRate(r.id, { jurisdictionId: 'nope' })).rejects.toBeInstanceOf(ValidationError);
+    const c = await h.adapter.createTaxClass({ name: 'Linked', kind: 'rates', rateIds: [r.id] });
+    await expect(h.adapter.updateTaxClass(c.id, { rateIds: ['nope'] })).rejects.toBeInstanceOf(ValidationError);
+    expect((await h.adapter.listTaxClasses()).find((x) => x.id === c.id)?.rateIds).toEqual([r.id]);
+    await h.adapter.deleteTaxJurisdiction(j.id);
+    expect((await h.adapter.listTaxRates()).some((x) => x.id === r.id)).toBe(false);
+    expect((await h.adapter.listTaxClasses()).find((x) => x.id === c.id)?.rateIds).toEqual([]);
+    expect(await h.adapter.updateTaxClass(c.id, { kind: 'exempt' })).toMatchObject({ kind: 'exempt', name: 'Linked' });
+  });
+
   it('manages classes and their rate links', async () => {
     const j = await h.adapter.createTaxJurisdiction('City');
     const r1 = await h.adapter.createTaxRate({ jurisdictionId: j.id, name: 'A', rateBps: 100, active: true });
