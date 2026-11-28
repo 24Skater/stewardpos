@@ -105,6 +105,49 @@ describe('createOrder', () => {
   });
 });
 
+describe('order tax lines', () => {
+  it('writes one row per rate with the snapshot, in the order transaction', async () => {
+    const order = await h.adapter.createOrder(
+      sale(1, {
+        taxTotal: 0.4,
+        total: 5.4,
+        taxLines: [{ rateId: null, name: `${mark} Tax`, rateBps: 800, taxableCents: 500, taxCents: 40 }],
+      })
+    );
+
+    const { rows } = await h.query('SELECT * FROM order_tax_lines WHERE order_id = $1', [order.id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ rate_id: null, name: `${mark} Tax`, rate_bps: 800 });
+    expect(Number(rows[0].taxable_cents)).toBe(500);
+    expect(Number(rows[0].tax_cents)).toBe(40);
+  });
+
+  it('writes none for an order without a breakdown', async () => {
+    const order = await h.adapter.createOrder(sale(1));
+    const { rows } = await h.query('SELECT 1 FROM order_tax_lines WHERE order_id = $1', [order.id]);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('rolls the rows back with a failed order', async () => {
+    await expect(
+      h.adapter.createOrder(
+        sale(9999, { taxLines: [{ rateId: null, name: `${mark} Gone`, rateBps: 1, taxableCents: 1, taxCents: 1 }] })
+      )
+    ).rejects.toThrow('Not enough stock');
+    const { rows } = await h.query('SELECT 1 FROM order_tax_lines WHERE name = $1', [`${mark} Gone`]);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('exposes tax settings and a product tax class to pricing', async () => {
+    const settings = await h.adapter.getSettings();
+    // The settings row may not exist on a bare test database.
+    if (settings) {
+      expect(settings).toMatchObject({ taxMode: expect.stringMatching(/^(exclusive|inclusive)$/), taxDefaultTaxable: expect.any(Boolean) });
+    }
+    expect(await h.adapter.getProductById(productId)).toMatchObject({ taxClassId: null });
+  });
+});
+
 describe('stock under concurrency', () => {
   it('does not oversell when sales race for the last units', async () => {
     // The decrement is a conditional UPDATE (`WHERE stock >= n`) rather than a

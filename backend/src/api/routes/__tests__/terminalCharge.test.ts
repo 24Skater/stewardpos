@@ -34,6 +34,8 @@ vi.mock('../../../services/database', () => ({
       getTerminalTransactionByChargeId,
       updateTerminalTransactionByChargeId,
       getSettings,
+      listTaxClasses: async () => [],
+      listTaxRates: async () => [],
       getRegisters,
       getRegisterById,
       getProductById,

@@ -1,4 +1,5 @@
 import { ValidationError } from '../utils/errors';
+import { allocateCents, computeTax, type TaxContext, type TaxByRate } from './taxEngine';
 
 /**
  * Server-side repricing for a sale.
@@ -52,6 +53,7 @@ export interface PriceableProduct {
   id: string;
   name: string;
   basePrice: number;
+  taxClassId?: string | null;
   variants?: PriceableVariant[];
 }
 
@@ -83,6 +85,8 @@ export interface PricedOrder {
   discountTotal: number;
   taxTotal: number;
   total: number;
+  /** Per-rate breakdown in cents, persisted as order_tax_lines. */
+  taxLines: TaxByRate[];
 }
 
 /**
@@ -107,6 +111,8 @@ export function variantPriceCents(product: PriceableProduct, variant?: Priceable
 export interface RepriceOptions {
   /** Fractional rate, e.g. 0.08 for 8%. Taken from store settings, never the client. */
   taxRate: number;
+  /** Configured tax rules; absent means the single `taxRate` applies to everything. */
+  tax?: TaxContext;
   /**
    * Discount the caller asks to apply, in dollars.
    *
@@ -145,6 +151,7 @@ export function repriceOrder(
   }
 
   const items: PricedLine[] = [];
+  const lineCents: number[] = [];
   let subtotalCents = 0;
 
   for (const line of requested) {
@@ -176,8 +183,9 @@ export function repriceOrder(
     }
 
     const unitCents = variantPriceCents(product, variant);
-    const lineCents = unitCents * line.quantity;
-    subtotalCents += lineCents;
+    const lineTotalCents = unitCents * line.quantity;
+    lineCents.push(lineTotalCents);
+    subtotalCents += lineTotalCents;
 
     items.push({
       productId: product.id,
@@ -192,7 +200,7 @@ export function repriceOrder(
       quantity: line.quantity,
       unitPrice: toDollars(unitCents),
       lineDiscount: 0,
-      lineTotal: toDollars(lineCents),
+      lineTotal: toDollars(lineTotalCents),
       notes: line.notes,
     });
   }
@@ -202,14 +210,33 @@ export function repriceOrder(
     subtotalCents
   );
   const taxableCents = subtotalCents - discountCents;
-  const taxCents = Math.round(taxableCents * options.taxRate);
+  // Discounts come off before tax, spread over the lines in proportion to their value.
+  const discounts = allocateCents(discountCents, lineCents);
+  const ctx: TaxContext = options.tax ?? {
+    mode: 'exclusive',
+    rounding: 'order',
+    defaultTaxable: true,
+    classes: [],
+    rates: [],
+    legacyRateBps: 0,
+  };
+  const tax = computeTax(
+    items.map((item, i) => ({
+      lineId: String(i),
+      netCents: lineCents[i] - discounts[i],
+      taxClassId: products.get(item.productId)?.taxClassId,
+    })),
+    { ...ctx, legacyRateBps: Math.round(options.taxRate * 10000) }
+  );
 
   return {
     items,
     subtotal: toDollars(subtotalCents),
     discountTotal: toDollars(discountCents),
-    taxTotal: toDollars(taxCents),
-    total: toDollars(taxableCents + taxCents),
+    taxTotal: toDollars(tax.totalTaxCents),
+    // Inclusive prices already contain the tax.
+    total: toDollars(ctx.mode === 'inclusive' ? taxableCents : taxableCents + tax.totalTaxCents),
+    taxLines: tax.byRate,
   };
 }
 

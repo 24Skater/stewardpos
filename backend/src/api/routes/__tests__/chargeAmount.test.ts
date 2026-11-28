@@ -32,6 +32,8 @@ vi.mock('../../../services/database', () => ({
     getAdapter: () => ({
       getUserByEmail,
       getSettings,
+      listTaxClasses: async () => [],
+      listTaxRates: async () => [],
       getProductById,
       getStoreCreditByCode,
       createPaymentAttempt,
