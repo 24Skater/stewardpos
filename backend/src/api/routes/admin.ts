@@ -803,18 +803,6 @@ function encryptProviderSecrets(providers: Record<string, unknown>): Record<stri
   return out;
 }
 
-/**
- * Keeps the Standard tax rate in step with the settings screen's single rate, which is
- * the only tax UI today. Only a Standard class with exactly one rate is touched: more or
- * fewer means the store configured tax in the new tables. T-12 removes this when the tax screen ships.
- */
-async function syncStandardTaxRate(adapter: ReturnType<typeof db.getAdapter>, taxRateDefault: number): Promise<void> {
-  const standard = (await adapter.listTaxClasses()).find((c) => c.name === 'Standard' && c.kind === 'rates');
-  if (standard?.rateIds.length === 1) {
-    await adapter.updateTaxRate(standard.rateIds[0], { rateBps: Math.round(taxRateDefault * 10000) });
-  }
-}
-
 router.put('/settings', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const settingsData = updateSettingsSchema.parse(req.body);
@@ -824,9 +812,6 @@ router.put('/settings', requirePermission('settings', 'write'), async (req: Auth
     const settings = await adapter.updateSettings(
       await preserveSecrets(settingsData as Record<string, unknown>, adapter)
     );
-    if (settingsData.taxRateDefault !== undefined) {
-      await syncStandardTaxRate(adapter, settingsData.taxRateDefault);
-    }
 
     logger.info('Settings updated');
     await audit(req, {

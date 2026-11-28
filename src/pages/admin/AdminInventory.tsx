@@ -8,7 +8,7 @@ import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { adminApi, categoriesApi, productsApi, uploadApi } from '@/lib/api';
+import { adminApi, categoriesApi, productsApi, taxApi, uploadApi, type TaxClass } from '@/lib/api';
 import type {
   Category,
   CreateProductRequest,
@@ -56,7 +56,13 @@ export default function AdminInventory() {
   /** When set, the category field is a "name a new one" input rather than the picker. */
   const [newCategory, setNewCategory] = useState<string | null>(null);
   const [addingCategory, setAddingCategory] = useState(false);
+  const [taxClasses, setTaxClasses] = useState<TaxClass[]>([]);
   const { toast } = useToast();
+
+  useEffect(() => {
+    // The class picker is optional; a store without tax setup access just sees "Default".
+    taxApi.classes.list().then(setTaxClasses).catch(() => setTaxClasses([]));
+  }, []);
 
   useEffect(() => {
     const loadSession = async () => {
@@ -287,6 +293,7 @@ export default function AdminInventory() {
           category: editingProduct.category || 'Uncategorized',
           basePrice: editingProduct.basePrice || 0,
           barcode: editingProduct.barcode,
+          ...(editingProduct.taxClassId !== undefined ? { taxClassId: editingProduct.taxClassId } : {}),
           image: uploadedImage || editingProduct.image,
           variants: editingProduct.variants.map(({ id: _id, ...v }) => v),
         };
@@ -301,6 +308,7 @@ export default function AdminInventory() {
           category: editingProduct.category,
           basePrice: editingProduct.basePrice || 0,
           barcode: editingProduct.barcode,
+          ...(editingProduct.taxClassId !== undefined ? { taxClassId: editingProduct.taxClassId } : {}),
           image: uploadedImage || editingProduct.image,
         };
         await productsApi.update(editingProduct.id, updateData);
@@ -602,6 +610,22 @@ export default function AdminInventory() {
                     value={editingProduct.barcode || ''}
                     onChange={(e) => setEditingProduct({ ...editingProduct, barcode: e.target.value })}
                   />
+                </div>
+                <div>
+                  <Label htmlFor="inventory-tax-class">Tax class</Label>
+                  <select
+                    id="inventory-tax-class"
+                    className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                    value={editingProduct.taxClassId ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, taxClassId: e.target.value || null })}
+                  >
+                    <option value="">Default</option>
+                    {taxClasses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="space-y-2">

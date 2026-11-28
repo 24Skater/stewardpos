@@ -64,6 +64,15 @@ export interface SalesByDay {
   net: number;
 }
 
+/** Tax collected per rate, grouped by the name and rate as sold. */
+export interface TaxByRate {
+  name: string;
+  rateBps: number;
+  orderCount: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
 export interface TopProduct {
   productId: string;
   /** The name as sold, so a later rename cannot rewrite an old report. */
@@ -221,6 +230,9 @@ export const reportsApi = {
 
   salesByDay: (range?: ReportRangeQuery) =>
     apiClient.get<SalesByDay[]>(`/api/reports/sales-by-day${qs(range)}`),
+
+  taxByRate: (range?: ReportRangeQuery) =>
+    apiClient.get<TaxByRate[]>(`/api/reports/tax-by-rate${qs(range)}`),
 
   topProducts: (query?: TopProductsQuery) =>
     apiClient.get<TopProduct[]>(`/api/reports/top-products${qs(query)}`),

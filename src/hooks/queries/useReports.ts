@@ -49,6 +49,15 @@ export function useRegisterReport(range: ReportRangeQuery) {
   });
 }
 
+/** Tax collected per rate over the period. */
+export function useTaxByRateReport(range: ReportRangeQuery) {
+  return useQuery({
+    queryKey: queryKeys.reports.taxByRate(range),
+    queryFn: () => reportsApi.taxByRate(range),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
 /** Sales attributed to whoever rang them at checkout — what the PIN-and-shift phase exists to make possible. */
 export function useCashierReport(range: ReportRangeQuery) {
   return useQuery({

@@ -45,6 +45,15 @@ export interface SalesByDay {
   net: number;
 }
 
+/** Tax collected per rate over a period; rows are keyed by the name and rate as sold. */
+export interface TaxByRateRow {
+  name: string;
+  rateBps: number;
+  orderCount: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
 export interface TopProduct {
   productId: string;
   name: string;

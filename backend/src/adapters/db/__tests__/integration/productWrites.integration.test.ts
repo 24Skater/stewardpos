@@ -183,3 +183,23 @@ describe('getAllOrders', () => {
     }
   });
 });
+
+describe('product tax class', () => {
+  it('creates with a class, leaves it alone on a partial edit, and clears it with null', async () => {
+    const cls = await h.adapter.createTaxClass({ name: `${mark} Exempt`, kind: 'exempt', rateIds: [] });
+    try {
+      const created = await makeProduct({ taxClassId: cls.id });
+      expect(created!.taxClassId).toBe(cls.id);
+
+      const edited = await h.adapter.updateProduct(String(created!.id), { basePrice: 6 });
+      expect(edited!.taxClassId).toBe(cls.id);
+      expect((await h.adapter.getAllProducts({ q: `${mark}-5010` })).products[0].taxClassId).toBe(cls.id);
+
+      const cleared = await h.adapter.updateProduct(String(created!.id), { taxClassId: null });
+      expect(cleared!.taxClassId).toBeNull();
+    } finally {
+      await cleanup(h, mark);
+      await h.query('DELETE FROM tax_classes WHERE id = $1', [cls.id]);
+    }
+  });
+});

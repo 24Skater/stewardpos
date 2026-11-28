@@ -31,6 +31,7 @@ interface Customer {
   zip?: string;
   country?: string;
   notes?: string;
+  taxExemptCertificate?: string | null;
   tags: string[];
   smsConsent?: boolean;
   lifetimeValue: number;
@@ -214,6 +215,7 @@ export default function AdminCustomers() {
         zip: editingCustomer.zip || undefined,
         country: editingCustomer.country || undefined,
         notes: editingCustomer.notes || undefined,
+        taxExemptCertificate: editingCustomer.taxExemptCertificate || undefined,
         smsConsent: editingCustomer.smsConsent ?? false,
       };
 
@@ -558,6 +560,16 @@ export default function AdminCustomers() {
                       placeholder="USA"
                     />
                   </div>
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="tax-exempt-certificate">Tax exempt certificate</Label>
+                  <Input
+                    id="tax-exempt-certificate"
+                    value={editingCustomer.taxExemptCertificate || ''}
+                    onChange={(e) => setEditingCustomer({ ...editingCustomer, taxExemptCertificate: e.target.value })}
+                    placeholder="Offered at the register when this customer is tax exempt"
+                  />
                 </div>
 
                 <div className="space-y-2">

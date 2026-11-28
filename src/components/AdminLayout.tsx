@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail} from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent} from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -56,6 +56,7 @@ const navItems = [
   { path: '/admin/customers', label: 'Customers', icon: Users },
   { path: '/admin/services', label: 'Services', icon: Briefcase },
   { path: '/admin/quotes', label: 'Quotes', icon: FileCheck },
+  { path: '/admin/tax', label: 'Tax', icon: Percent },
   { path: '/admin/settings', label: 'Settings', icon: Settings },
   { path: '/admin/roles', label: 'Roles & Users', icon: Shield },
   { path: '/admin/components', label: 'Components', icon: Code },

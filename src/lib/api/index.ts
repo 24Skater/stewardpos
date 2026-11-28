@@ -28,6 +28,8 @@ export { returnsApi } from './returns';
 export { servicesApi } from './services';
 export { storeCreditsApi } from './storeCredits';
 export { setupApi } from './setup';
+export { taxApi } from './tax';
+export type { TaxJurisdiction, TaxRate, TaxClass, TaxClassKind, TaxRateInput, TaxClassInput } from './tax';
 export { terminalApi } from './terminal';
 export { uploadApi } from './upload';
 export { webhooksApi } from './webhooks';
@@ -94,6 +96,7 @@ export type {
   ReturnsByReason,
   ReturnsSummary,
   SalesByDay,
+  TaxByRate,
   SalesByLocation,
   SalesByRegisterResult,
   SalesSummary,

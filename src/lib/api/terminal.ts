@@ -52,6 +52,8 @@ export interface CreateChargeRequest {
   tip?: TipRequest;
   /** The server takes the credit's share off the card, and checks it is usable. */
   storeCreditCode?: string;
+  /** Must match the sale's own exemption, or the card is charged tax the sale does not carry. */
+  taxExemption?: { certificateNumber: string; reason?: string };
   currency?: string;
   readerId?: string;
   description?: string;

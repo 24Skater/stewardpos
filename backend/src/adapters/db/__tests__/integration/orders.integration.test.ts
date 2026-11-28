@@ -258,3 +258,57 @@ describe('EMV receipt fields', () => {
     expect(reloaded!.cardReceipt).toBeNull();
   });
 });
+
+describe('tax exemption, receipt lines and tax by rate', () => {
+  const RANGE = { from: Date.parse('2002-05-01T00:00:00.000Z'), to: Date.parse('2002-05-31T23:59:59.999Z') };
+
+  it('stores the certificate and returns it with the tax lines', async () => {
+    const exempt = await h.adapter.createOrder(
+      sale(1, { taxExemptCertificate: `${mark}-EX`, taxExemptReason: 'Resale' })
+    );
+    expect(await h.adapter.getOrderById(String(exempt.id))).toMatchObject({
+      taxExemptCertificate: `${mark}-EX`,
+      taxExemptReason: 'Resale',
+      taxLines: [],
+    });
+
+    const taxed = await h.adapter.createOrder(
+      sale(1, {
+        taxTotal: 0.4,
+        total: 5.4,
+        taxLines: [{ rateId: null, name: `${mark} Tax`, rateBps: 800, taxableCents: 500, taxCents: 40 }],
+      })
+    );
+    expect(await h.adapter.getOrderById(String(taxed.id))).toMatchObject({
+      taxExemptCertificate: null,
+      taxLines: [{ name: `${mark} Tax`, rateBps: 800, taxableAmount: 5, taxAmount: 0.4 }],
+    });
+  });
+
+  it('sums tax by rate, one row per name and rate', async () => {
+    const lines = [{ rateId: null, name: `${mark} Rate`, rateBps: 800, taxableCents: 500, taxCents: 40 }];
+    const a = await h.adapter.createOrder(sale(1, { taxTotal: 0.4, total: 5.4, taxLines: lines }));
+    const b = await h.adapter.createOrder(sale(1, { taxTotal: 0.4, total: 5.4, taxLines: lines }));
+    await h.query('UPDATE orders SET created_at = $2 WHERE id = ANY($1)', [
+      [a.id, b.id],
+      '2002-05-10T10:00:00.000Z',
+    ]);
+
+    const rows = (await h.adapter.getTaxByRate(RANGE)).filter((r) => r.name === `${mark} Rate`);
+    expect(rows).toEqual([
+      { name: `${mark} Rate`, rateBps: 800, orderCount: 2, taxableAmount: 10, taxAmount: 0.8 },
+    ]);
+  });
+
+  it('keeps a default exemption certificate on a customer', async () => {
+    const c = await h.adapter.createCustomer({ name: `${mark} Acme`, taxExemptCertificate: 'EX-9' });
+    try {
+      expect(c.taxExemptCertificate).toBe('EX-9');
+      expect((await h.adapter.getAllCustomers()).find((x) => x.id === c.id)?.taxExemptCertificate).toBe('EX-9');
+      expect(await h.adapter.updateCustomer(String(c.id), { taxExemptCertificate: 'EX-10' })).toMatchObject({ taxExemptCertificate: 'EX-10' });
+      expect(await h.adapter.getCustomerById(String(c.id))).toMatchObject({ taxExemptCertificate: 'EX-10' });
+    } finally {
+      await h.query('DELETE FROM customers WHERE id = $1', [c.id]);
+    }
+  });
+});

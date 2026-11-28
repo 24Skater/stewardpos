@@ -12,6 +12,7 @@ import type {
   ReturnsTotals,
   SalesByCashier,
   SalesByDay,
+  TaxByRateRow,
   SalesByLocation,
   SalesByRegister,
   TopProduct,
@@ -207,6 +208,13 @@ export async function getSalesByDay(
   filter: RegisterFilter = {}
 ): Promise<SalesByDay[]> {
   return db.getAdapter().getSalesByDay(range, filter);
+}
+
+export async function getTaxByRate(
+  range: ReportRange,
+  filter: RegisterFilter = {}
+): Promise<TaxByRateRow[]> {
+  return db.getAdapter().getTaxByRate(range, filter);
 }
 
 export async function getTopProducts(

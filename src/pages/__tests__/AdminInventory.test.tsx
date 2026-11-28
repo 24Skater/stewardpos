@@ -235,7 +235,7 @@ describe('AdminInventory create', () => {
     const dialog = await openAdd();
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Chips' } });
 
-    fireEvent.keyDown(within(dialog).getByRole('combobox'), { key: 'Enter' });
+    fireEvent.keyDown(within(dialog).getAllByRole('combobox')[0], { key: 'Enter' });
     expect(screen.getByRole('option', { name: 'Drinks' })).toBeTruthy();
     fireEvent.click(screen.getByRole('option', { name: 'Snacks' }));
     fireEvent.click(screen.getByRole('button', { name: 'Create Product' }));
@@ -254,7 +254,7 @@ describe('AdminInventory create', () => {
 
     await waitFor(() => expect(lastToast()?.title).toBe('Category "Bakery" created'));
     expect(m.categories.create).toHaveBeenCalledWith({ name: 'Bakery' });
-    expect(within(dialog).getByRole('combobox').textContent).toContain('Bakery');
+    expect(within(dialog).getAllByRole('combobox')[0].textContent).toContain('Bakery');
   });
 
   it('reports a failed category create and can cancel back to the picker', async () => {
@@ -267,7 +267,7 @@ describe('AdminInventory create', () => {
     await waitFor(() => expect(lastToast()).toMatchObject({ description: 'exists' }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel new category' }));
 
-    expect(within(dialog).getByRole('combobox')).toBeTruthy();
+    expect(within(dialog).getAllByRole('combobox')[0]).toBeTruthy();
   });
 
   it('reports a failed create', async () => {
@@ -347,7 +347,7 @@ describe('AdminInventory edit', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Green Tea' }));
     const dialog = screen.getByRole('dialog');
-    expect(within(dialog).getByRole('combobox').textContent).toContain('Drinks');
+    expect(within(dialog).getAllByRole('combobox')[0].textContent).toContain('Drinks');
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Sencha' } });
     const stocks = within(dialog).getAllByRole('spinbutton').filter((_, i) => i === 2 || i === 4);
@@ -380,7 +380,7 @@ describe('AdminInventory edit', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Mug' }));
 
-    expect(within(screen.getByRole('dialog')).getByRole('combobox').textContent).toContain('Legacy');
+    expect(within(screen.getByRole('dialog')).getAllByRole('combobox')[0].textContent).toContain('Legacy');
   });
 
   it('reports a failed update', async () => {

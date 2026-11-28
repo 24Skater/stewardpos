@@ -57,6 +57,7 @@ const createProductSchema = z.object({
   basePrice: z.number().min(0),
   image: z.string().optional(),
   barcode: z.string().optional(),
+  taxClassId: z.string().min(1).nullable().optional(),
   variants: z.array(variantSchema).optional(),
 });
 
@@ -67,7 +68,15 @@ const updateProductSchema = z.object({
   basePrice: z.number().min(0).optional(),
   image: z.string().optional(),
   barcode: z.string().optional(),
+  taxClassId: z.string().min(1).nullable().optional(),
 });
+
+/** A tax class id that matches nothing would surface as a database error; say so as a 400. */
+async function assertTaxClassExists(adapter: ReturnType<typeof db.getAdapter>, id: string | null | undefined): Promise<void> {
+  if (id && !(await adapter.listTaxClasses()).some((c) => c.id === id)) {
+    throw new ValidationError('That tax class does not exist');
+  }
+}
 
 /**
  * GET /api/products
@@ -222,6 +231,7 @@ router.post('/', requirePermission('inventory', 'write'), async (req: AuthReques
   try {
     const productData = createProductSchema.parse(req.body);
     const adapter = db.getAdapter();
+    await assertTaxClassExists(adapter, productData.taxClassId);
     const product = await adapter.createProduct(productData);
 
     logger.info(`Created product: ${product.name} (${product.id})`);
@@ -254,6 +264,7 @@ router.put('/:id', requirePermission('inventory', 'write'), async (req: AuthRequ
     const productData = updateProductSchema.parse(req.body);
     const adapter = db.getAdapter();
     // Read first so the audit row can show what the values were.
+    await assertTaxClassExists(adapter, productData.taxClassId);
     const before = await adapter.getProductById(id);
     const product = await adapter.updateProduct(id, productData);
 

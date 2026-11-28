@@ -39,6 +39,7 @@ const createCustomerSchema = z.object({
   zip: z.string().optional(),
   country: z.string().optional(),
   notes: z.string().optional(),
+  taxExemptCertificate: z.string().trim().max(100).optional(),
   tags: z.array(z.string()).optional(),
   // Stored in sms_consent, keyed by phone, not on the customer row.
   smsConsent: z.boolean().optional(),

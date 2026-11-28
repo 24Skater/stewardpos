@@ -10,6 +10,7 @@ import * as reports from '../../services/reports';
  *
  * GET /api/reports/sales-summary               - gross, discounts, tax, net, refunds, avg ticket
  * GET /api/reports/sales-by-day                 - the same takings as a daily series
+ * GET /api/reports/tax-by-rate                 - tax collected per rate
  * GET /api/reports/top-products                 - best sellers by revenue
  * GET /api/reports/payment-mix                  - how sales were tendered
  * GET /api/reports/returns-summary               - refunds and the reasons given
@@ -99,6 +100,21 @@ router.get(
       const range = reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getSalesByDay(range, filter) });
+    } catch (error) {
+      next(badRequest(error));
+    }
+  }
+);
+
+router.get(
+  '/tax-by-rate',
+  requirePermission('reports', 'read'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const query = rangeSchema.parse(req.query);
+      const range = reports.parseRange(query);
+      const filter = reports.parseRegisterFilter(query);
+      res.json({ success: true, data: await reports.getTaxByRate(range, filter) });
     } catch (error) {
       next(badRequest(error));
     }
