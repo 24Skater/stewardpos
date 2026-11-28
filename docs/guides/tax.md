@@ -51,3 +51,7 @@ A receipt prints one tax line per rate charged (for example "State (6.00%)" and 
 ## Report: tax by rate
 
 Admin > Reports > Tax shows, for the chosen period and register or location filter, the orders, taxable sales and tax collected for each rate (`GET /api/reports/tax-by-rate`, Reports permission). Rows are grouped by the rate name and percentage as sold, so a rate changed mid-period appears as two rows.
+
+## Refunds
+
+A sale stores each line's tax (per rate, in cents). A return refunds the returned units' share of that stored tax, never today's rates, so a rate changed after the sale does not change a refund. Shares are cumulative per line: each return refunds `round(tax x units returned so far / units sold)` minus what earlier returns already took, so any number of partial returns adds up to exactly the tax charged and the last unit takes the rounding remainder. Each return writes negative `order_tax_lines` rows (linked by `return_id`), so the tax-by-rate report shows tax net of refunds, dated by the original sale. With inclusive pricing the tax is reported but not added on top of the refund. Orders sold before this version have no stored line tax and keep the earlier behaviour, an even share of the order's tax by subtotal, with no negative rows.

@@ -50,9 +50,17 @@ describe('mapOrderItemRow', () => {
       'productId',
       'quantity',
       'size',
+      'taxCents',
+      'taxDetail',
       'unitPrice',
       'variantId',
     ]);
+  });
+
+  it('publishes the stored line tax, null for lines sold before it existed', () => {
+    expect(mapOrderItemRow(itemRow)).toMatchObject({ taxCents: null, taxDetail: null });
+    const taxed = mapOrderItemRow({ ...itemRow, tax_cents: '34', tax_detail: [{ cents: 34 }] });
+    expect(taxed).toMatchObject({ taxCents: 34, taxDetail: [{ cents: 34 }] });
   });
 
   it('leaks no snake_case keys', () => {

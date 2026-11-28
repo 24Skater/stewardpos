@@ -103,6 +103,9 @@ export function mapOrderItemRow(item: DbRow): DbRow {
     lineDiscount: centsToDollars(item.line_discount_cents),
     lineTotal: centsToDollars(item.line_total_cents),
     notes: item.notes,
+    // Null on lines sold before the tax snapshot existed; refunds fall back to apportioning.
+    taxCents: item.tax_cents === null || item.tax_cents === undefined ? null : Number(item.tax_cents),
+    taxDetail: parseCartSnapshot(item.tax_detail),
   };
 }
 
@@ -1341,8 +1344,8 @@ export class PostgresAdapter {
         for (const item of order.items) {
           const itemResult = await client.query(
             `INSERT INTO order_items 
-             (order_id, product_id, variant_id, name_snapshot, size, color, quantity, unit_price_cents, line_discount_cents, line_total_cents, notes)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             (order_id, product_id, variant_id, name_snapshot, size, color, quantity, unit_price_cents, line_discount_cents, line_total_cents, notes, tax_cents, tax_detail)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              RETURNING *`,
             [
               newOrder.id,
@@ -1356,6 +1359,8 @@ export class PostgresAdapter {
               toCents(Number(item.lineDiscount || 0)),
               toCents(Number(item.lineTotal)),
               item.notes,
+              item.taxCents === undefined ? null : item.taxCents,
+              item.taxDetail === undefined ? null : JSON.stringify(item.taxDetail),
             ]
           );
           items.push(itemResult.rows[0]);
@@ -1539,7 +1544,7 @@ export class PostgresAdapter {
       );
 
       const taxLinesResult = await this.pool.query(
-        'SELECT * FROM order_tax_lines WHERE order_id = $1 ORDER BY name, rate_bps',
+        'SELECT * FROM order_tax_lines WHERE order_id = $1 AND return_id IS NULL ORDER BY name, rate_bps',
         [id]
       );
 
@@ -3435,8 +3440,8 @@ export class PostgresAdapter {
           refund_method, refund_status,
           reason_code, reason_details, internal_notes,
           restock_items, restocking_fee_cents, created_by,
-          register_id, cashier_user_id, override_by_user_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+          register_id, cashier_user_id, override_by_user_id, tip_cents
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
         RETURNING *`,
         [
           returnData.originalOrderId,
@@ -3460,10 +3465,20 @@ export class PostgresAdapter {
           returnData.registerId ?? null,
           returnData.cashierUserId ?? null,
           returnData.overrideByUserId ?? null,
+          toCents(Number(returnData.tip || 0)),
         ]
       );
 
       const returnId = returnResult.rows[0].id;
+
+      // Negative per-rate rows, so the tax-by-rate report nets the refund against the sale.
+      for (const t of (returnData.taxLines as OrderTaxLineInput[] | undefined) ?? []) {
+        await client.query(
+          `INSERT INTO order_tax_lines (order_id, return_id, rate_id, name, rate_bps, taxable_cents, tax_cents)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [returnData.originalOrderId, returnId, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents]
+        );
+      }
 
       // Insert return items
       for (const item of asRows(returnData.items)) {
@@ -3997,6 +4012,7 @@ export class PostgresAdapter {
       customerName: row.customer_name,
       subtotal: centsToDollars(row.subtotal_cents),
       taxTotal: centsToDollars(row.tax_total_cents),
+      tip: centsToDollars(row.tip_cents ?? 0),
       total: centsToDollars(row.total_cents),
       refundMethod: row.refund_method,
       refundStatus: row.refund_status,

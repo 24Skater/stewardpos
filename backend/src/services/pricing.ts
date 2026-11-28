@@ -77,6 +77,19 @@ export interface PricedLine {
   lineDiscount: number;
   lineTotal: number;
   notes?: string;
+  /** This line's share of the order's tax, in cents; refunds read it back instead of today's rates. */
+  taxCents: number;
+  taxDetail: LineTaxDetail[];
+}
+
+/** One rate's tax on one line, snapshotted at the sale. */
+export interface LineTaxDetail {
+  rateId: string | null;
+  name: string;
+  rateBps: number;
+  cents: number;
+  /** The line's net (post-discount) value the rate was applied to. */
+  taxableCents: number;
 }
 
 export interface PricedOrder {
@@ -202,6 +215,8 @@ export function repriceOrder(
       lineDiscount: 0,
       lineTotal: toDollars(lineTotalCents),
       notes: line.notes,
+      taxCents: 0,
+      taxDetail: [],
     });
   }
 
@@ -228,6 +243,18 @@ export function repriceOrder(
     })),
     { ...ctx, legacyRateBps: Math.round(options.taxRate * 10000) }
   );
+
+  const applied = new Map(tax.byRate.map((r) => [r.rateId, r]));
+  tax.lines.forEach((result, i) => {
+    items[i].taxCents = result.taxCents;
+    items[i].taxDetail = result.rates.map((r) => ({
+      rateId: r.rateId,
+      name: applied.get(r.rateId)?.name ?? '',
+      rateBps: applied.get(r.rateId)?.rateBps ?? 0,
+      cents: r.cents,
+      taxableCents: lineCents[i] - discounts[i],
+    }));
+  });
 
   return {
     items,
