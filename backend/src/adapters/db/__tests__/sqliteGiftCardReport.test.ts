@@ -42,7 +42,7 @@ describeSqlite('gift card liability, list and history on SQLite', () => {
     // Later end picks up the expiry in both views.
     const later = await h.adapter.getGiftCardLiability({ from: 0, to: 10_000 });
     expect(later.expiredCents).toBe(200);
-    expect(later.outstandingCents).toBe(8_600 - 200);
+    expect(later.outstandingCents).toBe(8_800 - 200); // 8_800 at the earlier end, less the expiry
     expect(await h.adapter.getGiftCardLiability({ from: 0, to: 50 })).toMatchObject({ outstandingCents: 0, issuedCents: 0 });
   });
 

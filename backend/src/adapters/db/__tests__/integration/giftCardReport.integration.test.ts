@@ -60,7 +60,7 @@ describe('gift card liability and lists on Postgres', () => {
       adjustedCents: 300,
     });
     const later = await h.adapter.getGiftCardLiability({ from: ms(1), to: ms(25) });
-    expect(later).toMatchObject({ expiredCents: 200, outstandingCents: 8_400 });
+    expect(later).toMatchObject({ expiredCents: 200, outstandingCents: 8_800 - 200 }); // 8_800 at the earlier end, less the expiry
   });
 
   it('lists with a total and reads history newest first, with no code or hash', async () => {
