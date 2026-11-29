@@ -27,13 +27,15 @@ describe('DocumentActions', () => {
     expect(onSent).toHaveBeenCalled();
   });
 
-  it('says the invoice stays draft when email is not configured', async () => {
-    invoicesApi.send.mockResolvedValue({ id: 'i1', emailStatus: 'not_configured' });
+  it('says the invoice status is unchanged when email is not configured', async () => {
+    invoicesApi.send.mockResolvedValue({ id: 'i1', emailStatus: 'logged' });
     render(<DocumentActions kind="invoice" id="i1" />);
 
     fireEvent.click(screen.getByRole('button', { name: /Send/ }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Email is not configured; the invoice stays draft.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Email is not configured (written to the server log only); the invoice status is unchanged.'
+    );
     expect(invoicesApi.send).toHaveBeenCalledWith('i1');
   });
 
@@ -65,6 +67,11 @@ describe('DocumentActions', () => {
     render(<DocumentActions kind="invoice" id="i1" canSend={false} />);
 
     expect(screen.queryByRole('button', { name: /Send/ })).not.toBeInTheDocument();
+  });
+
+  it('words a switched-off template and a failed send', () => {
+    expect(emailStatusMessage('invoice', 'suppressed')).toBe('The invoice email template is switched off; nothing was sent.');
+    expect(emailStatusMessage('quote', 'failed')).toBe('The email could not be sent; the quote status is unchanged.');
   });
 
   it('words an unknown email status plainly', () => {

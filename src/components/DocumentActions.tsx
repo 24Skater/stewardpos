@@ -18,9 +18,12 @@ interface DocumentActionsProps {
 /** What to tell the user about the email. The server only moves the status to `sent` when it really went out. */
 export function emailStatusMessage(kind: Kind, emailStatus: string): string {
   if (emailStatus === 'sent') return `The ${kind} was emailed.`;
-  if (emailStatus === 'not_configured' || emailStatus === 'unconfigured') {
-    return `Email is not configured; the ${kind} stays draft.`;
+  // Values from backend/src/services/documentSend.ts; only `sent` moves a draft to sent.
+  if (emailStatus === 'logged') {
+    return `Email is not configured (written to the server log only); the ${kind} status is unchanged.`;
   }
+  if (emailStatus === 'suppressed') return `The ${kind} email template is switched off; nothing was sent.`;
+  if (emailStatus === 'failed') return `The email could not be sent; the ${kind} status is unchanged.`;
   return `Email was not sent (${emailStatus.replace(/_/g, ' ')}); the ${kind} status is unchanged.`;
 }
 
