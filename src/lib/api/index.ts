@@ -59,6 +59,16 @@ export { returnsApi } from './returns';
 export { servicesApi } from './services';
 export { storeCreditsApi } from './storeCredits';
 export { giftCardsApi, giftCardErrorMessage } from './giftCards';
+export { loyaltyApi, isInsufficientPointsError } from './loyalty';
+export type {
+  LoyaltyLookup,
+  LoyaltyMode,
+  LoyaltyProgram,
+  LoyaltyProgramInput,
+  LoyaltyProgramState,
+  LoyaltyRequest,
+  LoyaltyTier,
+} from './loyalty';
 export { setupApi } from './setup';
 export { taxApi } from './tax';
 export type { TaxJurisdiction, TaxRate, TaxClass, TaxClassKind, TaxRateInput, TaxClassInput } from './tax';

@@ -1,5 +1,6 @@
 import type { TipRequest } from "../tips";
 import type { GiftCardIssued } from "./giftCards";
+import type { LoyaltyRequest } from "./loyalty";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -377,6 +378,8 @@ export interface QuoteCartRequest {
   tip?: TipRequest;
   /** Gift cards to sell: an amount, never a price. */
   giftCards?: GiftCardSale[];
+  /** The customer and the points to spend; the server says what they are worth. */
+  loyalty?: LoyaltyRequest;
 }
 
 /** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
@@ -408,6 +411,8 @@ export interface QuotedCart {
     value: number;
     amount: number;
   }>;
+  /** Points spent and what the server says they are worth; already inside `discountTotal`. */
+  loyaltyRedemption?: { customerId: string; points: number; discountCents: number } | null;
 }
 
 export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
@@ -460,6 +465,7 @@ export interface CreateOrderRequest {
   taxExemption?: TaxExemption;
   /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
   giftCards?: GiftCardSale[];
+  loyalty?: LoyaltyRequest;
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;

@@ -1,6 +1,7 @@
 import type { TipRequest } from "../tips";
 import { apiClient } from '../api-client';
 import type { EmvReceipt } from './types';
+import type { LoyaltyRequest } from './loyalty';
 
 /** Mirrors `ChargeStatus` in `backend/src/terminal/TerminalPort.ts`. */
 export type ChargeStatus = 'pending' | 'approved' | 'declined' | 'cancelled' | 'error';
@@ -58,6 +59,8 @@ export interface CreateChargeRequest {
   giftCardCode?: string;
   /** Cards sold in this sale, as amounts. */
   giftCards?: Array<{ amountCents: number }>;
+  /** Points to spend; the server prices them into the charge. */
+  loyalty?: LoyaltyRequest;
   /** Must match the sale's own exemption, or the card is charged tax the sale does not carry. */
   taxExemption?: { certificateNumber: string; reason?: string };
   currency?: string;

@@ -52,6 +52,10 @@ export const queryKeys = {
     list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,
     history: (id: string) => ['giftCards', 'history', id] as const,
   },
+  loyalty: {
+    program: ['loyalty', 'program'] as const,
+    customer: (id: string) => ['loyalty', 'customer', id] as const,
+  },
   customers: {
     all: ['customers'] as const,
     detail: (id: string) => ['customers', id] as const,

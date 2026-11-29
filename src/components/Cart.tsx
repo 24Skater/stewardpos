@@ -14,9 +14,11 @@ interface CartProps {
   /** Cards being sold, in cents. Shown as lines of their own; never priced from a product. */
   giftCardsCents?: number[];
   onRemoveGiftCard?: (index: number) => void;
+  /** Points being spent and what the server says they take off, in cents. */
+  loyaltyRedemption?: { points: number; discountCents: number };
 }
 
-export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout, giftCardsCents = [], onRemoveGiftCard }: CartProps) {
+export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout, giftCardsCents = [], onRemoveGiftCard, loyaltyRedemption }: CartProps) {
   const total =
     items.reduce((sum, item) => sum + item.price * item.quantity, 0) + giftCardsCents.reduce((sum, c) => sum + c, 0) / 100;
   const itemCount = items.reduce((sum, item) => sum + item.quantity, 0) + giftCardsCents.length;
@@ -141,6 +143,12 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
           <span className="text-muted-foreground">Subtotal</span>
           <span className="font-semibold text-foreground">${total.toFixed(2)}</span>
         </div>
+        {loyaltyRedemption && (
+          <div className="flex items-center justify-between text-sm">
+            <span className="text-muted-foreground">Loyalty points ({loyaltyRedemption.points})</span>
+            <span className="font-semibold text-foreground">-${(loyaltyRedemption.discountCents / 100).toFixed(2)}</span>
+          </div>
+        )}
         <Separator />
         <div className="flex items-center justify-between">
           <span className="text-lg font-semibold text-foreground">Total</span>
