@@ -25,6 +25,8 @@ export type AuditEntity =
   | 'webhook_subscription'
   | 'tax_rate'
   | 'tax_class'
+  | 'modifier_group'
+  | 'modifier_option'
   | 'location'
   | 'register'
   | 'register_credential'

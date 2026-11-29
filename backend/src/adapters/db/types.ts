@@ -39,6 +39,58 @@ export type TaxClassInput = Omit<TaxClass, 'id'>;
 
 import { toCents, toDollars } from '../../services/pricing';
 
+/** Prices are dollars here, like every other product price the API publishes. */
+export interface ModifierOption {
+  id: string;
+  groupId: string;
+  name: string;
+  priceDelta: number;
+  sortOrder: number;
+  isDefault: boolean;
+  soldOut: boolean;
+}
+
+export interface ModifierGroup {
+  id: string;
+  name: string;
+  defaultMinSelections: number;
+  /** Null means no limit. */
+  defaultMaxSelections: number | null;
+  defaultIsRequired: boolean;
+  options: ModifierOption[];
+}
+
+export type ModifierGroupInput = Omit<ModifierGroup, 'id' | 'options'>;
+export type ModifierOptionInput = Omit<ModifierOption, 'id' | 'groupId'>;
+
+/** A group as one product sells it: the binding's overrides already applied. */
+export interface ProductModifierGroup {
+  groupId: string;
+  name: string;
+  sortOrder: number;
+  minSelections: number;
+  maxSelections: number | null;
+  isRequired: boolean;
+  options: ModifierOption[];
+}
+
+/** Null overrides inherit the group default. */
+export interface ProductModifierBinding {
+  groupId: string;
+  sortOrder: number;
+  overrideMin: number | null;
+  overrideMax: number | null;
+  overrideIsRequired: boolean | null;
+}
+
+/** A chosen option as snapshotted on an order line. */
+export interface OrderItemModifier {
+  optionId: string | null;
+  name: string;
+  priceDelta: number;
+}
+
+
 /**
  * A raw row as returned by a database driver.
  *
@@ -184,4 +236,48 @@ export interface PaymentAttempt {
   cartSnapshot: unknown;
   createdAt: number;
   updatedAt: number;
+}
+
+export function mapModifierOption(r: DbRow): ModifierOption {
+  return {
+    id: r.id,
+    groupId: r.group_id,
+    name: r.name,
+    priceDelta: centsToDollars(r.price_delta_cents),
+    sortOrder: Number(r.sort_order),
+    isDefault: Boolean(r.is_default),
+    soldOut: Boolean(r.sold_out),
+  };
+}
+
+/** Rows come back in the order the caller wants them; options are grouped, not re-sorted. */
+export function buildModifierGroups(groups: DbRow[], options: DbRow[]): ModifierGroup[] {
+  return groups.map((g) => ({
+    id: g.id,
+    name: g.name,
+    defaultMinSelections: Number(g.default_min_selections),
+    defaultMaxSelections: g.default_max_selections == null ? null : Number(g.default_max_selections),
+    defaultIsRequired: Boolean(g.default_is_required),
+    options: options.filter((o) => o.group_id === g.id).map(mapModifierOption),
+  }));
+}
+
+/** `rows` join a binding to its group; `options` are the live options of those groups. */
+export function buildProductModifierGroups(rows: DbRow[], options: DbRow[]): ProductModifierGroup[] {
+  return rows.map((r) => {
+    const max = r.override_max ?? r.default_max_selections;
+    return {
+      groupId: r.group_id,
+      name: r.name,
+      sortOrder: Number(r.sort_order),
+      minSelections: Number(r.override_min ?? r.default_min_selections),
+      maxSelections: max == null ? null : Number(max),
+      isRequired: Boolean(r.override_is_required ?? r.default_is_required),
+      options: options.filter((o) => o.group_id === r.group_id).map(mapModifierOption),
+    };
+  });
+}
+
+export function mapOrderItemModifierRow(r: DbRow): OrderItemModifier {
+  return { optionId: r.option_id ?? null, name: r.name, priceDelta: centsToDollars(r.price_delta_cents) };
 }

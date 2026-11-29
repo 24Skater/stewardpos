@@ -1,4 +1,5 @@
 import { ValidationError } from '../utils/errors';
+import type { ProductModifierGroup, OrderItemModifier } from '../adapters/db/types';
 import { allocateCents, computeTax, type TaxContext, type TaxByRate } from './taxEngine';
 
 /**
@@ -54,6 +55,9 @@ export interface PriceableProduct {
   name: string;
   basePrice: number;
   taxClassId?: string | null;
+  soldOut?: boolean;
+  /** Groups bound to the product, overrides applied. Absent means none. */
+  modifierGroups?: ProductModifierGroup[];
   variants?: PriceableVariant[];
 }
 
@@ -63,6 +67,8 @@ export interface RequestedLine {
   variantId?: string;
   quantity: number;
   notes?: string;
+  /** Option ids only: names and deltas come from the catalog. */
+  modifierOptionIds?: string[];
 }
 
 export interface PricedLine {
@@ -77,6 +83,8 @@ export interface PricedLine {
   lineDiscount: number;
   lineTotal: number;
   notes?: string;
+  /** Snapshot of the chosen options; their deltas are already in `unitPrice`. */
+  modifiers: OrderItemModifier[];
   /** This line's share of the order's tax, in cents; refunds read it back instead of today's rates. */
   taxCents: number;
   taxDetail: LineTaxDetail[];
@@ -119,6 +127,43 @@ export function variantPriceCents(product: PriceableProduct, variant?: Priceable
   }
 
   return baseCents + toCents(variant.priceDelta ?? 0);
+}
+
+/**
+ * Check the chosen options against the groups bound to the product.
+ *
+ * Throws a 400 for an option the product does not offer, a sold-out option,
+ * a duplicate, or a group left under its minimum or over its maximum. A
+ * required group needs at least one choice even when its minimum is 0.
+ */
+export function resolveModifiers(product: PriceableProduct, optionIds: string[] = []): OrderItemModifier[] {
+  const groups = product.modifierGroups ?? [];
+  if (new Set(optionIds).size !== optionIds.length) {
+    throw new ValidationError('Each option can be chosen once');
+  }
+
+  const chosen = optionIds.map((id) => {
+    for (const group of groups) {
+      const option = group.options.find((candidate) => candidate.id === id);
+      if (option) return { group, option };
+    }
+    throw new ValidationError(`That option is not available for "${product.name}"`);
+  });
+
+  for (const { option } of chosen) {
+    if (option.soldOut) throw new ValidationError(`"${option.name}" is sold out`);
+  }
+
+  for (const group of groups) {
+    const count = chosen.filter((c) => c.group.groupId === group.groupId).length;
+    const min = group.isRequired ? Math.max(group.minSelections, 1) : group.minSelections;
+    if (count < min) throw new ValidationError(`Choose at least ${min} for "${group.name}" on "${product.name}"`);
+    if (group.maxSelections !== null && count > group.maxSelections) {
+      throw new ValidationError(`Choose at most ${group.maxSelections} for "${group.name}" on "${product.name}"`);
+    }
+  }
+
+  return chosen.map(({ option }) => ({ optionId: option.id, name: option.name, priceDelta: option.priceDelta }));
 }
 
 export interface RepriceOptions {
@@ -177,6 +222,10 @@ export function repriceOrder(
       throw new ValidationError(`Product ${line.productId} is no longer available`);
     }
 
+    if (product.soldOut) {
+      throw new ValidationError(`"${product.name}" is sold out`);
+    }
+
     let variant: PriceableVariant | undefined;
     if (line.variantId) {
       variant = (product.variants ?? []).find((candidate) => candidate.id === line.variantId);
@@ -195,7 +244,13 @@ export function repriceOrder(
       }
     }
 
-    const unitCents = variantPriceCents(product, variant);
+    // Deltas join the unit price here, ahead of discounts and tax, so both see them.
+    const modifiers = resolveModifiers(product, line.modifierOptionIds);
+    const unitCents =
+      variantPriceCents(product, variant) + modifiers.reduce((sum, m) => sum + toCents(m.priceDelta), 0);
+    if (unitCents < 0) {
+      throw new ValidationError(`The chosen options make "${product.name}" cost less than nothing`);
+    }
     const lineTotalCents = unitCents * line.quantity;
     lineCents.push(lineTotalCents);
     subtotalCents += lineTotalCents;
@@ -215,6 +270,7 @@ export function repriceOrder(
       lineDiscount: 0,
       lineTotal: toDollars(lineTotalCents),
       notes: line.notes,
+      modifiers,
       taxCents: 0,
       taxDetail: [],
     });

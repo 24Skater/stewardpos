@@ -10,6 +10,17 @@ import {
   type TaxRateInput,
   type TaxClass,
   type TaxClassInput,
+  type ModifierGroup,
+  type ModifierGroupInput,
+  type ModifierOption,
+  type ModifierOptionInput,
+  type ProductModifierGroup,
+  type ProductModifierBinding,
+  type OrderItemModifier,
+  buildModifierGroups,
+  buildProductModifierGroups,
+  mapModifierOption,
+  mapOrderItemModifierRow,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -450,6 +461,9 @@ const TAX_RATE_COLS = 'id, jurisdiction_id, name, rate_bps, active';
 const TAX_CLASS_COLS = `c.id, c.name, c.kind,
   COALESCE((SELECT array_agg(rate_id::text) FROM tax_class_rates WHERE class_id = c.id), '{}') AS rate_ids`;
 
+const MODIFIER_GROUP_COLS = 'id, name, default_min_selections, default_max_selections, default_is_required';
+const MODIFIER_OPTION_COLS = 'id, group_id, name, price_delta_cents, sort_order, is_default, sold_out';
+
 const toTaxJurisdiction = (r: DbRow): TaxJurisdiction => ({ id: r.id, name: r.name });
 
 const toTaxRate = (r: DbRow): TaxRate => ({
@@ -746,6 +760,7 @@ export class PostgresAdapter {
         image: row.image,
         barcode: row.barcode,
         taxClassId: row.tax_class_id ?? null,
+        soldOut: row.sold_out === true,
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -804,6 +819,8 @@ export class PostgresAdapter {
         image: row.image,
         barcode: row.barcode,
         taxClassId: row.tax_class_id ?? null,
+        soldOut: row.sold_out === true,
+        modifierGroups: await this.listProductModifierGroups(id),
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -1181,6 +1198,193 @@ export class PostgresAdapter {
     }
   }
 
+  // Modifiers
+  private async fetchModifierGroups(id?: string): Promise<ModifierGroup[]> {
+    try {
+      const groups = await this.pool.query(
+        `SELECT ${MODIFIER_GROUP_COLS} FROM modifier_groups WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR id = $1) ORDER BY name, id`,
+        [id ?? null]
+      );
+      const options = await this.pool.query(
+        `SELECT ${MODIFIER_OPTION_COLS} FROM modifier_options
+         WHERE deleted_at IS NULL AND group_id = ANY($1::uuid[]) ORDER BY sort_order, name, id`,
+        [groups.rows.map((g) => g.id)]
+      );
+      return buildModifierGroups(groups.rows, options.rows);
+    } catch (error) {
+      logger.error('Error reading modifier groups:', error);
+      throw new DatabaseError('Failed to read modifier groups');
+    }
+  }
+
+  async listModifierGroups(): Promise<ModifierGroup[]> {
+    return this.fetchModifierGroups();
+  }
+
+  async createModifierGroup(input: ModifierGroupInput): Promise<ModifierGroup> {
+    try {
+      const created = await this.pool.query(
+        `INSERT INTO modifier_groups (name, default_min_selections, default_max_selections, default_is_required)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [input.name, input.defaultMinSelections, input.defaultMaxSelections, input.defaultIsRequired]
+      );
+      return (await this.fetchModifierGroups(created.rows[0].id))[0];
+    } catch (error) {
+      logger.error('Error creating modifier group:', error);
+      throw new DatabaseError('Failed to create modifier group');
+    }
+  }
+
+  async updateModifierGroup(id: string, patch: Partial<ModifierGroupInput>): Promise<ModifierGroup | null> {
+    try {
+      const updated = await this.pool.query(
+        `UPDATE modifier_groups SET name = COALESCE($2, name),
+           default_min_selections = COALESCE($3, default_min_selections),
+           default_max_selections = CASE WHEN $4::boolean THEN $5::int ELSE default_max_selections END,
+           default_is_required = COALESCE($6, default_is_required)
+         WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+        [
+          id,
+          patch.name ?? null,
+          patch.defaultMinSelections ?? null,
+          patch.defaultMaxSelections !== undefined,
+          patch.defaultMaxSelections ?? null,
+          patch.defaultIsRequired ?? null,
+        ]
+      );
+      return updated.rows[0] ? (await this.fetchModifierGroups(id))[0] : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating modifier group:', error);
+      throw new DatabaseError('Failed to update modifier group');
+    }
+  }
+
+  async deleteModifierGroup(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE modifier_groups SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting modifier group:', error);
+      throw new DatabaseError('Failed to delete modifier group');
+    }
+  }
+
+  /** Null when the group does not exist (or was deleted). */
+  async createModifierOption(groupId: string, input: ModifierOptionInput): Promise<ModifierOption | null> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO modifier_options (group_id, name, price_delta_cents, sort_order, is_default, sold_out)
+         SELECT id, $2, $3, $4, $5, $6 FROM modifier_groups WHERE id = $1 AND deleted_at IS NULL
+         RETURNING ${MODIFIER_OPTION_COLS}`,
+        [groupId, input.name, toCents(input.priceDelta), input.sortOrder, input.isDefault, input.soldOut]
+      );
+      return result.rows[0] ? mapModifierOption(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error creating modifier option:', error);
+      throw new DatabaseError('Failed to create modifier option');
+    }
+  }
+
+  async updateModifierOption(id: string, patch: Partial<ModifierOptionInput>): Promise<ModifierOption | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE modifier_options SET name = COALESCE($2, name), price_delta_cents = COALESCE($3, price_delta_cents),
+           sort_order = COALESCE($4, sort_order), is_default = COALESCE($5, is_default), sold_out = COALESCE($6, sold_out)
+         WHERE id = $1 AND deleted_at IS NULL RETURNING ${MODIFIER_OPTION_COLS}`,
+        [
+          id,
+          patch.name ?? null,
+          patch.priceDelta === undefined ? null : toCents(patch.priceDelta),
+          patch.sortOrder ?? null,
+          patch.isDefault ?? null,
+          patch.soldOut ?? null,
+        ]
+      );
+      return result.rows[0] ? mapModifierOption(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating modifier option:', error);
+      throw new DatabaseError('Failed to update modifier option');
+    }
+  }
+
+  async deleteModifierOption(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE modifier_options SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting modifier option:', error);
+      throw new DatabaseError('Failed to delete modifier option');
+    }
+  }
+
+  /** The groups a product sells, with the binding's overrides applied and live options only. */
+  async listProductModifierGroups(productId: string): Promise<ProductModifierGroup[]> {
+    try {
+      const rows = await this.pool.query(
+        `SELECT g.id AS group_id, g.name, g.default_min_selections, g.default_max_selections, g.default_is_required,
+                b.sort_order, b.override_min, b.override_max, b.override_is_required
+         FROM product_modifier_groups b JOIN modifier_groups g ON g.id = b.group_id
+         WHERE b.product_id = $1 AND g.deleted_at IS NULL ORDER BY b.sort_order, g.name, g.id`,
+        [productId]
+      );
+      const options = await this.pool.query(
+        `SELECT ${MODIFIER_OPTION_COLS} FROM modifier_options
+         WHERE deleted_at IS NULL AND group_id = ANY($1::uuid[]) ORDER BY sort_order, name, id`,
+        [rows.rows.map((r) => r.group_id)]
+      );
+      return buildProductModifierGroups(rows.rows, options.rows);
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return [];
+      logger.error('Error listing product modifier groups:', error);
+      throw new DatabaseError('Failed to list product modifier groups');
+    }
+  }
+
+  /** Replaces the product's bindings. An unknown product or group is a 400. */
+  async setProductModifierGroups(productId: string, bindings: ProductModifierBinding[]): Promise<ProductModifierGroup[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM product_modifier_groups WHERE product_id = $1', [productId]);
+      for (const b of bindings) {
+        const inserted = await client.query(
+          `INSERT INTO product_modifier_groups (product_id, group_id, sort_order, override_min, override_max, override_is_required)
+           SELECT $1, id, $3, $4, $5, $6 FROM modifier_groups WHERE id = $2 AND deleted_at IS NULL`,
+          [productId, b.groupId, b.sortOrder, b.overrideMin, b.overrideMax, b.overrideIsRequired]
+        );
+        if (inserted.rowCount === 0) throw new ValidationError('Unknown modifier group');
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof ValidationError) throw error;
+      if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+        throw new ValidationError('Unknown product or modifier group');
+      }
+      logger.error('Error setting product modifier groups:', error);
+      throw new DatabaseError('Failed to set product modifier groups');
+    } finally {
+      client.release();
+    }
+    return this.listProductModifierGroups(productId);
+  }
+
+  async setProductSoldOut(productId: string, soldOut: boolean): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE products SET sold_out = $2 WHERE id = $1', [productId, soldOut]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error setting product sold out:', error);
+      throw new DatabaseError('Failed to update product');
+    }
+  }
+
   // Webhook subscriptions (admin)
   async listWebhookSubscriptions(): Promise<WebhookSubscription[]> {
     try {
@@ -1363,7 +1567,16 @@ export class PostgresAdapter {
               item.taxDetail === undefined ? null : JSON.stringify(item.taxDetail),
             ]
           );
-          items.push(itemResult.rows[0]);
+          const itemModifiers: OrderItemModifier[] = [];
+          for (const m of (item.modifiers as OrderItemModifier[] | undefined) ?? []) {
+            await client.query(
+              `INSERT INTO order_item_modifiers (order_item_id, option_id, name, price_delta_cents)
+               VALUES ($1, $2, $3, $4)`,
+              [itemResult.rows[0].id, m.optionId, m.name, toCents(m.priceDelta)]
+            );
+            itemModifiers.push(m);
+          }
+          items.push({ ...itemResult.rows[0], modifiers: itemModifiers });
 
           // Decrement stock, conditionally.
           //
@@ -1450,7 +1663,7 @@ export class PostgresAdapter {
 
       const created = {
         ...mapOrderRow(newOrder),
-        items: items.map(mapOrderItemRow),
+        items: items.map((row) => ({ ...mapOrderItemRow(row), modifiers: row.modifiers })),
         payments,
       };
       await insertOutboxEvent(client, 'order.created', created);
@@ -1548,9 +1761,17 @@ export class PostgresAdapter {
         [id]
       );
 
+      const modifiersResult = await this.pool.query(
+        'SELECT * FROM order_item_modifiers WHERE order_item_id = ANY($1::uuid[]) ORDER BY name, id',
+        [itemsResult.rows.map((item) => item.id)]
+      );
+
       return {
         ...mapOrderRow(order),
-        items: itemsResult.rows.map(mapOrderItemRow),
+        items: itemsResult.rows.map((item) => ({
+          ...mapOrderItemRow(item),
+          modifiers: modifiersResult.rows.filter((m) => m.order_item_id === item.id).map(mapOrderItemModifierRow),
+        })),
         payments: paymentsResult.rows.map(mapPaymentRow),
         taxLines: taxLinesResult.rows.map(mapOrderTaxLineRow),
       };

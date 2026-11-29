@@ -31,11 +31,18 @@ import { resolveTipCents, type TipRequest } from './tips';
  * discount catalog.
  */
 
+export const NOTES_MAX = 200;
+const MAX_MODIFIER_OPTIONS = 50;
+/** Option ids a register picked for one line; validated against the product's groups when priced. */
+export const modifierOptionIds = z.array(z.string().min(1)).max(MAX_MODIFIER_OPTIONS);
+
 export interface CartLine {
   productId: string;
   variantId?: string;
   quantity: number;
+  /** At most NOTES_MAX characters; enforced by the request schemas. */
   notes?: string;
+  modifierOptionIds?: string[];
 }
 
 /**
@@ -113,6 +120,7 @@ export async function priceCart(
     variantId: item.variantId,
     quantity: item.quantity,
     notes: item.notes,
+    modifierOptionIds: item.modifierOptionIds,
   }));
 
   // Priced once without discounts first: a percentage discount needs a subtotal
