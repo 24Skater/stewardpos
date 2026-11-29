@@ -1101,6 +1101,7 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
       // invoices claiming payments they no longer have.
       await pool.query('TRUNCATE TABLE time_entry_edits, time_breaks, time_entries CASCADE');
       await pool.query('TRUNCATE TABLE invoice_payments, invoice_lines, invoices, invoice_counters CASCADE');
+      await pool.query('TRUNCATE TABLE purchase_order_lines, purchase_orders, vendors, po_counters CASCADE');
       // Cards go with the orders: a card left without its ledger would read as a zero balance.
       await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
       // Points are earned on orders, so they go too: a balance with no history would be unexplainable.
@@ -1124,6 +1125,10 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM invoice_counters;
         DELETE FROM loyalty_transactions;
         DELETE FROM customer_loyalty;
+        DELETE FROM purchase_order_lines;
+        DELETE FROM purchase_orders;
+        DELETE FROM vendors;
+        DELETE FROM po_counters;
         DELETE FROM gift_card_ledger;
         DELETE FROM gift_cards;
         DELETE FROM order_items;
