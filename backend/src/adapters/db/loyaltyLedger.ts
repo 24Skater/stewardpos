@@ -1,4 +1,4 @@
-import { ValidationError } from '../../utils/errors';
+import { ConflictError, ValidationError } from '../../utils/errors';
 
 /**
  * Loyalty rules both adapters apply while they hold the account's row lock. Pure, so Postgres and
@@ -106,7 +106,7 @@ export function planLoyaltyChange(
   if (!signOk) throw new ValidationError(`A loyalty ${change.type} has the wrong sign`);
 
   const points = current.points + change.points;
-  if (points < 0) throw new ValidationError('Not enough loyalty points');
+  if (points < 0) throw new ConflictError('Not enough loyalty points', 'LOYALTY_INSUFFICIENT_POINTS');
   const lifetimePoints = current.lifetimePoints + (change.type === 'earn' ? change.points : 0);
   return { points, lifetimePoints, tier: tierFor(program.tiers, lifetimePoints)?.name ?? 'standard' };
 }

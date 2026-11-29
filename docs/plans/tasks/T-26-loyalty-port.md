@@ -20,3 +20,4 @@ Earn and redeem math; external and off modes never write `loyalty_transactions`;
 - `orders` has no `customer_id` (only `customer_email`), so checkout takes `loyalty: { customerId, redeemPoints? }` and the order link is `loyalty_transactions.order_id`.
 - `customers.external_loyalty_id` did not exist; migration 050 adds it, plus a unique (order_id, type) index for earn and redeem so a retry cannot double-post.
 - Not implemented: `excluded_categories` (earning ignores it), per-batch expiry (whole balance of idle accounts expires), restoring redeemed points on refund.
+- Redemption is debited inside `createOrder` in both adapters (like gift-card redemption), on the order's own client, so a refused debit rolls the whole sale back with a 409 `LOYALTY_INSUFFICIENT_POINTS`. Only the earn and the `discount_usage` row happen after commit.

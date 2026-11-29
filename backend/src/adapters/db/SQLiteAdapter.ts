@@ -1743,6 +1743,22 @@ export class SQLiteAdapter {
         }
       }
 
+      // Points spent on this sale are debited in the same transaction: a balance another register already
+      // spent makes this throw and the whole sale rolls back, so a discount is never given without a debit.
+      const redemption = order.loyaltyRedemption as { customerId: string; points: number; discountCents: number } | undefined;
+      if (redemption) {
+        this.applyLoyaltyPointsTx({
+          customerId: redemption.customerId,
+          type: 'redeem',
+          points: -redemption.points,
+          orderId: createdOrder.id,
+          description: 'Redeemed at checkout',
+          orderTotalCents: toCents(Number(order.total ?? 0)),
+          discountCents: redemption.discountCents,
+          actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
+        });
+      }
+
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
         const card = this.issueGiftCardTx({ ...sale, orderId: createdOrder.id });
@@ -2495,7 +2511,12 @@ export class SQLiteAdapter {
 
   /** Posts one signed change atomically (an immediate transaction), so a balance can never go negative. */
   async applyLoyaltyPoints(change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
-    return this.giftCardTransaction('apply loyalty points', () => {
+    return this.giftCardTransaction('apply loyalty points', () => this.applyLoyaltyPointsTx(change));
+  }
+
+  /** On the caller's open transaction (createOrder, for points spent in a sale); a shortfall throws a 409. */
+  applyLoyaltyPointsTx(change: LoyaltyPointsChange): LoyaltyBalance {
+    {
       const programRow = this.db.prepare(`${LOYALTY_PROGRAM_SELECT} WHERE is_active = 1 ORDER BY created_at LIMIT 1`).get() as DbRow | undefined;
       if (!programRow) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
       const program = toLoyaltyProgram(programRow);
@@ -2534,7 +2555,7 @@ export class SQLiteAdapter {
       const event = loyaltyEventFor(change.type);
       if (event) this.insertOutboxEvent(event, loyaltyEventPayload(change, balance));
       return balance;
-    });
+    }
   }
 
   async getLoyaltyOrderTransactions(orderId: string): Promise<LoyaltyOrderTxn[]> {

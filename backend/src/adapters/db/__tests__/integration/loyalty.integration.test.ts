@@ -83,6 +83,27 @@ describe('loyalty', () => {
     expect(await h.adapter.getLoyaltyAccount(customerId)).toMatchObject({ points: 50 });
   });
 
+  it('gives exactly one of two concurrent orders redeeming the same full balance the discount, and rolls the other back', async () => {
+    const customerId = await customer();
+    await h.adapter.applyLoyaltyPoints({ customerId, type: 'earn', points: 500 });
+    const sale = { items: [], subtotal: 10, total: 5, paymentMethod: 'Cash', loyaltyRedemption: { customerId, points: 500, discountCents: 500 } };
+
+    const results = await Promise.allSettled([h.adapter.createOrder(sale), h.adapter.createOrder(sale)]);
+    for (const r of results) if (r.status === 'fulfilled') orderIds.push(String(r.value.id));
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(failed.reason).toMatchObject({ statusCode: 409, code: 'LOYALTY_INSUFFICIENT_POINTS' });
+    expect(await h.adapter.getLoyaltyAccount(customerId)).toMatchObject({ points: 0 });
+    const redeems = await h.query(
+      `SELECT t.order_id FROM loyalty_transactions t JOIN customer_loyalty cl ON cl.id = t.customer_loyalty_id
+        WHERE cl.customer_id = $1 AND t.transaction_type = 'redeem'`,
+      [customerId]
+    );
+    expect(redeems.rows).toHaveLength(1);
+    expect(redeems.rows[0].order_id).toBe(orderIds[orderIds.length - 1]);
+  });
+
   it('allows an order one earn, writes events for earn and redeem only, and promotes tiers', async () => {
     const customerId = await customer();
     const orderId = await order();

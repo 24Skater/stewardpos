@@ -688,6 +688,50 @@ async function readGiftCard(client: PoolClient, id: string): Promise<GiftCard> {
   return toGiftCard((await client.query(`${GIFT_CARD_SELECT} WHERE c.id = $1`, [id])).rows[0]);
 }
 
+/**
+ * Posts one signed loyalty change on the caller's client, inside the caller's transaction: the account row is
+ * locked, so a balance can never go below zero. A shortfall throws a 409 and rolls back whatever the caller was doing.
+ */
+async function applyLoyaltyPointsOnClient(client: PoolClient, change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
+  const programRow = await client.query(`${LOYALTY_PROGRAM_SELECT} WHERE is_active ORDER BY created_at LIMIT 1`);
+  if (!programRow.rows[0]) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
+  const program = toLoyaltyProgram(programRow.rows[0]);
+  await client.query(
+    'INSERT INTO customer_loyalty (customer_id, program_id) VALUES ($1, $2) ON CONFLICT (customer_id, program_id) DO NOTHING',
+    [change.customerId, program.id]
+  );
+  const acct = await client.query(
+    'SELECT id, current_points, lifetime_points FROM customer_loyalty WHERE customer_id = $1 AND program_id = $2 FOR UPDATE',
+    [change.customerId, program.id]
+  );
+  const next = planLoyaltyChange(
+    program,
+    { points: Number(acct.rows[0].current_points), lifetimePoints: Number(acct.rows[0].lifetime_points) },
+    change
+  );
+  await client.query(
+    `UPDATE customer_loyalty SET current_points = $1, lifetime_points = $2,
+       tier_achieved_at = CASE WHEN current_tier <> $3::varchar THEN CURRENT_TIMESTAMP ELSE tier_achieved_at END,
+       current_tier = $3::varchar,
+       last_earn_at = CASE WHEN $4::text = 'earn' THEN CURRENT_TIMESTAMP ELSE last_earn_at END,
+       last_redeem_at = CASE WHEN $4::text = 'redeem' THEN CURRENT_TIMESTAMP ELSE last_redeem_at END,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $5`,
+    [next.points, next.lifetimePoints, next.tier, change.type, acct.rows[0].id]
+  );
+  await client.query(
+    `INSERT INTO loyalty_transactions (customer_loyalty_id, order_id, transaction_type, points, description,
+       order_total_cents, discount_amount_cents, processed_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [acct.rows[0].id, change.orderId ?? null, change.type, change.points, change.description ?? null,
+      change.orderTotalCents ?? null, change.discountCents ?? null, change.actorId ?? null]
+  );
+  const balance: LoyaltyBalance = { programId: program.id, points: next.points, lifetimePoints: next.lifetimePoints, tier: next.tier };
+  const event = loyaltyEventFor(change.type);
+  if (event) await insertOutboxEvent(client, event, loyaltyEventPayload(change, balance));
+  return balance;
+}
+
 export class PostgresAdapter {
   private pool: Pool;
 
@@ -1912,6 +1956,22 @@ export class PostgresAdapter {
         }
       }
 
+      // Points spent on this sale are debited here, on the order's own client: a balance another register
+      // already spent makes this throw and the whole sale rolls back, so a discount is never given without a debit.
+      const redemption = order.loyaltyRedemption as { customerId: string; points: number; discountCents: number } | undefined;
+      if (redemption) {
+        await applyLoyaltyPointsOnClient(client, {
+          customerId: redemption.customerId,
+          type: 'redeem',
+          points: -redemption.points,
+          orderId: newOrder.id,
+          description: 'Redeemed at checkout',
+          orderTotalCents: toCents(Number(order.total ?? 0)),
+          discountCents: redemption.discountCents,
+          actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
+        });
+      }
+
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = [];
       for (const sale of (order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []) {
@@ -2534,45 +2594,7 @@ export class PostgresAdapter {
 
   /** Posts one signed change atomically; the account row is locked so a balance can never go negative. */
   async applyLoyaltyPoints(change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
-    return this.inTransaction('apply loyalty points', async (client) => {
-      const programRow = await client.query(`${LOYALTY_PROGRAM_SELECT} WHERE is_active ORDER BY created_at LIMIT 1`);
-      if (!programRow.rows[0]) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
-      const program = toLoyaltyProgram(programRow.rows[0]);
-      await client.query(
-        'INSERT INTO customer_loyalty (customer_id, program_id) VALUES ($1, $2) ON CONFLICT (customer_id, program_id) DO NOTHING',
-        [change.customerId, program.id]
-      );
-      const acct = await client.query(
-        'SELECT id, current_points, lifetime_points FROM customer_loyalty WHERE customer_id = $1 AND program_id = $2 FOR UPDATE',
-        [change.customerId, program.id]
-      );
-      const next = planLoyaltyChange(
-        program,
-        { points: Number(acct.rows[0].current_points), lifetimePoints: Number(acct.rows[0].lifetime_points) },
-        change
-      );
-      await client.query(
-        `UPDATE customer_loyalty SET current_points = $1, lifetime_points = $2,
-           tier_achieved_at = CASE WHEN current_tier <> $3::varchar THEN CURRENT_TIMESTAMP ELSE tier_achieved_at END,
-           current_tier = $3::varchar,
-           last_earn_at = CASE WHEN $4::text = 'earn' THEN CURRENT_TIMESTAMP ELSE last_earn_at END,
-           last_redeem_at = CASE WHEN $4::text = 'redeem' THEN CURRENT_TIMESTAMP ELSE last_redeem_at END,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE id = $5`,
-        [next.points, next.lifetimePoints, next.tier, change.type, acct.rows[0].id]
-      );
-      await client.query(
-        `INSERT INTO loyalty_transactions (customer_loyalty_id, order_id, transaction_type, points, description,
-           order_total_cents, discount_amount_cents, processed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [acct.rows[0].id, change.orderId ?? null, change.type, change.points, change.description ?? null,
-          change.orderTotalCents ?? null, change.discountCents ?? null, change.actorId ?? null]
-      );
-      const balance: LoyaltyBalance = { programId: program.id, points: next.points, lifetimePoints: next.lifetimePoints, tier: next.tier };
-      const event = loyaltyEventFor(change.type);
-      if (event) await insertOutboxEvent(client, event, loyaltyEventPayload(change, balance));
-      return balance;
-    });
+    return this.inTransaction('apply loyalty points', (client) => applyLoyaltyPointsOnClient(client, change));
   }
 
   async getLoyaltyOrderTransactions(orderId: string): Promise<LoyaltyOrderTxn[]> {

@@ -82,6 +82,24 @@ describeSqlite('loyalty on SQLite', () => {
     expect(JSON.parse(String(events[1].payload))).toMatchObject({ customerId, points: 100, discountCents: 100, balance: 100 });
   });
 
+  it('debits redeemed points inside createOrder, and a second sale for the same balance is a 409 that saves nothing', async () => {
+    const { customerId } = await setup();
+    await h.adapter.applyLoyaltyPoints({ customerId, type: 'earn', points: 500 });
+    const sale = { items: [], subtotal: 10, total: 5, paymentMethod: 'Cash', loyaltyRedemption: { customerId, points: 500, discountCents: 500 } };
+
+    const first = await h.adapter.createOrder(sale);
+    await expect(h.adapter.createOrder(sale)).rejects.toMatchObject({ statusCode: 409, code: 'LOYALTY_INSUFFICIENT_POINTS' });
+
+    expect(await h.adapter.getLoyaltyAccount(customerId)).toMatchObject({ points: 0 });
+    const redeems = rows("SELECT order_id, points, discount_amount_cents FROM loyalty_transactions WHERE transaction_type = 'redeem'");
+    expect(redeems).toEqual([{ order_id: String(first.id), points: -500, discount_amount_cents: 500 }]);
+    // The refused sale left no order behind: the setup order, the first sale, nothing else.
+    expect(rows('SELECT id FROM orders')).toHaveLength(2);
+    const redeemedEvents = rows("SELECT payload FROM outbox_events WHERE event_type = 'loyalty.redeemed'");
+    expect(redeemedEvents).toHaveLength(1);
+    expect(JSON.parse(String(redeemedEvents[0].payload))).toMatchObject({ orderId: String(first.id), points: 500 });
+  });
+
   it('lists only accounts idle past the cutoff that still hold points', async () => {
     const { customerId } = await setup();
     await h.adapter.applyLoyaltyPoints({ customerId, type: 'earn', points: 40 });

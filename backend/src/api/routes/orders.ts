@@ -532,6 +532,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       payments,
       giftCardsToIssue: sold.sales,
       giftCardActorId: giftCardActorOf(req),
+      loyaltyActorId: giftCardActorOf(req),
       registerId: register.id,
       // The signed-in cashier's shift, when one is open, is who actually rang
       // this sale. Falls back to req.user.id only when no shift is open and
@@ -585,7 +586,6 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
         request: orderData.loyalty,
         discountCents: priced.loyaltyRedemption?.discountCents ?? 0,
         netSalesCents: priced.netSalesCents,
-        orderTotalCents: toCents(priced.total),
         actorId: giftCardActorOf(req),
       });
     }

@@ -94,19 +94,30 @@ beforeEach(() => {
 });
 
 describe('checkout with loyalty', () => {
-  it('prices the redemption on the server, saves the sale, then debits and earns', async () => {
+  it('prices the redemption on the server and hands it to createOrder, which debits inside the sale', async () => {
     // $20 less 500 points ($5.00) is $15.00: the client's own discountTotal counts for nothing.
     const response = await post('/api/orders', { ...CART, discountTotal: 999, loyalty: { customerId: 'cust-1', redeemPoints: 500 } });
 
     expect(response.status).toBe(201);
-    const stored = createOrder.mock.calls[0][0];
-    expect(stored).toMatchObject({ discountTotal: 5, total: 15 });
-    expect(applyLoyaltyPoints.mock.calls.map((c) => [c[0].type, c[0].points, c[0].orderId])).toEqual([
-      ['redeem', -500, 'o1'],
-      ['earn', 15, 'o1'],
-    ]);
-    expect(createOrder.mock.invocationCallOrder[0]).toBeLessThan(applyLoyaltyPoints.mock.invocationCallOrder[0]);
+    expect(createOrder.mock.calls[0][0]).toMatchObject({
+      discountTotal: 5,
+      total: 15,
+      loyaltyRedemption: { customerId: 'cust-1', points: 500, discountCents: 500 },
+      loyaltyActorId: 'u1',
+    });
+    // After the sale only the earn runs here, and the discount is logged.
+    expect(applyLoyaltyPoints.mock.calls.map((c) => [c[0].type, c[0].points, c[0].orderId])).toEqual([['earn', 15, 'o1']]);
     expect(logDiscountUsage.mock.calls[0][0]).toMatchObject({ discountSource: 'loyalty', discountAmount: 5, orderId: 'o1' });
+  });
+
+  it('saves no order and earns nothing when the debit inside the sale is refused', async () => {
+    const { ConflictError } = await import('../../../utils/errors');
+    createOrder.mockRejectedValue(new ConflictError('Not enough loyalty points', 'LOYALTY_INSUFFICIENT_POINTS'));
+    const response = await post('/api/orders', { ...CART, loyalty: { customerId: 'cust-1', redeemPoints: 500 } });
+    expect(response.status).toBe(409);
+    expect(JSON.stringify(response.body)).toContain('LOYALTY_INSUFFICIENT_POINTS');
+    expect(applyLoyaltyPoints).not.toHaveBeenCalled();
+    expect(logDiscountUsage).not.toHaveBeenCalled();
   });
 
   it('refuses points beyond the balance before saving anything', async () => {
@@ -137,7 +148,7 @@ describe('checkout with loyalty', () => {
     expect(applyLoyaltyPoints).not.toHaveBeenCalled();
   });
 
-  it('still completes the sale when the debit fails afterwards', async () => {
+  it('still completes the sale when the earn fails afterwards', async () => {
     applyLoyaltyPoints.mockRejectedValue(new Error('db down'));
     const response = await post('/api/orders', { ...CART, loyalty: { customerId: 'cust-1', redeemPoints: 500 } });
     expect(response.status).toBe(201);

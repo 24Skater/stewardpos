@@ -51,31 +51,23 @@ export async function currentLoyalty(): Promise<LoyaltyPort> {
 }
 
 /**
- * After the sale is saved: spend the redeemed points, log the discount, then earn on what was paid.
+ * After the sale is saved: log the loyalty discount, then earn on what was paid.
  *
- * Never throws. The order is already committed and the customer has paid, so a failure here is logged
- * loudly for follow-up rather than failing the request; redeem was checked against the balance while
- * pricing, so it can only fail here if another sale spent the same points in between.
+ * The points were already debited inside the order's own transaction (`createOrder`), so a sale can
+ * never carry a discount that was not paid for in points. This is only the work that may fail without
+ * undoing a paid sale, and it never throws.
  */
 export async function settleLoyaltySale(input: {
   orderId: string;
   request: LoyaltyRequest;
   discountCents: number;
   netSalesCents: number;
-  orderTotalCents: number;
   actorId?: string | null;
-}): Promise<{ earned: number; redeemed: number }> {
-  const result = { earned: 0, redeemed: 0 };
+}): Promise<{ earned: number }> {
+  const result = { earned: 0 };
   const { orderId, request } = input;
-  try {
-    const port = await currentLoyalty();
-    if (request.redeemPoints) {
-      await port.redeem(request.customerId, request.redeemPoints, {
-        orderId,
-        actorId: input.actorId,
-        orderTotalCents: input.orderTotalCents,
-      });
-      result.redeemed = request.redeemPoints;
+  if (input.discountCents > 0) {
+    try {
       await db.getAdapter().logDiscountUsage({
         orderId,
         discountSource: 'loyalty',
@@ -86,9 +78,9 @@ export async function settleLoyaltySale(input: {
         customerId: request.customerId,
         appliedBy: input.actorId ?? undefined,
       });
+    } catch (error) {
+      logger.error(`Failed to record loyalty discount usage for order ${orderId}:`, error);
     }
-  } catch (error) {
-    logger.error(`Loyalty redemption for order ${orderId} was priced but not debited:`, error);
   }
   try {
     const port = await currentLoyalty();

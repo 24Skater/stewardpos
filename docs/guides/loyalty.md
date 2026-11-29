@@ -27,7 +27,7 @@ Send `loyalty: { customerId, redeemPoints? }` on `POST /api/orders/quote`, `POST
 
 - **Redeeming.** The server works out what the points are worth from the program, checks the balance and the minimum, and takes it off before tax like any other discount. The client cannot name an amount. Points worth more than what is left to pay are refused.
 - **Earning.** After the sale is saved the server credits `floor(net sales x pointsPerDollar x tier multiplier)`. Net sales are the total less tax, tip and gift cards sold, so a redemption lowers what is earned. An order earns once.
-- **Order of events.** The order is saved first, then points are debited, then earned. If the debit fails because another sale spent the same points in between, the sale still completes and the failure is logged for a manager to settle. The debit itself locks the account, so a balance can never go below zero.
+- **Order of events.** The redeemed points are debited inside the order's own transaction, with the account row locked. If another register already spent them, the sale is refused with a 409 (`LOYALTY_INSUFFICIENT_POINTS`) and nothing is saved, so a discount is never given without a debit and two registers cannot spend one balance. Earning runs after the sale is saved and never fails it.
 
 ## Refunds and expiry
 

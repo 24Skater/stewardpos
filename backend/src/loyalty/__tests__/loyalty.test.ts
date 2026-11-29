@@ -240,41 +240,42 @@ describe('loyaltyFor', () => {
 
 describe('settleLoyaltySale', () => {
   const ON = { features: { loyalty: true }, providers: { loyalty: 'internal' } };
-  const sale = { orderId: 'o1', request: { customerId: 'cust-1', redeemPoints: 200 }, discountCents: 200, netSalesCents: 4000, orderTotalCents: 4300, actorId: 'u1' };
+  const sale = { orderId: 'o1', request: { customerId: 'cust-1', redeemPoints: 200 }, discountCents: 200, netSalesCents: 4000, actorId: 'u1' };
 
-  it('redeems, logs the loyalty discount and earns on the net sale', async () => {
+  it('logs the loyalty discount and earns on the net sale, without debiting (createOrder already did)', async () => {
     adapter.getSettings.mockResolvedValue(ON);
-    const { state } = useLedger({ points: 500 });
-    expect(await loyalty.settleLoyaltySale(sale)).toEqual({ earned: 40, redeemed: 200 });
-    expect(state.points).toBe(340);
+    const { state, txns } = useLedger({ points: 500 });
+    expect(await loyalty.settleLoyaltySale(sale)).toEqual({ earned: 40 });
+    expect(txns.map((t) => t.type)).toEqual(['earn']);
+    expect(state.points).toBe(540);
     expect(adapter.logDiscountUsage).toHaveBeenCalledWith(expect.objectContaining({ orderId: 'o1', discountSource: 'loyalty', discountAmount: 2 }));
   });
 
-  it('earns without redeeming when no points are spent', async () => {
+  it('earns without logging a discount when no points were spent', async () => {
     adapter.getSettings.mockResolvedValue(ON);
     useLedger();
-    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' } })).toEqual({ earned: 40, redeemed: 0 });
+    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' }, discountCents: 0 })).toEqual({ earned: 40 });
     expect(adapter.logDiscountUsage).not.toHaveBeenCalled();
   });
 
   it('writes nothing in off mode', async () => {
     adapter.getSettings.mockResolvedValue({});
-    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' } })).toEqual({ earned: 0, redeemed: 0 });
+    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' }, discountCents: 0 })).toEqual({ earned: 0 });
     expect(adapter.applyLoyaltyPoints).not.toHaveBeenCalled();
   });
 
-  it('does not throw when the debit fails after the sale was saved, and still earns', async () => {
+  it('does not throw when logging the discount fails, and still earns', async () => {
     adapter.getSettings.mockResolvedValue(ON);
-    useLedger({ points: 50 });
-    expect(await loyalty.settleLoyaltySale(sale)).toEqual({ earned: 40, redeemed: 0 });
-    expect(adapter.logDiscountUsage).not.toHaveBeenCalled();
+    useLedger();
+    adapter.logDiscountUsage.mockRejectedValue(new Error('db down'));
+    expect(await loyalty.settleLoyaltySale(sale)).toEqual({ earned: 40 });
   });
 
   it('does not throw when earning fails', async () => {
     adapter.getSettings.mockResolvedValue(ON);
     useLedger();
     adapter.applyLoyaltyPoints.mockRejectedValue(new Error('db down'));
-    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' } })).toEqual({ earned: 0, redeemed: 0 });
+    expect(await loyalty.settleLoyaltySale({ ...sale, request: { customerId: 'cust-1' }, discountCents: 0 })).toEqual({ earned: 0 });
   });
 });
 
