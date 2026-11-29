@@ -46,6 +46,8 @@ vi.mock('@/pages/admin/AdminAudit', () => ({ default: () => <p>page:AdminAudit</
 vi.mock('@/pages/admin/AdminComponents', () => ({ default: () => <p>page:AdminComponents</p> }));
 vi.mock('@/pages/admin/AdminQuotes', () => ({ default: () => <p>page:AdminQuotes</p> }));
 vi.mock('@/pages/admin/AdminInvoices', () => ({ default: () => <p>page:AdminInvoices</p> }));
+vi.mock('@/pages/admin/AdminPurchaseOrders', () => ({ default: () => <p>page:AdminPurchaseOrders</p> }));
+vi.mock('@/pages/admin/AdminVendors', () => ({ default: () => <p>page:AdminVendors</p> }));
 vi.mock('@/pages/admin/AdminApiKeys', () => ({ default: () => <p>page:AdminApiKeys</p> }));
 vi.mock('@/pages/admin/AdminReturns', () => ({ default: () => <p>page:AdminReturns</p> }));
 vi.mock('@/pages/admin/AdminReceipts', () => ({ default: () => <p>page:AdminReceipts</p> }));
@@ -94,6 +96,8 @@ describe('App routing', () => {
     ['/admin/services', 'AdminServices'],
     ['/admin/quotes', 'AdminQuotes'],
     ['/admin/invoices', 'AdminInvoices'],
+    ['/admin/purchase-orders', 'AdminPurchaseOrders'],
+    ['/admin/vendors', 'AdminVendors'],
     ['/admin/settings', 'AdminSettings'],
     ['/admin/roles', 'AdminRoles'],
     ['/admin/audit', 'AdminAudit'],

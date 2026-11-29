@@ -14,6 +14,7 @@ import RegisterReport from '@/components/reports/RegisterReport';
 import CashierReport from '@/components/reports/CashierReport';
 import LossPreventionReport from '@/components/reports/LossPreventionReport';
 import TaxByRateReport from '@/components/reports/TaxByRateReport';
+import MarginReport from '@/components/reports/MarginReport';
 import GiftCardLiabilityReport from '@/components/reports/GiftCardLiabilityReport';
 import ArAgingReport from '@/components/reports/ArAgingReport';
 import {
@@ -24,6 +25,7 @@ import {
   useTaxByRateReport,
   useGiftCardLiabilityReport,
   useArAgingReport,
+  useMarginReport,
   useSettings,
   useRegisters,
   useLocations,
@@ -89,6 +91,7 @@ export default function AdminReports() {
   const giftReport = useGiftCardLiabilityReport(range, giftCardsOn);
   // Receivables are as of the period's end date; an open-ended range means today on the server.
   const arAgingReport = useArAgingReport(range.to ?? '');
+  const marginReport = useMarginReport(range);
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -264,6 +267,10 @@ export default function AdminReports() {
               <Clock className="w-4 h-4" />
               Receivables
             </TabsTrigger>
+            <TabsTrigger value="margin" className="flex items-center gap-2">
+              <Percent className="w-4 h-4" />
+              Margin
+            </TabsTrigger>
             {giftCardsOn && (
               <TabsTrigger value="gift-cards" className="flex items-center gap-2">
                 <Gift className="w-4 h-4" />
@@ -341,6 +348,14 @@ export default function AdminReports() {
               data={arAgingReport.data ?? null}
               loading={arAgingReport.isLoading}
               error={arAgingReport.error ? getErrorMessage(arAgingReport.error, 'The report could not be loaded') : null}
+            />
+          </TabsContent>
+
+          <TabsContent value="margin" className="space-y-6">
+            <MarginReport
+              data={marginReport.data ?? null}
+              loading={marginReport.isLoading}
+              error={marginReport.error ? getErrorMessage(marginReport.error, 'The report could not be loaded') : null}
             />
           </TabsContent>
 

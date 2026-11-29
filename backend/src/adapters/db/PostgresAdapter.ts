@@ -27,10 +27,14 @@ import {
   planReceive,
   purchaseOrderEventPayload,
   purchaseOrderFromRow,
+  PO_LINES_SELECT,
+  lastVendorsFromRows,
+  marginRowFromRow,
   purchaseOrderLineFromRow,
   resolveLineVariant,
   vendorFromRow,
   withLines,
+  type LastPoVendor,
   type NewPurchaseOrder,
   type NewPurchaseOrderLine,
   type NewVendor,
@@ -138,6 +142,7 @@ import type {
   SalesByLocation,
   SalesByRegister,
   SalesTotals,
+  MarginRow,
   TopProduct,
 } from './reports.types';
 
@@ -667,7 +672,7 @@ async function readPo(q: PgQuery, id: string, lock = false): Promise<PurchaseOrd
 }
 
 async function readPoDetail(q: PgQuery, po: PurchaseOrder): Promise<PurchaseOrderDetail> {
-  const lines = await q.query('SELECT * FROM purchase_order_lines WHERE po_id = $1 ORDER BY position', [po.id]);
+  const lines = await q.query(`${PO_LINES_SELECT} WHERE l.po_id = $1 ORDER BY l.position`, [po.id]);
   return withLines(po, lines.rows.map(purchaseOrderLineFromRow));
 }
 
@@ -3149,6 +3154,24 @@ export class PostgresAdapter {
       await insertPoLines(client, created.rows[0].id, input.lines);
       return readPoDetail(client, (await readPo(client, created.rows[0].id)) as PurchaseOrder);
     });
+  }
+
+  async getLastPoVendors(variantIds: string[]): Promise<LastPoVendor[]> {
+    try {
+      if (variantIds.length === 0) return [];
+      const result = await this.pool.query(
+        `SELECT l.variant_id, p.vendor_id, v.name AS vendor_name, l.unit_cost_cents
+         FROM purchase_order_lines l
+         JOIN purchase_orders p ON p.id = l.po_id JOIN vendors v ON v.id = p.vendor_id
+         WHERE p.status <> 'cancelled' AND l.variant_id = ANY($1::uuid[])
+         ORDER BY p.number DESC`,
+        [variantIds]
+      );
+      return lastVendorsFromRows(result.rows);
+    } catch (error) {
+      logger.error('Error reading last purchase order vendors:', error);
+      throw new DatabaseError('Failed to read last vendors');
+    }
   }
 
   async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
@@ -6077,6 +6100,32 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error getting top products:', error);
       throw new DatabaseError('Failed to get top products');
+    }
+  }
+
+  async getMarginRows(range: ReportRange): Promise<MarginRow[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT oi.product_id, MIN(oi.name_snapshot) AS name,
+           COALESCE(SUM(oi.quantity), 0) AS quantity,
+           COALESCE(SUM(oi.line_total_cents), 0) AS revenue_cents,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.quantity ELSE 0 END), 0) AS costed_quantity,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.line_total_cents ELSE 0 END), 0) AS costed_revenue_cents,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.quantity * pv.unit_cost_cents ELSE 0 END), 0) AS cost_cents
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+         WHERE o.created_at >= to_timestamp($1 / 1000.0)
+           AND o.created_at <= to_timestamp($2 / 1000.0)
+           AND oi.product_id <> '${GIFT_CARD_LINE_ID}'
+         GROUP BY oi.product_id
+         ORDER BY revenue_cents DESC`,
+        [range.from, range.to]
+      );
+      return result.rows.map(marginRowFromRow);
+    } catch (error) {
+      logger.error('Error getting margin rows:', error);
+      throw new DatabaseError('Failed to get margin');
     }
   }
 

@@ -218,3 +218,17 @@ export interface AuditLogQuery {
   from?: number;
   to?: number;
 }
+
+/**
+ * One product's sales with the cost of the units whose variant has a recorded cost. Cents. Units with
+ * no `unit_cost_cents` count in `quantity` and `revenueCents` only: their cost is unknown, not zero.
+ */
+export interface MarginRow {
+  productId: string;
+  name: string;
+  quantity: number;
+  revenueCents: number;
+  costedQuantity: number;
+  costedRevenueCents: number;
+  costCents: number;
+}

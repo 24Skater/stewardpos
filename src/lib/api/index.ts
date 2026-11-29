@@ -29,6 +29,21 @@ export type {
   TimeEntry,
   WeekHours,
 } from './timeClock';
+export { purchaseOrdersApi, vendorsApi } from './purchaseOrders';
+export type {
+  NewPurchaseOrder,
+  PurchaseOrder,
+  PurchaseOrderAction,
+  PurchaseOrderDetail,
+  PurchaseOrderLine,
+  PurchaseOrderPage,
+  PurchaseOrderStatus,
+  ReceiveLine,
+  SuggestedLine,
+  SuggestedPurchaseOrder,
+  Vendor,
+  VendorInput,
+} from './purchaseOrders';
 export { modifiersApi } from './modifiers';
 export type { ModifierGroup, ModifierGroupInput, ModifierOptionInput, ProductModifierBinding } from './modifiers';
 export { ordersApi } from './orders';
@@ -142,6 +157,8 @@ export type {
   GiftCardLiability,
   ArAging,
   ArAgingBuckets,
+  MarginProduct,
+  MarginReport,
   SalesByLocation,
   SalesByRegisterResult,
   SalesSummary,

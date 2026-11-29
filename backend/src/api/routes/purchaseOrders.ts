@@ -6,6 +6,8 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
 import db from '../../services/database';
 import * as pos from '../../services/purchaseOrders';
+import { suggestPurchaseOrders } from '../../services/suggestedPurchaseOrders';
+import * as documentSend from '../../services/documentSend';
 
 /**
  * Vendors and purchase orders (`inventory` permission: read for lists and detail, write for the rest).
@@ -15,6 +17,9 @@ import * as pos from '../../services/purchaseOrders';
  * GET   /api/purchase-orders/:id             detail with lines
  * POST  /api/purchase-orders                 create a draft (costs are cents; numbers are gap-free)
  * PATCH /api/purchase-orders/:id             edit a draft; `lines` replaces every line
+ * GET   /api/purchase-orders/suggested     low-stock variants grouped by last vendor, qty up to 2x threshold
+ * GET   /api/purchase-orders/:id/pdf       the order as a PDF download
+ * POST  /api/purchase-orders/:id/email     email the PDF to the vendor (status unchanged)
  * POST  /api/purchase-orders/:id/send|cancel|close
  * POST  /api/purchase-orders/:id/receive     { lines: [{ lineId, qty, unitCostCents? }] } adds stock
  *
@@ -112,6 +117,33 @@ router.get('/', read, async (req: AuthRequest, res: Response, next: NextFunction
       data: purchaseOrders.map(pos.purchaseOrderToWire),
       meta: { total, limit, offset, hasMore: offset + purchaseOrders.length < total },
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/suggested', read, async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await suggestPurchaseOrders() });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/:id/pdf', read, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const pdf = await documentSend.purchaseOrderPdf(parse(idSchema, req.params.id));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+    res.send(pdf.buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/:id/email', write, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: { emailStatus: await documentSend.emailPurchaseOrder(req, parse(idSchema, req.params.id)) } });
   } catch (error) {
     next(error);
   }

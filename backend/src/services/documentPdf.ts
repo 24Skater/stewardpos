@@ -4,6 +4,7 @@ import { storage } from '../storage';
 import { toCents } from './pricing';
 import logger from '../utils/logger';
 import type { InvoiceDetail } from '../adapters/db/invoices';
+import type { PurchaseOrderDetail, Vendor } from '../adapters/db/purchaseOrders';
 
 /**
  * Server-side PDFs for quotes, invoices and (T-31) purchase orders.
@@ -196,6 +197,32 @@ export function quotePdfData(quote: QuoteDocument, customer: CustomerLike | null
     taxLines: taxLinesOf(toCents(quote.taxTotal ?? 0)),
     totalCents: toCents(quote.total),
     notes: quote.notes,
+  };
+}
+
+/** A purchase order: lines at their ordered cost, no tax; the vendor is the "Supplier". */
+export function purchaseOrderPdfData(po: PurchaseOrderDetail, vendor: Vendor | null): PdfDocumentData {
+  const dates = [{ label: 'Ordered', value: dateOnly(po.createdAt) }];
+  if (po.expectedAt) dates.push({ label: 'Expected', value: po.expectedAt });
+  return {
+    kind: 'purchase_order',
+    number: po.displayNumber,
+    dates,
+    party: {
+      label: 'Supplier',
+      name: po.vendorName,
+      lines: [vendor?.email, vendor?.phone].filter((v): v is string => typeof v === 'string' && v.length > 0),
+    },
+    lines: po.lines.map((l) => ({
+      description: `${l.productName ?? 'Product'}${l.sku ? ` (${l.sku})` : ''}`,
+      quantity: l.qtyOrdered,
+      unitPriceCents: l.unitCostCents,
+      totalCents: l.qtyOrdered * l.unitCostCents,
+    })),
+    subtotalCents: po.totalCents,
+    taxLines: [],
+    totalCents: po.totalCents,
+    notes: po.notes,
   };
 }
 
