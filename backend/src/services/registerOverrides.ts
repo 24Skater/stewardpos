@@ -24,7 +24,7 @@ import { BCRYPT_ROUNDS } from './hashing';
  * routes translate each outcome to a status code.
  */
 
-export type OverrideAction = 'discount_approval' | 'drawer_variance' | 'void' | 'no_sale';
+export type OverrideAction = 'discount_approval' | 'drawer_variance' | 'void' | 'no_sale' | 'time_edit';
 
 
 

@@ -145,6 +145,7 @@ export class Seeder {
           returns: { read: true, write: true, delete: true },
           discounts: { read: true, write: true, delete: true },
           registers: { read: true, write: true, delete: true },
+          timeclock: { read: true, write: true, delete: true },
         }),
       },
       {
@@ -165,6 +166,7 @@ export class Seeder {
           // but retiring or revoking one is how a register loses its credential
           // and stops being able to trade. That stays with an admin.
           registers: { read: true, write: true, delete: false },
+          timeclock: { read: true, write: true, delete: false },
         }),
       },
       {
@@ -184,6 +186,7 @@ export class Seeder {
           // Read-only, and genuinely needed: once reports break down by register,
           // a reporter has to resolve a register id to a name to read them.
           registers: { read: true, write: false, delete: false },
+          timeclock: { read: false, write: false, delete: false },
         }),
       },
       {
@@ -212,6 +215,7 @@ export class Seeder {
           // accepted, whether a PIN is required — decide what the POS screen
           // renders. Write stays false; a cashier configures nothing.
           registers: { read: true, write: false, delete: false },
+          timeclock: { read: false, write: false, delete: false },
         }),
       },
     ];

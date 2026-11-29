@@ -42,6 +42,7 @@ import {
   type GiftCardRef,
   type NewGiftCard,
 } from './giftCardLedger';
+import { entriesWithBreaks, type NewTimeEntry, type TimeEntry, type TimeEntryEditInput, type TimeEntryFilter } from './timeClock';
 import { escapeLike } from './like';
 import {
   LOYALTY_PROGRAM_SELECT,
@@ -7572,6 +7573,172 @@ export class SQLiteAdapter {
       logger.error('Error resetting password failures:', error);
       throw new DatabaseError('Failed to reset password failures');
     }
+  }
+
+  // ===== Time clock (migration 051) =====
+
+  private readTimeEntries(where: string, params: unknown[], tail = ''): TimeEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT e.*, u.name AS user_name FROM time_entries e LEFT JOIN users u ON u.id = e.user_id
+         WHERE ${where} ${tail}`
+      )
+      .all(...params) as DbRow[];
+    if (rows.length === 0) return [];
+    const marks = rows.map(() => '?').join(',');
+    const breaks = this.db
+      .prepare(`SELECT * FROM time_breaks WHERE entry_id IN (${marks}) ORDER BY start_at`)
+      .all(...rows.map((r) => r.id)) as DbRow[];
+    return entriesWithBreaks(rows, breaks);
+  }
+
+  /** Null when the user already has an open entry (the partial unique index refuses a second). */
+  async clockInTimeEntry(input: NewTimeEntry): Promise<TimeEntry | null> {
+    try {
+      const id = crypto.randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO time_entries (id, org_id, user_id, clock_in_at, register_shift_id, event_label, is_volunteer)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(id, input.orgId, input.userId, input.nowMs, input.registerShiftId, input.eventLabel, input.isVolunteer ? 1 : 0);
+      return this.readTimeEntries('e.id = ?', [id])[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') return null;
+      logger.error('Error clocking in:', error);
+      throw new DatabaseError('Failed to clock in');
+    }
+  }
+
+  async getOpenTimeEntry(userId: string): Promise<TimeEntry | null> {
+    try {
+      return this.readTimeEntries('e.user_id = ? AND e.clock_out_at IS NULL', [userId])[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting open time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  async getTimeEntry(id: string): Promise<TimeEntry | null> {
+    try {
+      return this.readTimeEntries('e.id = ?', [id])[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  /** Closes any open break at the same instant. Null when the entry is not open. */
+  async clockOutTimeEntry(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    return this.giftCardTransaction('clock out', () => {
+      const result = this.db
+        .prepare('UPDATE time_entries SET clock_out_at = ? WHERE id = ? AND clock_out_at IS NULL')
+        .run(nowMs, entryId);
+      if (result.changes === 0) return null;
+      this.db.prepare('UPDATE time_breaks SET end_at = ? WHERE entry_id = ? AND end_at IS NULL').run(nowMs, entryId);
+      return this.readTimeEntries('e.id = ?', [entryId])[0];
+    });
+  }
+
+  /** Null when the entry is closed or a break is already running. */
+  async startTimeBreak(entryId: string, orgId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const open = this.db.prepare('SELECT 1 FROM time_entries WHERE id = ? AND clock_out_at IS NULL').get(entryId);
+      if (!open) return null;
+      this.db
+        .prepare('INSERT INTO time_breaks (id, org_id, entry_id, start_at) VALUES (?, ?, ?, ?)')
+        .run(crypto.randomUUID(), orgId, entryId, nowMs);
+      return this.readTimeEntries('e.id = ?', [entryId])[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') return null;
+      logger.error('Error starting break:', error);
+      throw new DatabaseError('Failed to start break');
+    }
+  }
+
+  /** Null when no break is running. */
+  async endTimeBreak(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const result = this.db
+        .prepare('UPDATE time_breaks SET end_at = ? WHERE entry_id = ? AND end_at IS NULL')
+        .run(nowMs, entryId);
+      if (result.changes === 0) return null;
+      return this.readTimeEntries('e.id = ?', [entryId])[0];
+    } catch (error) {
+      logger.error('Error ending break:', error);
+      throw new DatabaseError('Failed to end break');
+    }
+  }
+
+  async listTimeEntries(filter: TimeEntryFilter): Promise<TimeEntry[]> {
+    try {
+      const where = ['e.org_id = ?', 'e.clock_in_at >= ?', 'e.clock_in_at < ?'];
+      const params: unknown[] = [filter.orgId, filter.fromMs, filter.toMs];
+      if (filter.userId) {
+        where.push('e.user_id = ?');
+        params.push(filter.userId);
+      }
+      return this.readTimeEntries(where.join(' AND '), params, 'ORDER BY e.clock_in_at DESC');
+    } catch (error) {
+      logger.error('Error listing time entries:', error);
+      throw new DatabaseError('Failed to list time entries');
+    }
+  }
+
+  /** Other entries of this user that overlap [fromMs, toMs]; a null `toMs` means still open. */
+  async countOverlappingTimeEntries(userId: string, fromMs: number, toMs: number | null, excludeId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM time_entries
+           WHERE user_id = ? AND id <> ? AND clock_in_at < COALESCE(?, 9007199254740991)
+             AND COALESCE(clock_out_at, 9007199254740991) > ?`
+        )
+        .get(userId, excludeId, toMs, fromMs) as DbRow;
+      return Number(row.n);
+    } catch (error) {
+      logger.error('Error counting overlapping time entries:', error);
+      throw new DatabaseError('Failed to check time entries');
+    }
+  }
+
+  /** Changes the punch times and records the edit in one transaction. Null when the entry is gone. */
+  async editTimeEntry(input: TimeEntryEditInput): Promise<TimeEntry | null> {
+    return this.giftCardTransaction('edit time entry', () => {
+      const result = this.db
+        .prepare('UPDATE time_entries SET clock_in_at = ?, clock_out_at = ? WHERE id = ?')
+        .run(input.clockInAt, input.clockOutAt, input.entryId);
+      if (result.changes === 0) return null;
+      this.db
+        .prepare(
+          `INSERT INTO time_entry_edits (id, org_id, entry_id, editor_id, supervisor_id, reason, before, after, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          crypto.randomUUID(), input.orgId, input.entryId, input.editorId, input.supervisorId, input.reason,
+          JSON.stringify(input.before), JSON.stringify({ clockInAt: input.clockInAt, clockOutAt: input.clockOutAt }), input.nowMs
+        );
+      return this.readTimeEntries('e.id = ?', [input.entryId])[0];
+    });
+  }
+
+  /**
+   * Closes entries open since before `olderThanMs` at clock-in plus `maxMs`, flagged auto_closed, and
+   * ends their open breaks at the same instant. `userId` limits it to one person.
+   */
+  async closeStaleTimeEntries(olderThanMs: number, maxMs: number, userId?: string): Promise<TimeEntry[]> {
+    return this.giftCardTransaction('close stale time entries', () => {
+      const stale = this.readTimeEntries(
+        `e.clock_out_at IS NULL AND e.clock_in_at < ?${userId ? ' AND e.user_id = ?' : ''}`,
+        userId ? [olderThanMs, userId] : [olderThanMs]
+      );
+      for (const entry of stale) {
+        const closeAt = entry.clockInAt + maxMs;
+        this.db.prepare('UPDATE time_breaks SET end_at = ? WHERE entry_id = ? AND end_at IS NULL').run(closeAt, entry.id);
+        this.db.prepare('UPDATE time_entries SET clock_out_at = ?, auto_closed = 1 WHERE id = ?').run(closeAt, entry.id);
+      }
+      return stale.map((e) => this.readTimeEntries('e.id = ?', [e.id])[0]);
+    });
   }
 
   // Register shifts (migration 018)

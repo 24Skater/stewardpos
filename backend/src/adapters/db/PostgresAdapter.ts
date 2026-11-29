@@ -56,6 +56,7 @@ import {
   type GiftCardRef,
   type NewGiftCard,
 } from './giftCardLedger';
+import { entriesWithBreaks, type NewTimeEntry, type TimeEntry, type TimeEntryEditInput, type TimeEntryFilter } from './timeClock';
 import {
   DbRow,
   asRows,
@@ -7896,6 +7897,171 @@ export class PostgresAdapter {
       logger.error('Error resetting password failures:', error);
       throw new DatabaseError('Failed to reset password failures');
     }
+  }
+
+  // ===== Time clock (migration 051) =====
+
+  private async readTimeEntries(q: Pick<PoolClient, 'query'>, where: string, params: unknown[], tail = ''): Promise<TimeEntry[]> {
+    const rows = await q.query(
+      `SELECT e.*, u.name AS user_name FROM time_entries e LEFT JOIN users u ON u.id = e.user_id
+       WHERE ${where} ${tail}`,
+      params
+    );
+    if (rows.rows.length === 0) return [];
+    const breaks = await q.query('SELECT * FROM time_breaks WHERE entry_id = ANY($1::uuid[]) ORDER BY start_at', [
+      rows.rows.map((r: DbRow) => r.id),
+    ]);
+    return entriesWithBreaks(rows.rows, breaks.rows);
+  }
+
+  /** Null when the user already has an open entry (the partial unique index refuses a second). */
+  async clockInTimeEntry(input: NewTimeEntry): Promise<TimeEntry | null> {
+    try {
+      const inserted = await this.pool.query(
+        `INSERT INTO time_entries (org_id, user_id, clock_in_at, register_shift_id, event_label, is_volunteer)
+         VALUES ($1, $2, to_timestamp($3 / 1000.0), $4, $5, $6) RETURNING id`,
+        [input.orgId, input.userId, input.nowMs, input.registerShiftId, input.eventLabel, input.isVolunteer]
+      );
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [inserted.rows[0].id]))[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') return null;
+      logger.error('Error clocking in:', error);
+      throw new DatabaseError('Failed to clock in');
+    }
+  }
+
+  async getOpenTimeEntry(userId: string): Promise<TimeEntry | null> {
+    try {
+      return (await this.readTimeEntries(this.pool, 'e.user_id = $1 AND e.clock_out_at IS NULL', [userId]))[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting open time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  async getTimeEntry(id: string): Promise<TimeEntry | null> {
+    try {
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [id]))[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  /** Closes any open break at the same instant. Null when the entry is not open. */
+  async clockOutTimeEntry(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    return this.inTransaction('clock out', async (client) => {
+      const result = await client.query(
+        'UPDATE time_entries SET clock_out_at = to_timestamp($2 / 1000.0) WHERE id = $1 AND clock_out_at IS NULL',
+        [entryId, nowMs]
+      );
+      if (result.rowCount === 0) return null;
+      await client.query('UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL', [entryId, nowMs]);
+      return (await this.readTimeEntries(client, 'e.id = $1', [entryId]))[0];
+    });
+  }
+
+  /** Null when the entry is closed or a break is already running. */
+  async startTimeBreak(entryId: string, orgId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const open = await this.pool.query('SELECT 1 FROM time_entries WHERE id = $1 AND clock_out_at IS NULL', [entryId]);
+      if (open.rows.length === 0) return null;
+      await this.pool.query('INSERT INTO time_breaks (org_id, entry_id, start_at) VALUES ($1, $2, to_timestamp($3 / 1000.0))', [
+        orgId,
+        entryId,
+        nowMs,
+      ]);
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [entryId]))[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') return null;
+      logger.error('Error starting break:', error);
+      throw new DatabaseError('Failed to start break');
+    }
+  }
+
+  /** Null when no break is running. */
+  async endTimeBreak(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL',
+        [entryId, nowMs]
+      );
+      if (result.rowCount === 0) return null;
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [entryId]))[0];
+    } catch (error) {
+      logger.error('Error ending break:', error);
+      throw new DatabaseError('Failed to end break');
+    }
+  }
+
+  async listTimeEntries(filter: TimeEntryFilter): Promise<TimeEntry[]> {
+    try {
+      const params: unknown[] = [filter.orgId, filter.fromMs, filter.toMs];
+      let where = 'e.org_id = $1 AND e.clock_in_at >= to_timestamp($2 / 1000.0) AND e.clock_in_at < to_timestamp($3 / 1000.0)';
+      if (filter.userId) where += ` AND e.user_id = $${params.push(filter.userId)}`;
+      return await this.readTimeEntries(this.pool, where, params, 'ORDER BY e.clock_in_at DESC');
+    } catch (error) {
+      logger.error('Error listing time entries:', error);
+      throw new DatabaseError('Failed to list time entries');
+    }
+  }
+
+  /** Other entries of this user that overlap [fromMs, toMs]; a null `toMs` means still open. */
+  async countOverlappingTimeEntries(userId: string, fromMs: number, toMs: number | null, excludeId: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        `SELECT COUNT(*) AS n FROM time_entries
+         WHERE user_id = $1 AND id <> $2
+           AND ($4::float8 IS NULL OR clock_in_at < to_timestamp($4 / 1000.0))
+           AND (clock_out_at IS NULL OR clock_out_at > to_timestamp($3 / 1000.0))`,
+        [userId, excludeId, fromMs, toMs]
+      );
+      return Number(r.rows[0].n);
+    } catch (error) {
+      logger.error('Error counting overlapping time entries:', error);
+      throw new DatabaseError('Failed to check time entries');
+    }
+  }
+
+  /** Changes the punch times and records the edit in one transaction. Null when the entry is gone. */
+  async editTimeEntry(input: TimeEntryEditInput): Promise<TimeEntry | null> {
+    return this.inTransaction('edit time entry', async (client) => {
+      const result = await client.query(
+        'UPDATE time_entries SET clock_in_at = to_timestamp($2 / 1000.0), clock_out_at = to_timestamp($3 / 1000.0) WHERE id = $1',
+        [input.entryId, input.clockInAt, input.clockOutAt]
+      );
+      if (result.rowCount === 0) return null;
+      await client.query(
+        `INSERT INTO time_entry_edits (org_id, entry_id, editor_id, supervisor_id, reason, before, after, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, to_timestamp($8 / 1000.0))`,
+        [
+          input.orgId, input.entryId, input.editorId, input.supervisorId, input.reason,
+          JSON.stringify(input.before), JSON.stringify({ clockInAt: input.clockInAt, clockOutAt: input.clockOutAt }), input.nowMs,
+        ]
+      );
+      return (await this.readTimeEntries(client, 'e.id = $1', [input.entryId]))[0];
+    });
+  }
+
+  /**
+   * Closes entries open since before `olderThanMs` at clock-in plus `maxMs`, flagged auto_closed, and
+   * ends their open breaks at the same instant. `userId` limits it to one person.
+   */
+  async closeStaleTimeEntries(olderThanMs: number, maxMs: number, userId?: string): Promise<TimeEntry[]> {
+    return this.inTransaction('close stale time entries', async (client) => {
+      const params: unknown[] = [olderThanMs];
+      let where = 'e.clock_out_at IS NULL AND e.clock_in_at < to_timestamp($1 / 1000.0)';
+      if (userId) where += ` AND e.user_id = $${params.push(userId)}`;
+      const stale = await this.readTimeEntries(client, where, params);
+      const closed: TimeEntry[] = [];
+      for (const entry of stale) {
+        const closeAt = entry.clockInAt + maxMs;
+        await client.query('UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL', [entry.id, closeAt]);
+        await client.query('UPDATE time_entries SET clock_out_at = to_timestamp($2 / 1000.0), auto_closed = TRUE WHERE id = $1', [entry.id, closeAt]);
+        closed.push((await this.readTimeEntries(client, 'e.id = $1', [entry.id]))[0]);
+      }
+      return closed;
+    });
   }
 
   // Register shifts (migration 018)

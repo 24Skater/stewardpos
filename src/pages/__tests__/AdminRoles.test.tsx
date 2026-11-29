@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import type { AuthSession } from '@/lib/auth';
+import { PERMISSION_RESOURCES } from '@/lib/permissions';
 
 /**
  * Roles & permissions: who sees the editing controls, what a permission edit
@@ -160,7 +161,7 @@ describe('AdminRoles', () => {
     expect(body.systemRole).toBeUndefined();
     expect(body.permissions.orders).toEqual({ read: true, write: false, delete: false });
     expect(body.permissions.settings).toEqual({ read: false, write: false, delete: false });
-    expect(Object.keys(body.permissions)).toHaveLength(11);
+    expect(Object.keys(body.permissions)).toHaveLength(PERMISSION_RESOURCES.length);
     await waitFor(() => expect(toastSpy).toHaveBeenCalledWith({ title: 'Role created successfully' }));
     expect(roles.list).toHaveBeenCalledTimes(2);
   });

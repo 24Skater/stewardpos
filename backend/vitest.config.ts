@@ -97,6 +97,10 @@ export default defineConfig({
         'src/loyalty/**': { statements: 96, branches: 88, functions: 100, lines: 97 },
         'src/adapters/db/loyaltyLedger.ts': { statements: 97, branches: 85, functions: 100, lines: 97 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },
+        'src/services/timeClock.ts': { statements: 92, branches: 82, functions: 100, lines: 95 },
+        'src/api/routes/timeClock.ts': { statements: 97, branches: 75, functions: 100, lines: 97 },
+        // The row mappers run only in the adapter suites (SQLite and Postgres), so a local run reads lower.
+        'src/adapters/db/timeClock.ts': { statements: 90, branches: 60, functions: 75, lines: 90 },
       },
     },
   },
