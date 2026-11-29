@@ -8,6 +8,7 @@ import { warnIfCredentialsUnprotected } from './services/credentialCrypto';
 import { startJob } from './services/jobs';
 import { runDeliveries } from './services/webhookDelivery';
 import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
+import { expireLoyaltyPoints, LOYALTY_EXPIRY_SWEEP_MS } from './loyalty';
 import { markOverdue, INVOICE_OVERDUE_SWEEP_MS } from './services/invoices';
 
 const WEBHOOK_JOB_INTERVAL_MS = 15_000;
@@ -53,6 +54,9 @@ const startServer = async () => {
     startJob('webhook-delivery', WEBHOOK_JOB_INTERVAL_MS, () => runDeliveries(db.getAdapter()));
     startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, async () => {
       await expireDue();
+    });
+    startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, async () => {
+      await expireLoyaltyPoints();
     });
     startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, async () => {
       await markOverdue();

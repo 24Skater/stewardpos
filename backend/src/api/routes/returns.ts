@@ -21,6 +21,7 @@ import { RefundNotSupportedError } from '../../terminal/errors';
 import type { RefundResult } from '../../terminal/TerminalPort';
 import { toCents } from '../../services/pricing';
 import { refundToCards } from '../../services/giftCards';
+import { reverseLoyaltyForRefund } from '../../loyalty';
 
 const router = Router();
 
@@ -543,7 +544,16 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
       storeCreditAmount: data.refundMethod === 'store_credit' ? refundAmount : 0,
     });
 
-    logger.info(`Processed refund for return ${id}: $${refundAmount} via ${data.refundMethod}`);
+    // Earned points go back in proportion to what was refunded. No-op unless internal loyalty is on.
+    if (returnData.originalOrderId) {
+      await reverseLoyaltyForRefund({
+        orderId: String(returnData.originalOrderId),
+        refundId: id,
+        refundCents: toCents(refundAmount),
+      });
+    }
+
+    logger.info(`Processed refund for return ${id}:$${refundAmount} via ${data.refundMethod}`);
     // Money leaving the till is the single most important thing to attribute.
     await audit(req, { action: 'refund', entity: 'return', entityId: id, after: { refundAmount, refundMethod: data.refundMethod } });
 

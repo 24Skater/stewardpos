@@ -13,6 +13,8 @@ StewardPOS records an event in the same database transaction as the change that 
 | `gift_card.issued` | A gift card is issued (never includes the code) |
 | `gift_card.redeemed` | Part or all of a gift card balance is spent |
 | `gift_card.voided` | A gift card is voided |
+| `loyalty.earned` | Loyalty points are earned on a sale (customer, order, points, balance, tier) |
+| `loyalty.redeemed` | Loyalty points are redeemed against a sale |
 | `customer.created` | A customer record is created |
 | `invoice.created` | An invoice is created, from a quote or standalone |
 | `invoice.paid` | An invoice is paid in full |

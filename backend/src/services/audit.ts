@@ -21,6 +21,7 @@ export type AuditEntity =
   | 'quote'
   | 'invoice'
   | 'discount'
+  | 'loyalty_program'
   | 'promo_code'
   | 'user'
   | 'role'

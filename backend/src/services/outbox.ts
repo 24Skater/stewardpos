@@ -7,6 +7,8 @@ export const EVENT_CATALOG = {
   'gift_card.issued': 'A gift card was issued (the code is never included).',
   'gift_card.redeemed': 'Part or all of a gift card balance was spent.',
   'gift_card.voided': 'A gift card was voided and its remaining balance written off.',
+  'loyalty.earned': 'Loyalty points were earned on a sale.',
+  'loyalty.redeemed': 'Loyalty points were redeemed against a sale.',
   'invoice.created': 'An invoice was created.',
   'invoice.paid': 'An invoice was paid in full.',
   'invoice.voided': 'An invoice was voided.',
