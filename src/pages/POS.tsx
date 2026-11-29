@@ -8,7 +8,7 @@ import AmountPad from "@/components/AmountPad";
 import QuickKeyPanel from "@/components/QuickKeyPanel";
 import CustomerPicker from "@/components/CustomerPicker";
 import ReceiptDialog from "@/components/ReceiptDialog";
-import { discountsApi, ordersApi, storeCreditsApi, terminalApi } from "@/lib/api";
+import { discountsApi, ordersApi, optionTypes, storeCreditsApi, terminalApi } from "@/lib/api";
 import type {
   CartItem,
   CreateOrderRequest,
@@ -766,10 +766,7 @@ export default function POS() {
 
     // Consider only in-stock variants when deciding if a picker is needed
     const inStockVariants = product.variants.filter((v) => v.stock > 0);
-    const uniqueSizes = new Set(inStockVariants.map((v) => v.size).filter(Boolean));
-    const uniqueColors = new Set(inStockVariants.map((v) => v.color).filter(Boolean));
-
-    const hasChoice = uniqueSizes.size > 1 || uniqueColors.size > 1; // true only if user has something to choose
+    const hasChoice = optionTypes(inStockVariants).some((t) => t.values.length > 1); // true only if user has something to choose
 
     // Debug logging removed - use logger.debug() if needed
 

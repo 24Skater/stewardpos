@@ -129,4 +129,50 @@ describe('VariantPicker', () => {
     expect(addButton()).toBeDisabled();
     expect(onAddToCart).not.toHaveBeenCalled();
   });
+
+  describe('generic option types', () => {
+    const opts = (...pairs: [string, string, number][]) =>
+      pairs.map(([type, value, sortOrder]) => ({ type, value, sortOrder }));
+
+    const FLAVORS = product([
+      v({ id: 'mint-s', options: opts(['Flavor', 'Mint', 1], ['Size', 'S', 0]) }),
+      v({ id: 'mango-s', options: opts(['Flavor', 'Mango', 1], ['Size', 'S', 0]), priceDelta: 1 }),
+      v({ id: 'mango-l', options: opts(['Flavor', 'Mango', 1], ['Size', 'L', 0]), priceDelta: 3 }),
+    ]);
+
+    it('renders each option type as a group, in sort order', () => {
+      renderPicker(FLAVORS);
+
+      const groups = screen.getAllByRole('group').map((g) => g.getAttribute('aria-label'));
+      expect(groups).toEqual(['Size', 'Flavor']);
+      expect(screen.getByRole('button', { name: 'Mint' })).toBeInTheDocument();
+    });
+
+    it('selects a flavor and adds the matching variant', () => {
+      const { onAddToCart } = renderPicker(FLAVORS);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mango' }));
+      fireEvent.click(addButton());
+
+      expect(screen.getByText('$21.00')).toBeInTheDocument();
+      expect(onAddToCart).toHaveBeenCalledWith('p1', 'mango-s');
+    });
+
+    it('moves the other types when the pick has no variant with them', () => {
+      const { onAddToCart } = renderPicker(FLAVORS);
+
+      fireEvent.click(screen.getByRole('button', { name: 'L' }));
+      fireEvent.click(addButton());
+
+      expect(onAddToCart).toHaveBeenCalledWith('p1', 'mango-l');
+    });
+
+    it('adds directly when every option type has a single value', () => {
+      const p = product([v({ id: 'a', options: opts(['Flavor', 'Mint', 0]) }), v({ id: 'b', options: opts(['Flavor', 'Mint', 0]), stock: 0 })]);
+
+      const { onAddToCart } = renderPicker(p);
+
+      expect(onAddToCart).toHaveBeenCalledWith('p1', 'a');
+    });
+  });
 });
