@@ -46,6 +46,7 @@ const AdminApiKeys = lazy(() => import("./pages/admin/AdminApiKeys"));
 const AdminWebhooks = lazy(() => import("./pages/admin/AdminWebhooks"));
 const AdminTax = lazy(() => import("./pages/admin/AdminTax"));
 const AdminGiftCards = lazy(() => import("./pages/admin/AdminGiftCards"));
+const AdminLoyalty = lazy(() => import("./pages/admin/AdminLoyalty"));
 const AdminQuickKeys = lazy(() => import("./pages/admin/AdminQuickKeys"));
 const AdminModifiers = lazy(() => import("./pages/admin/AdminModifiers"));
 const AdminTimeClock = lazy(() => import("./pages/admin/AdminTimeClock"));
@@ -111,7 +112,8 @@ const App = () => (
               <Route path="/admin/quick-keys" element={<RequireAuth permission={{ domain: "inventory", action: "write" }}><AdminQuickKeys /></RequireAuth>} />
               <Route path="/admin/tax" element={<RequireAuth permission={{ domain: "settings", action: "write" }}><AdminTax /></RequireAuth>} />
               <Route path="/admin/gift-cards" element={<RequireAuth permission={{ domain: "discounts", action: "read" }}><AdminGiftCards /></RequireAuth>} />
-              <Route path="/admin/modifiers" element={<RequireAuth permission={{ domain: "inventory", action: "write" }}><AdminModifiers /></RequireAuth>} />
+              <Route path="/admin/loyalty" element={<RequireAuth permission={{ domain: "discounts", action: "write" }}><AdminLoyalty /></RequireAuth>} />
+              <Route path="/admin/modifiers"element={<RequireAuth permission={{ domain: "inventory", action: "write" }}><AdminModifiers /></RequireAuth>} />
               <Route path="/admin/webhooks" element={<RequireAuth permission={{ domain: "settings", action: "write" }}><AdminWebhooks /></RequireAuth>} />
               <Route path="/admin/returns" element={<RequireAuth permission={{ domain: "returns", action: "read" }}><AdminReturns /></RequireAuth>} />
               <Route path="/admin/receipts" element={<RequireAuth permission={{ domain: "orders", action: "read" }}><AdminReceipts /></RequireAuth>} />

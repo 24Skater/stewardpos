@@ -9,6 +9,7 @@ export {
 export { useEffectiveQuickKeys, useQuickKeyGrid, useSaveQuickKeys } from './useQuickKeys';
 export { useCreateOrder, useOrder, useOrders } from './useOrders';
 export { useGiftCardHistory, useGiftCardList } from './useGiftCards';
+export { useLoyaltyLookup, useLoyaltyProgram, useSaveLoyaltyProgram } from './useLoyalty';
 export { useInvoice, useInvoiceList, useRecordInvoicePayment, useVoidInvoice, useInvoiceFromQuote } from './useInvoices';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {

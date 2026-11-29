@@ -7,9 +7,10 @@ import VariantPicker from "@/components/VariantPicker";
 import AmountPad from "@/components/AmountPad";
 import QuickKeyPanel from "@/components/QuickKeyPanel";
 import CustomerPicker from "@/components/CustomerPicker";
+import LoyaltyRedeem from "@/components/LoyaltyRedeem";
 import ReceiptDialog from "@/components/ReceiptDialog";
 import ModifierPicker, { type ModifierSelection } from "@/components/ModifierPicker";
-import { discountsApi, ordersApi, optionTypes, productsApi, quotesApi, storeCreditsApi, terminalApi } from "@/lib/api";
+import { discountsApi, isInsufficientPointsError, ordersApi, optionTypes, productsApi, quotesApi, storeCreditsApi, terminalApi } from "@/lib/api";
 import type {
   ProductModifierGroup,
   CartItem,
@@ -24,6 +25,7 @@ import type {
   TaxExemption,
   ValidatedPromo,
 } from "@/lib/api";
+import { useLoyaltyLookup } from "@/hooks/queries/useLoyalty";
 import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
 import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
@@ -292,7 +294,10 @@ export default function POS() {
   const [exemptCertificate, setExemptCertificate] = useState("");
   const [exemptReason, setExemptReason] = useState("");
   // What the server says the cart costs, keyed by the request it answered.
-  const [quoted, setQuoted] = useState<{ key: string; totals: CartTotals; tip: number } | null>(null);
+  const [quoted, setQuoted] = useState<{ key: string; totals: CartTotals; tip: number; loyaltyCents: number } | null>(null);
+  // Points to spend on this sale. What they are worth comes back in the quote, never from here.
+  const [redeemPoints, setRedeemPoints] = useState<number | null>(null);
+  const [loyaltyError, setLoyaltyError] = useState<string | null>(null);
   // A picked customer wins over a typed email; orders link to customers by email/phone.
   const customerFields = () => {
     const email = (selectedCustomer ? selectedCustomer.email ?? "" : customerEmail).trim();
@@ -512,6 +517,27 @@ export default function POS() {
 
   const tipsEnabled = settings?.features?.tips === true;
   const giftCardsOn = settings?.features?.giftCards === true;
+  const loyaltyOn = settings?.features?.loyalty === true;
+  const { data: loyaltyLookup, refetch: refetchLoyalty } = useLoyaltyLookup(selectedCustomer?.id, loyaltyOn);
+  // Sent only for the internal provider: external and off never earn or spend points here.
+  const loyaltyActive = loyaltyOn && !!selectedCustomer && loyaltyLookup?.mode === 'internal' && loyaltyLookup.enabled;
+  const loyaltyRequest = loyaltyActive
+    ? { customerId: selectedCustomer.id, ...(redeemPoints ? { redeemPoints } : {}) }
+    : null;
+  const loyaltyField = () => (loyaltyRequest ? { loyalty: loyaltyRequest } : {});
+  useEffect(() => {
+    setRedeemPoints(null);
+    setLoyaltyError(null);
+  }, [selectedCustomer?.id]);
+  // Another register spent the points first: drop the redemption and re-read the balance.
+  const refusedForPoints = (error: unknown): boolean => {
+    if (!isInsufficientPointsError(error)) return false;
+    setRedeemPoints(null);
+    setLoyaltyError("This customer's points changed. Check the balance and redeem again.");
+    void refetchLoyalty();
+    toast({ title: 'Points no longer available', description: "The customer's balance changed. The sale was not saved; redeem again.", variant: 'destructive' });
+    return true;
+  };
   const sentTip = tipsEnabled ? tip : null;
   // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
   // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
@@ -521,6 +547,7 @@ export default function POS() {
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
     giftCards: giftSales,
+    loyalty: loyaltyRequest,
   });
   const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
   const giftSoldDollars = giftSales.reduce((sum, cents) => sum + cents, 0) / 100;
@@ -550,8 +577,10 @@ export default function POS() {
             ...(taxExemption ? { taxExemption } : {}),
             ...(sentTip ? { tip: sentTip } : {}),
             ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
+            ...loyaltyField(),
           });
           if (!stale && q) {
+            setLoyaltyError(null);
             setQuoted({
               key: quoteKey,
               totals: {
@@ -561,10 +590,16 @@ export default function POS() {
                 total: Math.round((q.total - (q.tip ?? 0)) * 100) / 100,
               },
               tip: q.tip ?? 0,
+              loyaltyCents: q.loyaltyRedemption?.discountCents ?? 0,
             });
           }
         } catch (error) {
           logger.warn("Quote failed; showing local totals", error);
+          if (!stale && redeemPoints) {
+            // The server refused the redemption (balance, minimum, more than is owed): say why and drop it.
+            setLoyaltyError(getErrorMessage(error, 'Those points could not be redeemed'));
+            setRedeemPoints(null);
+          }
         }
       })();
     }, 250);
@@ -1006,6 +1041,7 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...loyaltyField(),
         paymentMethod: selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
@@ -1070,6 +1106,7 @@ export default function POS() {
         });
         return;
       }
+      if (refusedForPoints(error)) return;
       const refused = overrideRequiredAction(error);
       if (refused === 'discount_approval') {
         // The cart is deliberately left exactly as it is. A cashier who has
@@ -1138,6 +1175,7 @@ export default function POS() {
         storeCreditCode: appliedCredit?.code,
         giftCardCode: appliedGift?.code,
         ...giftCardsField(),
+        ...loyaltyField(),
         ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
@@ -1235,6 +1273,7 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...loyaltyField(),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
         ...customerFields(),
@@ -1298,6 +1337,7 @@ export default function POS() {
         });
         return;
       }
+      if (refusedForPoints(error)) return;
       const refused = overrideRequiredAction(error);
       if (refused === 'discount_approval') {
         // The card is already authorised at this point, so the sale must be
@@ -1602,6 +1642,7 @@ export default function POS() {
             onRemoveItem={handleRemoveItem}
             onCheckout={handleCheckout}
             giftCardsCents={giftSales}
+            loyaltyRedemption={redeemPoints && quoteCurrent ? { points: redeemPoints, discountCents: quoteCurrent.loyaltyCents } : undefined}
             onRemoveGiftCard={(index) => setGiftSales((current) => current.filter((_, i) => i !== index))}
           />
         </div>
@@ -1830,6 +1871,18 @@ export default function POS() {
             {/* Customer Tab */}
             <TabsContent value="customer" className="mt-4 space-y-4">
               <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} />
+              {selectedCustomer && (
+                <LoyaltyRedeem
+                  lookup={loyaltyOn ? loyaltyLookup : undefined}
+                  redeemPoints={redeemPoints}
+                  discountCents={quoteCurrent ? quoteCurrent.loyaltyCents : null}
+                  error={loyaltyError}
+                  onRedeem={(points) => {
+                    setLoyaltyError(null);
+                    setRedeemPoints(points);
+                  }}
+                />
+              )}
               {!selectedCustomer && <div className="space-y-2">
                 <Label htmlFor="email" className="text-foreground">
                   Or just an email for the receipt <span className="text-muted-foreground text-xs font-normal">(Optional)</span>

@@ -11,7 +11,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { customersApi, ordersApi, quotesApi, returnsApi } from '@/lib/api';
+import ExternalLoyaltyIdField from '@/components/ExternalLoyaltyIdField';
+import { customersApi,ordersApi, quotesApi, returnsApi } from '@/lib/api';
 import type { Order } from '@/lib/api';
 import { Search, Plus, Edit, Trash2, Eye, ShoppingCart, Briefcase, RotateCcw, Archive, AlertTriangle } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
@@ -571,6 +572,8 @@ export default function AdminCustomers() {
                     placeholder="Offered at the register when this customer is tax exempt"
                   />
                 </div>
+
+                {!isNewCustomer && editingCustomer.id && <ExternalLoyaltyIdField customerId={editingCustomer.id} />}
 
                 <div className="space-y-2">
                   <Label htmlFor="notes">Notes</Label>
