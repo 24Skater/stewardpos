@@ -3,7 +3,18 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import logger from '../../utils/logger';
-import { DatabaseError, ValidationError } from '../../utils/errors';
+import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
+import {
+  assertCovers,
+  assertPositiveCents,
+  assertSpendable,
+  giftCardEventPayload,
+  type GiftCard,
+  type GiftCardLedgerKind,
+  type GiftCardRedemption,
+  type GiftCardRef,
+  type NewGiftCard,
+} from './giftCardLedger';
 import { escapeLike } from './like';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
@@ -13,7 +24,24 @@ import type {
   WebhookSubscription,
 } from '../../services/webhookDelivery';
 
-const TAX_RATE_COLS = 'id, jurisdiction_id, name, rate_bps, active';
+const GIFT_CARD_SELECT = `SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
+  COALESCE((SELECT SUM(amount_cents) FROM gift_card_ledger WHERE gift_card_id = c.id), 0) AS balance_cents
+  FROM gift_cards c`;
+
+const toGiftCardRef = (r: DbRow): GiftCardRef => ({
+  id: r.id,
+  last4: r.last4,
+  status: r.status,
+  expiresAt: r.expires_at,
+});
+
+const toGiftCard = (r: DbRow): GiftCard => ({
+  ...toGiftCardRef(r),
+  balanceCents: Number(r.balance_cents),
+  createdAt: r.created_at,
+});
+
+const TAX_RATE_COLS ='id, jurisdiction_id, name, rate_bps, active';
 
 const MODIFIER_GROUP_COLS = 'id, name, default_min_selections, default_max_selections, default_is_required';
 const MODIFIER_OPTION_COLS = 'id, group_id, name, price_delta_cents, sort_order, is_default, sold_out';
@@ -2120,6 +2148,150 @@ export class SQLiteAdapter {
   close(): void {
     this.db.close();
     logger.info('SQLite connection closed');
+  }
+
+  // ===== Gift cards =====
+  // The balance is always the ledger sum. Writes run in a better-sqlite3 transaction opened with
+  // BEGIN IMMEDIATE (the write lock is taken up front, so no other writer can slip a redemption
+  // between the balance read and the ledger insert) and re-read the sum inside it.
+
+  private giftCardTransaction<T>(what: string, fn: () => T): T {
+    try {
+      return this.db.transaction(fn).immediate();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error(`Error in ${what}:`, error);
+      throw new DatabaseError(`Failed to ${what}`);
+    }
+  }
+
+  private lockGiftCard(id: string): GiftCardRef {
+    const r = this.db.prepare('SELECT id, last4, status, expires_at FROM gift_cards WHERE id = ?').get(id) as DbRow | undefined;
+    if (!r) throw new NotFoundError('Gift card');
+    return toGiftCardRef(r);
+  }
+
+  private giftCardLedgerSum(id: string): number {
+    const r = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS balance FROM gift_card_ledger WHERE gift_card_id = ?')
+      .get(id) as DbRow;
+    return Number(r.balance);
+  }
+
+  private insertGiftCardLedger(
+    id: string,
+    kind: GiftCardLedgerKind,
+    amountCents: number,
+    orderId: string | null,
+    actorId: string | null
+  ): void {
+    this.db
+      .prepare(
+        'INSERT INTO gift_card_ledger (id, gift_card_id, kind, amount_cents, order_id, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(crypto.randomUUID(), id, kind, amountCents, orderId, actorId, Date.now());
+  }
+
+  private readGiftCard(id: string): GiftCard {
+    return toGiftCard(this.db.prepare(`${GIFT_CARD_SELECT} WHERE c.id = ?`).get(id) as DbRow);
+  }
+
+  async getGiftCard(id: string): Promise<GiftCard | null> {
+    try {
+      const r = this.db.prepare(`${GIFT_CARD_SELECT} WHERE c.id = ?`).get(id) as DbRow | undefined;
+      return r ? toGiftCard(r) : null;
+    } catch (error) {
+      logger.error('Error reading gift card:', error);
+      throw new DatabaseError('Failed to read gift card');
+    }
+  }
+
+  async findGiftCardByHash(codeHash: string): Promise<GiftCard | null> {
+    try {
+      const r = this.db.prepare(`${GIFT_CARD_SELECT} WHERE c.code_hash = ?`).get(codeHash) as DbRow | undefined;
+      return r ? toGiftCard(r) : null;
+    } catch (error) {
+      logger.error('Error finding gift card:', error);
+      throw new DatabaseError('Failed to find gift card');
+    }
+  }
+
+  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+    assertPositiveCents(input.amountCents);
+    return this.giftCardTransaction('issue gift card', () => {
+      const id = crypto.randomUUID();
+      this.db
+        .prepare('INSERT INTO gift_cards (id, code_hash, last4, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, input.codeHash, input.last4, input.expiresAt, Date.now());
+      this.insertGiftCardLedger(id, 'issue', input.amountCents, null, input.actorId);
+      const card = this.readGiftCard(id);
+      this.insertOutboxEvent('gift_card.issued', giftCardEventPayload(card, { amountCents: input.amountCents }));
+      return card;
+    });
+  }
+
+  async reloadGiftCard(id: string, amountCents: number, actorId: string | null, nowMs: number): Promise<GiftCard> {
+    assertPositiveCents(amountCents);
+    return this.giftCardTransaction('reload gift card', () => {
+      assertSpendable(this.lockGiftCard(id), nowMs);
+      this.insertGiftCardLedger(id, 'reload', amountCents, null, actorId);
+      return this.readGiftCard(id);
+    });
+  }
+
+  /**
+   * Redeem on the caller's open transaction (T-20 calls this from inside createOrder's
+   * `this.db.transaction`, which makes this part of the sale). Synchronous like the rest of that
+   * transaction. Re-reads the balance and refuses to go below zero.
+   */
+  redeemGiftCardTx(input: GiftCardRedemption): GiftCard {
+    assertPositiveCents(input.amountCents);
+    assertSpendable(this.lockGiftCard(input.cardId), input.nowMs);
+    assertCovers(this.giftCardLedgerSum(input.cardId), input.amountCents);
+    this.insertGiftCardLedger(input.cardId, 'redeem', -input.amountCents, input.orderId, input.actorId);
+    const card = this.readGiftCard(input.cardId);
+    this.insertOutboxEvent(
+      'gift_card.redeemed',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId })
+    );
+    return card;
+  }
+
+  async redeemGiftCard(input: GiftCardRedemption): Promise<GiftCard> {
+    return this.giftCardTransaction('redeem gift card', () => this.redeemGiftCardTx(input));
+  }
+
+  /** Only a card nobody has redeemed against; writes a `void` row for what is left. */
+  async voidGiftCard(id: string, actorId: string | null): Promise<GiftCard> {
+    return this.giftCardTransaction('void gift card', () => {
+      const ref = this.lockGiftCard(id);
+      if (ref.status !== 'active') throw new ConflictError(`This gift card is ${ref.status}`, 'GIFT_CARD_NOT_ACTIVE');
+      const redeemed = this.db
+        .prepare("SELECT 1 FROM gift_card_ledger WHERE gift_card_id = ? AND kind = 'redeem' LIMIT 1")
+        .get(id);
+      if (redeemed) throw new ConflictError('A gift card that has been redeemed cannot be voided', 'GIFT_CARD_REDEEMED');
+      const balance = this.giftCardLedgerSum(id);
+      if (balance > 0) this.insertGiftCardLedger(id, 'void', -balance, null, actorId);
+      this.db.prepare("UPDATE gift_cards SET status = 'void' WHERE id = ?").run(id);
+      const card = this.readGiftCard(id);
+      this.insertOutboxEvent('gift_card.voided', giftCardEventPayload(card, { voidedCents: balance }));
+      return card;
+    });
+  }
+
+  /** Writes an `expire` row for the remaining balance of every active card past its date. */
+  async expireGiftCards(nowMs: number): Promise<number> {
+    return this.giftCardTransaction('expire gift cards', () => {
+      const due = this.db
+        .prepare("SELECT id FROM gift_cards WHERE status = 'active' AND expires_at <= ?")
+        .all(nowMs) as DbRow[];
+      for (const row of due) {
+        const balance = this.giftCardLedgerSum(row.id);
+        if (balance > 0) this.insertGiftCardLedger(row.id, 'expire', -balance, null, null);
+        this.db.prepare("UPDATE gift_cards SET status = 'expired' WHERE id = ?").run(row.id);
+      }
+      return due.length;
+    });
   }
 
   // ===== Service Operations =====

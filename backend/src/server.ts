@@ -7,6 +7,7 @@ import { warnIfCredentialsUnprotected } from './services/credentialCrypto';
 
 import { startJob } from './services/jobs';
 import { runDeliveries } from './services/webhookDelivery';
+import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
 
 const WEBHOOK_JOB_INTERVAL_MS = 15_000;
 const PORT = config.port;
@@ -49,6 +50,9 @@ const startServer = async () => {
     }
 
     startJob('webhook-delivery', WEBHOOK_JOB_INTERVAL_MS, () => runDeliveries(db.getAdapter()));
+    startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, async () => {
+      await expireDue();
+    });
 
     app.listen(PORT, HOST, () => {
       logger.info(`🚀 Server running on http://${HOST}:${PORT}`);

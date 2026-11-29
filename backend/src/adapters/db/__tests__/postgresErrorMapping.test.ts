@@ -36,7 +36,13 @@ const BEST_EFFORT = new Set([
 ]);
 
 /** Not database calls, or no query to fail with these arguments. */
-const NOT_QUERIES = new Set(['constructor', 'close']);
+const NOT_QUERIES = new Set([
+  'constructor',
+  'close',
+  // Runs on the caller's client inside the caller's transaction; its failure path is
+  // exercised through redeemGiftCard, which wraps it.
+  'redeemGiftCardTx',
+]);
 
 const ID = '00000000-0000-0000-0000-000000000001';
 
@@ -77,6 +83,10 @@ const mustThrow = asyncMethods.filter((n) => !BEST_EFFORT.has(n));
 /** Methods that short-circuit on an empty payload need a real one to reach their query. */
 const ARGS: Record<string, unknown[]> = {
   updateTerminalTransactionByChargeId: [ID, { status: 'approved' }],
+  // These validate the amount before touching the database.
+  createGiftCard: [{ codeHash: 'h', last4: 'ABCD', amountCents: 100, expiresAt: null, actorId: null }],
+  reloadGiftCard: [ID, 100, null, 0],
+  redeemGiftCard: [{ cardId: ID, amountCents: 100, orderId: null, actorId: null, nowMs: 0 }],
 };
 
 const call = (name: string) =>

@@ -126,6 +126,9 @@ describe('enqueueEvent', () => {
     await expect(enqueueEvent(adapter, 'nope' as never, {})).rejects.toThrow('Unknown event type');
     await enqueueEvent(adapter, 'customer.created', { id: 1 });
     expect(adapter.enqueueOutboxEvent).toHaveBeenCalledWith('customer.created', { id: 1 });
-    expect(Object.keys(EVENT_CATALOG)).toHaveLength(3);
+    expect(Object.keys(EVENT_CATALOG)).toEqual(
+      expect.arrayContaining(['gift_card.issued', 'gift_card.redeemed', 'gift_card.voided'])
+    );
+    expect(Object.keys(EVENT_CATALOG)).toHaveLength(6);
   });
 });

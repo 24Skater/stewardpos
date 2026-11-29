@@ -13,6 +13,7 @@ export type AuditEntity =
   | 'category'
   | 'order'
   | 'open_price_sale'
+  | 'gift_card'
   | 'quick_keys'
   | 'return'
   | 'customer'
@@ -110,7 +111,7 @@ const REDACTED_KEYS = new Set([
  */
 const SYNTHETIC_PRINCIPAL_PREFIXES = ['register:', 'api-key:'];
 
-function isSyntheticPrincipal(id: string): boolean {
+export function isSyntheticPrincipal(id: string): boolean {
   return SYNTHETIC_PRINCIPAL_PREFIXES.some((prefix) => id.startsWith(prefix));
 }
 

@@ -1,5 +1,6 @@
 import { tipConfigSchema } from '../../services/tips';
 import { openPriceConfigSchema } from '../../services/openPrice';
+import { giftCardConfigSchema } from '../../services/giftCards';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -576,6 +577,9 @@ const updateSettingsSchema = z.object({
       message: 'tipPresetsBps must be up to 6 whole numbers from 0 to 10000 and tipAllowCustom a boolean',
     }
     )
+    .refine((config) => giftCardConfigSchema.safeParse(config ?? {}).success, {
+      message: 'giftCardExpiryMonths must be a whole number of months from 1 to 120, or null for no expiry',
+    })
     .refine((config) => openPriceConfigSchema.safeParse(config ?? {}).success, {
       message: 'openPriceMinCents and openPriceMaxCents must be whole cents of at least 1, with the minimum no higher than the maximum',
     }),
@@ -1082,6 +1086,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     
     if (adapterType === 'postgres') {
       const pool = (adapter as any).pool;
+      // Cards go with the orders: a card left without its ledger would read as a zero balance.
+      await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
       await pool.query('TRUNCATE TABLE order_items CASCADE');
       await pool.query('TRUNCATE TABLE orders CASCADE');
       await pool.query('TRUNCATE TABLE product_variants CASCADE');
@@ -1092,6 +1098,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     } else if (adapterType === 'sqlite') {
       const sqliteDb = (adapter as any).db;
       sqliteDb.exec(`
+        DELETE FROM gift_card_ledger;
+        DELETE FROM gift_cards;
         DELETE FROM order_items;
         DELETE FROM orders;
         DELETE FROM product_variants;
