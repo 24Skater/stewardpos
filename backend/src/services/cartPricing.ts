@@ -16,6 +16,7 @@ import {
 } from './discountPricing';
 import { resolveTipCents, type TipRequest } from './tips';
 import { resolveOpenPrices, type OpenPriceLine } from './openPrice';
+import { GIFT_CARD_MAX_CENTS } from './giftCards';
 
 /**
  * Pricing a cart authoritatively, for every caller that needs a total.
@@ -36,6 +37,15 @@ export const NOTES_MAX = 200;
 const MAX_MODIFIER_OPTIONS = 50;
 /** Option ids a register picked for one line; validated against the product's groups when priced. */
 export const modifierOptionIds = z.array(z.string().min(1)).max(MAX_MODIFIER_OPTIONS);
+
+/**
+ * Gift cards sold in a cart, a sibling of `items` rather than a kind of line: the server prices them
+ * itself (no catalog product), and they must never be mistaken for one. 1 cent to the T-19 maximum.
+ */
+export const giftCardSalesSchema = z
+  .array(z.object({ amountCents: z.number().int().min(1).max(GIFT_CARD_MAX_CENTS) }).strict())
+  .max(20);
+export type GiftCardSales = z.infer<typeof giftCardSalesSchema>;
 
 export interface CartLine {
   productId: string;
@@ -93,7 +103,7 @@ export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean } = {}
+  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -107,6 +117,10 @@ export async function priceCart(
   // Checked where the tax is computed, so no caller (till, terminal) can skip the switch.
   if (options.taxExempt && !isFeatureOn(settings, 'taxExemption')) {
     throw new ForbiddenError('Tax exemption is not enabled for this store');
+  }
+  const giftCardCents = (options.giftCards ?? []).map((sale) => sale.amountCents);
+  if (giftCardCents.length > 0 && !isFeatureOn(settings, 'giftCards')) {
+    throw new ForbiddenError('Gift cards are not enabled for this store');
   }
   const cfg = (settings ?? {}) as TaxSettings;
   const taxRate = Number(cfg.taxRateDefault ?? 0);
@@ -139,10 +153,11 @@ export async function priceCart(
 
   // Priced once without discounts first: a percentage discount needs a subtotal
   // to apply to, and that subtotal has to come from the catalog too.
-  const undiscounted = repriceOrder(lines, catalog, { taxRate, tax });
+  const undiscounted = repriceOrder(lines, catalog, { taxRate, tax, giftCardCents });
 
   const validated = await validateAppliedDiscounts(appliedDiscounts, adapter, {
-    subtotalCents: toCents(undiscounted.subtotal),
+    // A gift card is neither discountable nor a base for a percentage discount.
+    subtotalCents: toCents(undiscounted.subtotal) - undiscounted.giftCardSoldCents,
     actingUserId: actor.actingUserId,
     mayGrantManualDiscount: actor.mayGrantManualDiscount,
   });
@@ -150,12 +165,13 @@ export async function priceCart(
   const repriced = repriceOrder(lines, catalog, {
     taxRate,
     tax,
+    giftCardCents,
     requestedDiscount: toDollars(validated.totalCents),
   });
-  // Tip base is total minus tax: the pre-tax amount in both exclusive and inclusive modes.
+  // Tip base is total minus tax (the pre-tax amount in both modes), and not a gift card sold.
   const tipCents = resolveTipCents(
     options.tip,
-    toCents(repriced.total) - toCents(repriced.taxTotal),
+    toCents(repriced.total) - toCents(repriced.taxTotal) - repriced.giftCardSoldCents,
     settings as Parameters<typeof resolveTipCents>[2]
   );
 

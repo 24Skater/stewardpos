@@ -1,6 +1,7 @@
 import { ValidationError } from '../utils/errors';
 import { toCents, toDollars, type LineTaxDetail } from './pricing';
 import type { OrderTaxLineInput } from '../adapters/db/types';
+import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
 
 /**
  * Server-side repricing for a return.
@@ -176,6 +177,9 @@ export function repriceReturn(
     const sold = byId.get(line.originalOrderItemId);
     if (!sold) {
       throw new ValidationError('That item was not part of this order');
+    }
+    if (sold.productId === GIFT_CARD_LINE_ID) {
+      throw new ValidationError('A gift card that was sold cannot be returned. Void the card instead.');
     }
 
     const remaining = sold.quantity - (used.get(sold.id) ?? 0);

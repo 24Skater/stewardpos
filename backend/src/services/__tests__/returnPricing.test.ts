@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { repriceReturn, type OriginalOrder } from '../returnPricing';
+import { GIFT_CARD_LINE_ID } from '../../adapters/db/giftCardLedger';
 
 const ORDER: OriginalOrder = {
   id: 'o1',
@@ -167,5 +168,20 @@ describe('repriceReturn', () => {
     expect(() =>
       repriceReturn({ ...ORDER, items: [] }, [{ originalOrderItemId: 'oi-tea', returnQuantity: 1 }])
     ).toThrow(/no items to return/);
+  });
+});
+
+describe('repriceReturn of a sold gift card', () => {
+  it('refuses the line: voiding the card is the remedy', () => {
+    const order: OriginalOrder = {
+      id: 'o2',
+      subtotal: 50,
+      taxTotal: 0,
+      total: 50,
+      items: [
+        { id: 'oi-gc', productId: GIFT_CARD_LINE_ID, nameSnapshot: 'Gift card', quantity: 1, unitPrice: 50, lineTotal: 50 },
+      ],
+    };
+    expect(() => repriceReturn(order, [{ originalOrderItemId: 'oi-gc', returnQuantity: 1 }])).toThrow(/Void the card/);
   });
 });

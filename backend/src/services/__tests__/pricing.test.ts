@@ -7,6 +7,7 @@ import {
   variantPriceCents,
   type PriceableProduct,
 } from '../pricing';
+import { GIFT_CARD_LINE_ID } from '../../adapters/db/giftCardLedger';
 
 const TEA: PriceableProduct = {
   id: 'p-tea',
@@ -216,5 +217,46 @@ describe('repriceOrder unit price override', () => {
     const priced = repriceOrder([{ productId: 'p-tea', quantity: 3, unitPriceCents: 125 }], catalog, noTax);
     expect(priced.items[0].unitPrice).toBe(1.25);
     expect(priced.subtotal).toBe(3.75);
+  });
+});
+
+describe('gift cards sold in a sale', () => {
+  const tax = { taxRate: 0.1, requestedDiscount: 0 };
+  const tea = (quantity = 1) => [{ productId: 'p-tea', variantId: 'v-small', quantity }];
+
+  it('is not taxed and not discounted, and is reported apart from the catalog subtotal', () => {
+    const priced = repriceOrder(tea(2), catalog, { ...tax, giftCardCents: [2500], requestedDiscount: 7 });
+    // Tea: 2 x $3.50 = $7.00, discounted to nothing; the $25 card is untouched and untaxed.
+    expect(priced.subtotal).toBe(32);
+    expect(priced.discountTotal).toBe(7);
+    expect(priced.taxTotal).toBe(0);
+    expect(priced.total).toBe(25);
+    expect(priced.giftCardSoldCents).toBe(2500);
+    const card = priced.items[1];
+    expect(card).toMatchObject({ productId: GIFT_CARD_LINE_ID, quantity: 1, lineDiscount: 0, taxCents: 0, lineTotal: 25 });
+  });
+
+  it('clamps a discount to the catalog subtotal, never reaching into the card', () => {
+    const priced = repriceOrder(tea(1), catalog, { ...tax, giftCardCents: [1000], requestedDiscount: 999 });
+    expect(priced.discountTotal).toBe(3.5);
+    expect(priced.total).toBe(10);
+  });
+
+  it('taxes only the catalog lines', () => {
+    const priced = repriceOrder(tea(2), catalog, { ...tax, giftCardCents: [10000] });
+    expect(priced.taxTotal).toBe(0.7);
+    expect(priced.total).toBe(107.7);
+  });
+
+  it('prices a cart of nothing but gift cards, and refuses an empty one', () => {
+    const priced = repriceOrder([], catalog, { ...tax, giftCardCents: [500, 700] });
+    expect(priced.items).toHaveLength(2);
+    expect(priced.total).toBe(12);
+    expect(priced.giftCardSoldCents).toBe(1200);
+    expect(() => repriceOrder([], catalog, tax)).toThrow(/at least one item/);
+  });
+
+  it.each([0, -5, 1.5])('refuses an amount of %s cents', (cents) => {
+    expect(() => repriceOrder([], catalog, { ...tax, giftCardCents: [cents] })).toThrow(/whole number of cents/);
   });
 });

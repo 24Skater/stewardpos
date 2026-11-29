@@ -9,12 +9,14 @@ const adapter = {
   getGiftCard: vi.fn(),
   findGiftCardByHash: vi.fn(),
   expireGiftCards: vi.fn(),
+  refundToGiftCards: vi.fn(),
   createAuditLog: vi.fn(),
 };
 
 vi.mock('../database', () => ({ default: { getAdapter: () => adapter } }));
 
 const gc = await import('../giftCards');
+const lockout = await import('../giftCardLockout');
 const { ConflictError, ForbiddenError, NotFoundError, ValidationError } = await import('../../utils/errors');
 
 const req = { user: { id: 'user-1', email: 'a@b.c', roleIds: [], roles: [] } } as never;
@@ -25,6 +27,7 @@ const ON = { features: { giftCards: true }, config: {} };
 const CARD = { id: 'card-1', last4: 'ABCD', status: 'active', expiresAt: null, balanceCents: 5000, createdAt: 1 };
 
 beforeEach(() => {
+  lockout.resetGiftCardLockouts();
   Object.values(adapter).forEach((fn) => fn.mockReset());
   adapter.getSettings.mockResolvedValue(ON);
   adapter.createAuditLog.mockResolvedValue({});
@@ -231,5 +234,136 @@ describe('expireDue', () => {
     expect(adapter.expireGiftCards).toHaveBeenCalledWith(123);
     await gc.expireDue();
     expect(adapter.expireGiftCards).toHaveBeenLastCalledWith(expect.any(Number));
+  });
+});
+
+describe('resolveForUse (lockout on lookup and checkout)', () => {
+  const keys = lockout.lockoutKeys('reg-1', '10.0.0.1');
+  const good = gc.generateCode();
+  const typo = good.slice(0, 15) + (good[15] === 'A' ? 'B' : 'A');
+
+  it('refuses when the feature is off', async () => {
+    adapter.getSettings.mockResolvedValue({ features: {}, config: {} });
+    await expect(gc.resolveForUse(good, keys)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('returns the card for a good code', async () => {
+    adapter.findGiftCardByHash.mockResolvedValue(CARD);
+    await expect(gc.resolveForUse(good, keys)).resolves.toBe(CARD);
+  });
+
+  it('locks after five bad codes, mixing bad check digits and unknown hashes, even for a good code', async () => {
+    adapter.findGiftCardByHash.mockResolvedValue(null);
+    for (let i = 0; i < 3; i++) await expect(gc.resolveForUse(good, keys)).rejects.toBeInstanceOf(NotFoundError);
+    for (let i = 0; i < 2; i++) await expect(gc.resolveForUse(typo, keys)).rejects.toBeInstanceOf(ValidationError);
+
+    adapter.findGiftCardByHash.mockClear();
+    adapter.findGiftCardByHash.mockResolvedValue(CARD);
+    await expect(gc.resolveForUse(good, keys)).rejects.toMatchObject({ statusCode: 429 });
+    expect(adapter.findGiftCardByHash).not.toHaveBeenCalled();
+  });
+
+  it('does not count a database failure as a bad code', async () => {
+    adapter.findGiftCardByHash.mockRejectedValue(new Error('db down'));
+    for (let i = 0; i < 6; i++) await expect(gc.resolveForUse(good, keys)).rejects.toThrow('db down');
+    adapter.findGiftCardByHash.mockResolvedValue(CARD);
+    await expect(gc.resolveForUse(good, keys)).resolves.toBe(CARD);
+  });
+});
+
+describe('bindGiftCardPayments', () => {
+  const keys = lockout.lockoutKeys('reg-1', '10.0.0.1');
+  const code = gc.generateCode();
+
+  it('swaps the code for the card id and leaves other tenders alone', async () => {
+    adapter.findGiftCardByHash.mockResolvedValue(CARD);
+    const bound = await gc.bindGiftCardPayments(
+      [
+        { method: 'gift_card', amount: 10, reference: code },
+        { method: 'cash', amount: 5 },
+      ],
+      keys
+    );
+    expect(bound).toEqual([
+      { method: 'gift_card', amount: 10, reference: 'card-1' },
+      { method: 'cash', amount: 5 },
+    ]);
+    expect(JSON.stringify(bound)).not.toContain(code);
+  });
+
+  it('refuses a gift card payment with no code', async () => {
+    await expect(gc.bindGiftCardPayments([{ method: 'gift_card', amount: 10 }], keys)).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe('giftCardShare', () => {
+  const keys = lockout.lockoutKeys('reg-1', '10.0.0.1');
+  const code = gc.generateCode();
+
+  it('is the balance, capped at what is left to pay, and writes nothing', async () => {
+    adapter.findGiftCardByHash.mockResolvedValue(CARD);
+    await expect(gc.giftCardShare(code, 9000, keys)).resolves.toEqual({ cardId: 'card-1', last4: 'ABCD', cents: 5000 });
+    await expect(gc.giftCardShare(code, 1200, keys)).resolves.toMatchObject({ cents: 1200 });
+    expect(adapter.redeemGiftCard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'void' },
+    { status: 'expired' },
+    { expiresAt: 1 },
+  ])('refuses a card that cannot be spent (%o)', async (override) => {
+    adapter.findGiftCardByHash.mockResolvedValue({ ...CARD, ...override });
+    await expect(gc.giftCardShare(code, 100, keys)).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+describe('prepareSales', () => {
+  it('needs nothing from settings when nothing is sold', async () => {
+    adapter.getSettings.mockResolvedValue({ features: {}, config: {} });
+    await expect(gc.prepareSales(req, [])).resolves.toEqual({ codes: [], sales: [] });
+  });
+
+  it('returns codes apart from the hashed inputs, which never hold a code', async () => {
+    adapter.getSettings.mockResolvedValue({ features: { giftCards: true }, config: { giftCardExpiryMonths: 12 } });
+    const { codes, sales } = await gc.prepareSales(req, [2500, 100]);
+    expect(codes).toHaveLength(2);
+    codes.forEach((formatted, i) => {
+      const code = gc.normalizeCode(formatted);
+      expect(gc.isValidCode(code)).toBe(true);
+      expect(sales[i]).toMatchObject({ codeHash: gc.hashCode(code), last4: code.slice(-4), actorId: 'user-1' });
+      expect(sales[i].expiresAt).toBeGreaterThan(Date.now());
+      expect(JSON.stringify(sales[i])).not.toContain(code);
+    });
+    expect(sales.map((sale) => sale.amountCents)).toEqual([2500, 100]);
+  });
+
+  it('refuses when the feature is off, and a bad amount', async () => {
+    adapter.getSettings.mockResolvedValue({ features: {}, config: {} });
+    await expect(gc.prepareSales(req, [100])).rejects.toBeInstanceOf(ForbiddenError);
+    adapter.getSettings.mockResolvedValue(ON);
+    await expect(gc.prepareSales(req, [0])).rejects.toBeInstanceOf(ValidationError);
+    await expect(gc.prepareSales(req, [gc.GIFT_CARD_MAX_CENTS + 1])).rejects.toBeInstanceOf(ValidationError);
+  });
+
+  it('leaves the actor empty for a till session', async () => {
+    const { sales } = await gc.prepareSales(till, [100]);
+    expect(sales[0].actorId).toBeNull();
+  });
+});
+
+describe('refundToCards', () => {
+  it('re-credits through the adapter in cents and audits each card', async () => {
+    adapter.refundToGiftCards.mockResolvedValue([{ cardId: 'card-1', last4: 'ABCD', amountCents: 1250 }]);
+    const parts = await gc.refundToCards(req, 'order-1', 12.5);
+    expect(adapter.refundToGiftCards).toHaveBeenCalledWith('order-1', 1250, 'user-1', expect.any(Number));
+    expect(parts).toEqual([{ cardId: 'card-1', last4: 'ABCD', amountCents: 1250, amount: 12.5 }]);
+    expect(adapter.createAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ entity: 'gift_card', entityId: 'card-1', after: { last4: 'ABCD', refundedCents: 1250, orderId: 'order-1' } })
+    );
+  });
+
+  it('refuses when the feature is off', async () => {
+    adapter.getSettings.mockResolvedValue({ features: {}, config: {} });
+    await expect(gc.refundToCards(req, 'order-1', 1)).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

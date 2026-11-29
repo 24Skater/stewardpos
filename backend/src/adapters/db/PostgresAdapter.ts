@@ -4,6 +4,8 @@ import { escapeLike } from './like';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
 import {
+  GIFT_CARD_LINE_ID,
+  allocateRefund,
   assertCovers,
   assertPositiveCents,
   assertSpendable,
@@ -145,6 +147,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     total: centsToDollars(order.total_cents),
     tip: centsToDollars(order.tip_cents ?? 0),
     tipCents: Number(order.tip_cents ?? 0),
+    giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -1698,8 +1701,8 @@ export class PostgresAdapter {
 
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -1723,6 +1726,7 @@ export class PostgresAdapter {
           toCents(Number(order.tip || 0)),
           order.taxExemptCertificate ?? null,
           order.taxExemptReason ?? null,
+          Number(order.giftCardSoldCents || 0),
         ]
       );
 
@@ -1775,7 +1779,7 @@ export class PostgresAdapter {
           // The previous `GREATEST(0, stock - $1)` did the opposite - it clamped
           // at zero and reported success, so an oversold item silently sat at 0
           // stock while both sales were recorded.
-          if (item.variantId) {
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID) {
             const stockResult = await client.query(
               `UPDATE product_variants 
                SET stock = stock - $1
@@ -1807,6 +1811,7 @@ export class PostgresAdapter {
       // that never happened, or records a sale paid with a credit still worth
       // its full value.
       const payments = [];
+      const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
       if (Array.isArray(order.payments)) {
         for (const payment of order.payments as Array<Record<string, unknown>>) {
           if (payment.method === 'store_credit') {
@@ -1831,6 +1836,20 @@ export class PostgresAdapter {
             }
           }
 
+          if (payment.method === 'gift_card') {
+            // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
+            // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
+            // `reference` is the card id.
+            const card = await this.redeemGiftCardTx(client, {
+              cardId: String(payment.reference),
+              amountCents: toCents(Number(payment.amount)),
+              orderId: newOrder.id,
+              actorId: (order.giftCardActorId as string | null | undefined) ?? null,
+              nowMs: Date.now(),
+            });
+            giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
+          }
+
           const inserted = await client.query(
             `INSERT INTO payments (order_id, method, amount_cents, reference, register_id)
              VALUES ($1, $2, $3, $4, $5)
@@ -1847,10 +1866,19 @@ export class PostgresAdapter {
         }
       }
 
+      // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
+      const giftCardsIssued = [];
+      for (const sale of (order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []) {
+        const card = await this.issueGiftCardTx(client, { ...sale, orderId: newOrder.id });
+        giftCardsIssued.push({ id: card.id, last4: card.last4, amountCents: sale.amountCents, expiresAt: card.expiresAt });
+      }
+
       const created = {
         ...mapOrderRow(newOrder),
         items: items.map((row) => ({ ...mapOrderItemRow(row), modifiers: row.modifiers })),
         payments,
+        giftCardsRedeemed,
+        giftCardsIssued,
       };
       await insertOutboxEvent(client, 'order.created', created);
 
@@ -1860,10 +1888,10 @@ export class PostgresAdapter {
     } catch (error) {
       await client.query('ROLLBACK');
 
-      // A stock conflict is the caller's problem, not the server's: let it
-      // through as the 400 it is, rather than flattening it into a generic
+      // A stock or gift card conflict is the caller's problem, not the server's: let it
+      // through as the 4xx it is, rather than flattening it into a generic
       // "Failed to create order" 500 that tells the cashier nothing.
-      if (error instanceof ValidationError) throw error;
+      if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
@@ -2395,18 +2423,63 @@ export class PostgresAdapter {
     }
   }
 
-  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+  /** Issue on the caller's client (createOrder, for a card sold in a sale). */
+  async issueGiftCardTx(client: PoolClient, input: NewGiftCard): Promise<GiftCard> {
     assertPositiveCents(input.amountCents);
-    return this.inTransaction('issue gift card', async (client) => {
-      const ins = await client.query(
-        'INSERT INTO gift_cards (code_hash, last4, expires_at) VALUES ($1, $2, $3) RETURNING id',
-        [input.codeHash, input.last4, input.expiresAt === null ? null : new Date(input.expiresAt)]
+    const ins = await client.query(
+      'INSERT INTO gift_cards (code_hash, last4, expires_at) VALUES ($1, $2, $3) RETURNING id',
+      [input.codeHash, input.last4, input.expiresAt === null ? null : new Date(input.expiresAt)]
+    );
+    const id = ins.rows[0].id as string;
+    await insertGiftCardLedger(client, id, 'issue', input.amountCents, input.orderId ?? null, input.actorId);
+    const card = await readGiftCard(client, id);
+    await insertOutboxEvent(
+      client,
+      'gift_card.issued',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId ?? null })
+    );
+    return card;
+  }
+
+  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+    return this.inTransaction('issue gift card', (client) => this.issueGiftCardTx(client, input));
+  }
+
+  /**
+   * Puts a refund back on the gift cards the sale was paid with (an `adjust` row each), never more
+   * than each paid net of what was already put back. Refuses a card that is void or expired.
+   */
+  async refundToGiftCards(
+    orderId: string,
+    amountCents: number,
+    actorId: string | null,
+    nowMs: number
+  ): Promise<Array<{ cardId: string; last4: string; amountCents: number }>> {
+    return this.inTransaction('refund to gift card', async (client) => {
+      const paid = await client.query(
+        `SELECT reference AS card_id, SUM(amount_cents) AS paid FROM payments
+         WHERE order_id = $1 AND method = 'gift_card' GROUP BY reference ORDER BY MIN(created_at), reference`,
+        [orderId]
       );
-      const id = ins.rows[0].id as string;
-      await insertGiftCardLedger(client, id, 'issue', input.amountCents, null, input.actorId);
-      const card = await readGiftCard(client, id);
-      await insertOutboxEvent(client, 'gift_card.issued', giftCardEventPayload(card, { amountCents: input.amountCents }));
-      return card;
+      // Lock in id order, then read what has been put back, so two refunds on one sale queue.
+      const ids: string[] = paid.rows.map((row) => String(row.card_id)).sort();
+      const refs = new Map<string, GiftCardRef>();
+      for (const id of ids) refs.set(id, await lockGiftCard(client, id));
+      const capacities = [];
+      for (const row of paid.rows) {
+        const back = await client.query(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS back FROM gift_card_ledger
+           WHERE gift_card_id = $1 AND order_id = $2 AND kind = 'adjust' AND amount_cents > 0`,
+          [row.card_id, orderId]
+        );
+        capacities.push({ cardId: String(row.card_id), capacityCents: Number(row.paid) - Number(back.rows[0].back) });
+      }
+      const parts = allocateRefund(capacities, amountCents);
+      for (const part of parts) {
+        assertSpendable(refs.get(part.cardId) as GiftCardRef, nowMs);
+        await insertGiftCardLedger(client, part.cardId, 'adjust', part.amountCents, orderId, actorId);
+      }
+      return parts.map((part) => ({ ...part, last4: (refs.get(part.cardId) as GiftCardRef).last4 }));
     });
   }
 
@@ -5202,10 +5275,10 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal_cents), 0) as gross,
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
            COALESCE(SUM(discount_total_cents), 0) as discounts,
            COALESCE(SUM(tax_total_cents), 0) as tax,
-           COALESCE(SUM(total_cents - tip_cents), 0) as net,
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net,
            COALESCE(SUM(tip_cents), 0) as tips
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
@@ -5240,8 +5313,8 @@ export class PostgresAdapter {
         `SELECT
            to_char(created_at, 'YYYY-MM-DD') as date,
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal_cents), 0) as gross,
-           COALESCE(SUM(total_cents - tip_cents), 0) as net
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}
@@ -5325,7 +5398,8 @@ export class PostgresAdapter {
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
-           AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
+           AND o.created_at <= to_timestamp($2 / 1000.0)
+           AND oi.product_id <> '${GIFT_CARD_LINE_ID}'${clause}
          GROUP BY oi.product_id
          ORDER BY revenue DESC, quantity DESC
          LIMIT $${nextIndex}`,
@@ -5502,10 +5576,10 @@ export class PostgresAdapter {
            r.has_cash_drawer as has_cash_drawer,
            r.status as status,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.subtotal_cents), 0) as gross,
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
            COALESCE(SUM(o.discount_total_cents), 0) as discounts,
            COALESCE(SUM(o.tax_total_cents), 0) as tax,
-           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
          FROM registers r
          JOIN locations l ON l.id = r.location_id
          JOIN orders o ON o.register_id = r.id
@@ -5563,8 +5637,8 @@ export class PostgresAdapter {
            COALESCE(o.cashier_user_id::text, 'unknown') as cashier_user_id,
            COALESCE(u.name, 'Unknown') as cashier_name,
            COUNT(*) as order_count,
-           COALESCE(SUM(o.subtotal_cents), 0) as gross,
-           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
          FROM orders o
          LEFT JOIN users u ON u.id = o.cashier_user_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
@@ -5622,7 +5696,7 @@ export class PostgresAdapter {
            l.name as location_name,
            COUNT(DISTINCT o.register_id) as register_count,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
          FROM locations l
          JOIN registers r ON r.location_id = l.id
          JOIN orders o ON o.register_id = r.id

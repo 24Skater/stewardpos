@@ -86,6 +86,11 @@ const configSchema = z.object({
      * same brute-force budget in front of it.
      */
     maxOverrideAttempts: z.coerce.number().default(10),
+    /**
+     * Lookups against `POST /api/gift-cards/lookup` per window per IP, hits and misses alike (the
+     * per-caller lockout in `services/giftCardLockout.ts` counts the misses; this bounds the rate).
+     */
+    maxGiftCardLookups: z.coerce.number().default(60),
   }),
 
   // Email
@@ -222,6 +227,7 @@ function buildConfig(): AppConfig {
       maxPairAttempts: parseInt(process.env.RATE_LIMIT_MAX_PAIR_ATTEMPTS || '10', 10),
       maxShiftAttempts: parseInt(process.env.RATE_LIMIT_MAX_SHIFT_ATTEMPTS || '10', 10),
       maxOverrideAttempts: parseInt(process.env.RATE_LIMIT_MAX_OVERRIDE_ATTEMPTS || '10', 10),
+      maxGiftCardLookups: parseInt(process.env.RATE_LIMIT_MAX_GIFT_CARD_LOOKUPS || '60', 10),
     },
 
     email: {

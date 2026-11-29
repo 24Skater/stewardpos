@@ -22,9 +22,13 @@ import {
   taxExemptionSchema,
   modifierOptionIds,
   NOTES_MAX,
+  giftCardSalesSchema,
   type CartLine,
+  type GiftCardSales,
 } from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
+import { bindGiftCardPayments, actorOf as giftCardActorOf, prepareSales } from '../../services/giftCards';
+import { lockoutKeys } from '../../services/giftCardLockout';
 
 const router = Router();
 
@@ -110,6 +114,11 @@ const appliedDiscountSchema = z.object({
  * no customer, and no totals to ignore, and asking for them would suggest they
  * mattered.
  */
+/** Catalog items and gift cards sold both count as something to sell; a cart needs at least one. */
+function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[] }): boolean {
+  return cart.items.length + cart.giftCards.length > 0;
+}
+
 const quoteSchema = z.object({
   items: z
     .array(
@@ -125,14 +134,17 @@ const quoteSchema = z.object({
         openPriceCents: z.number().int().min(1).optional(),
       })
     )
-    .min(1),
+    .default([]),
+  giftCards: giftCardSalesSchema.default([]),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
-});
+}).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 const createOrderSchema = z.object({
-  items: z.array(orderItemSchema).min(1),
+  items: z.array(orderItemSchema).default([]),
+  /** Gift cards sold in this order, `{ amountCents }` each; priced by the server, never taxed or discounted. */
+  giftCards: giftCardSalesSchema.default([]),
   subtotal: z.number().min(0).optional(),
   discountTotal: z.number().min(0).default(0),
   taxTotal: z.number().min(0).default(0),
@@ -150,7 +162,7 @@ const createOrderSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'card', 'store_credit', 'zelle', 'other']),
+        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other']),
         amount: z.number(),
         reference: z.string().optional(),
       })
@@ -184,7 +196,7 @@ const createOrderSchema = z.object({
    * ones, and it is checked against the tender before the order is written.
    */
   attemptId: z.string().uuid().optional(),
-});
+}).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 /**
  * GET /api/orders
@@ -276,13 +288,14 @@ function priceCart(
   appliedDiscounts: AppliedDiscountRequest[],
   tip: TipRequest | undefined,
   taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
-  registerAllowsOpenPrice: boolean
+  registerAllowsOpenPrice: boolean,
+  giftCards: GiftCardSales
 ) {
   return priceCartService(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards }
   );
 }
 
@@ -292,12 +305,12 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts, tip, taxExemption } = quoteSchema.parse(req.body);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards } = quoteSchema.parse(req.body);
     // Only a cart carrying a manual price needs to know which register is asking.
     const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
       ? (await resolveCallerRegister(req)).allowOpenPrice
       : false;
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice);
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -389,7 +402,10 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       );
     }
 
-    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption, register.allowOpenPrice);
+    const priced = await priceCart(
+      req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
+      register.allowOpenPrice, orderData.giftCards
+    );
 
     // A discount whose catalog entry demands approval, or whose amount blew
     // past `approval_threshold` (migration 004, unenforced until now), needs
@@ -434,6 +450,15 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     const tender = orderData.payments
       ? validateTender(orderData.payments, priced.total)
       : singleTender(orderData.paymentMethod, priced.total);
+
+    // A gift card cannot buy a gift card: that would move value between cards with no money in.
+    if (orderData.giftCards.length > 0 && tender.payments.some((payment) => payment.method === 'gift_card')) {
+      throw new ValidationError('A gift card cannot be used to buy a gift card');
+    }
+    // Codes are resolved (under the lockout) here, before anything is written; the redemption itself
+    // happens inside the order transaction. From here a gift card payment carries the card id, never the code.
+    const payments = await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip));
+    const sold = await prepareSales(req, orderData.giftCards.map((sale) => sale.amountCents));
 
     // A card-only lane (accepts_cash = false) must refuse a cash leg of a split
     // tender, not just a wholly-cash sale - so this checks the tender's actual
@@ -499,7 +524,9 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       ...priced,
       ...cash,
       paymentMethod: tender.summaryMethod,
-      payments: tender.payments,
+      payments,
+      giftCardsToIssue: sold.sales,
+      giftCardActorId: giftCardActorOf(req),
       registerId: register.id,
       // The signed-in cashier's shift, when one is open, is who actually rang
       // this sale. Falls back to req.user.id only when no shift is open and
@@ -558,9 +585,15 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       });
     }
 
+    // The only place a sold card's plaintext code exists after this request: it is never stored or
+    // logged, and the audit entry above was written from `order`, which does not have it.
+    const issued = (order.giftCardsIssued as Array<Record<string, unknown>> | undefined) ?? [];
     res.status(201).json({
       success: true,
-      data: order,
+      data:
+        issued.length === 0
+          ? order
+          : { ...order, giftCardsIssued: issued.map((card, i) => ({ ...card, code: sold.codes[i] })) },
     });
   } catch (error) {
     if (error instanceof z.ZodError) {

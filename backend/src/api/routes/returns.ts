@@ -20,6 +20,7 @@ import { resolveTerminal } from '../../services/terminalGateway';
 import { RefundNotSupportedError } from '../../terminal/errors';
 import type { RefundResult } from '../../terminal/TerminalPort';
 import { toCents } from '../../services/pricing';
+import { refundToCards } from '../../services/giftCards';
 
 const router = Router();
 
@@ -91,7 +92,7 @@ const createReturnSchema = z.object({
   subtotal: z.number().min(0),
   taxTotal: z.number().min(0).default(0),
   total: z.number().min(0),
-  refundMethod: z.preprocess(nullToUndefined, z.enum(['original_payment', 'store_credit', 'cash', 'card']).optional()),
+  refundMethod: z.preprocess(nullToUndefined, z.enum(['original_payment', 'store_credit', 'gift_card', 'cash', 'card']).optional()),
   reasonCode: z.preprocess(nullToUndefined, z.enum(['defective', 'wrong_item', 'not_needed', 'damaged', 'other']).optional()),
   reasonDetails: z.preprocess(nullToUndefined, z.string().optional()),
   internalNotes: z.preprocess(nullToUndefined, z.string().optional()),
@@ -105,7 +106,7 @@ const updateReturnStatusSchema = z.object({
 });
 
 const processRefundSchema = z.object({
-  refundMethod: z.enum(['original_payment', 'store_credit', 'cash', 'card']),
+  refundMethod: z.enum(['original_payment', 'store_credit', 'gift_card', 'cash', 'card']),
   amount: z.number().min(0).optional(), // Partial refund amount
   notes: z.string().optional(),
 });
@@ -494,6 +495,12 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
         status: 'active',
         expiresAt: Date.now() + (365 * 24 * 60 * 60 * 1000), // 1 year
       });
+    }
+
+    // Back onto the gift card(s) the sale was paid with, capped at what each paid. Done before the
+    // refund is recorded, like a store credit, so a refusal leaves the return unrefunded.
+    if (data.refundMethod === 'gift_card') {
+      await refundToCards(req, String(returnData.originalOrderId), refundAmount);
     }
 
     // Create refund transaction record.
