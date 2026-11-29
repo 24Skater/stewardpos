@@ -161,3 +161,27 @@ describe('cardPortion', () => {
     expect(cardPortion([])).toBe(0);
   });
 });
+
+describe('gift card tender', () => {
+  it('requires the code and labels the method', () => {
+    expect(() => validateTender([{ method: 'gift_card', amount: 10 }], 10)).toThrow(/gift card payment needs its code/);
+    const tender = validateTender([{ method: 'gift_card', amount: 10, reference: 'CODE' }], 10);
+    expect(tender.summaryMethod).toBe('Gift Card');
+  });
+
+  it('splits with cash and with card', () => {
+    const split = validateTender(
+      [
+        { method: 'gift_card', amount: 12.5, reference: 'CODE' },
+        { method: 'cash', amount: 7.5 },
+      ],
+      20
+    );
+    expect(split.summaryMethod).toBe('Split');
+    expect(cardPortion(validateTender([{ method: 'gift_card', amount: 5, reference: 'C' }, { method: 'card', amount: 15 }], 20).payments)).toBe(15);
+  });
+
+  it('normalizes a single gift card method name', () => {
+    expect(singleTender('Gift Card', 5).payments[0].method).toBe('gift_card');
+  });
+});

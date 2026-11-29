@@ -5,6 +5,8 @@ import crypto from 'crypto';
 import logger from '../../utils/logger';
 import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
 import {
+  GIFT_CARD_LINE_ID,
+  allocateRefund,
   assertCovers,
   assertPositiveCents,
   assertSpendable,
@@ -207,6 +209,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     total: centsToDollars(order.total_cents),
     tip: centsToDollars(order.tip_cents ?? 0),
     tipCents: Number(order.tip_cents ?? 0),
+    giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -1524,8 +1527,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1549,7 +1552,8 @@ export class SQLiteAdapter {
           order.overrideByUserId ?? null,
           toCents(Number(order.tip || 0)),
           order.taxExemptCertificate ?? null,
-          order.taxExemptReason ?? null
+          order.taxExemptReason ?? null,
+          Number(order.giftCardSoldCents || 0)
         );
 
       const createdOrder = this.db
@@ -1598,8 +1602,8 @@ export class SQLiteAdapter {
           }
           items.push({ ...mapOrderItemRow(createdItem), modifiers: itemModifiers });
 
-          // Update variant stock if variantId is provided
-          if (item.variantId) {
+          // Update variant stock if variantId is provided (a gift card line has no stock)
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID) {
             // Conditional for the same reason as the Postgres adapter: clamping
             // at zero reported success on an oversell instead of failing.
             const stockResult = this.db
@@ -1631,6 +1635,7 @@ export class SQLiteAdapter {
       // See the Postgres adapter: payments and any store credit they spend belong
       // in the same transaction as the order and its stock movements.
       const payments: DbRow[] = [];
+      const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
       if (Array.isArray(order.payments)) {
         for (const payment of order.payments as Array<Record<string, unknown>>) {
           if (payment.method === 'store_credit') {
@@ -1659,6 +1664,19 @@ export class SQLiteAdapter {
             }
           }
 
+          if (payment.method === 'gift_card') {
+            // Locks the card and re-reads its balance inside this transaction; a shortfall throws
+            // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
+            const card = this.redeemGiftCardTx({
+              cardId: String(payment.reference),
+              amountCents: toCents(Number(payment.amount)),
+              orderId: createdOrder.id,
+              actorId: (order.giftCardActorId as string | null | undefined) ?? null,
+              nowMs: now,
+            });
+            giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
+          }
+
           const paymentId = crypto.randomUUID();
           this.db
             .prepare(
@@ -1681,10 +1699,18 @@ export class SQLiteAdapter {
         }
       }
 
+      // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
+      const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
+        const card = this.issueGiftCardTx({ ...sale, orderId: createdOrder.id });
+        return { id: card.id, last4: card.last4, amountCents: sale.amountCents, expiresAt: card.expiresAt };
+      });
+
       const created = {
         ...mapOrderRow(createdOrder),
         items,
         payments,
+        giftCardsRedeemed,
+        giftCardsIssued,
       };
       this.insertOutboxEvent('order.created', created);
       return created;
@@ -1693,8 +1719,8 @@ export class SQLiteAdapter {
     try {
       return transaction()();
     } catch (error) {
-      // A stock conflict is the caller's problem: keep it a 400.
-      if (error instanceof ValidationError) throw error;
+      // A stock, gift card or other caller-facing conflict stays a 4xx.
+      if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
@@ -2216,17 +2242,58 @@ export class SQLiteAdapter {
     }
   }
 
-  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+  /** Issue on the caller's open transaction (createOrder, for a card sold in a sale). */
+  issueGiftCardTx(input: NewGiftCard): GiftCard {
     assertPositiveCents(input.amountCents);
-    return this.giftCardTransaction('issue gift card', () => {
-      const id = crypto.randomUUID();
-      this.db
-        .prepare('INSERT INTO gift_cards (id, code_hash, last4, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, input.codeHash, input.last4, input.expiresAt, Date.now());
-      this.insertGiftCardLedger(id, 'issue', input.amountCents, null, input.actorId);
-      const card = this.readGiftCard(id);
-      this.insertOutboxEvent('gift_card.issued', giftCardEventPayload(card, { amountCents: input.amountCents }));
-      return card;
+    const id = crypto.randomUUID();
+    this.db
+      .prepare('INSERT INTO gift_cards (id, code_hash, last4, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, input.codeHash, input.last4, input.expiresAt, Date.now());
+    this.insertGiftCardLedger(id, 'issue', input.amountCents, input.orderId ?? null, input.actorId);
+    const card = this.readGiftCard(id);
+    this.insertOutboxEvent(
+      'gift_card.issued',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId ?? null })
+    );
+    return card;
+  }
+
+  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+    return this.giftCardTransaction('issue gift card', () => this.issueGiftCardTx(input));
+  }
+
+  /**
+   * Puts a refund back on the gift cards the sale was paid with (an `adjust` row each), never more
+   * than each paid net of what was already put back. Refuses a card that is void or expired.
+   */
+  async refundToGiftCards(
+    orderId: string,
+    amountCents: number,
+    actorId: string | null,
+    nowMs: number
+  ): Promise<Array<{ cardId: string; last4: string; amountCents: number }>> {
+    return this.giftCardTransaction('refund to gift card', () => {
+      const paid = this.db
+        .prepare(
+          `SELECT reference AS card_id, SUM(amount_cents) AS paid FROM payments
+           WHERE order_id = ? AND method = 'gift_card' GROUP BY reference ORDER BY MIN(created_at), reference`
+        )
+        .all(orderId) as DbRow[];
+      const capacities = paid.map((row) => {
+        const back = this.db
+          .prepare(
+            `SELECT COALESCE(SUM(amount_cents), 0) AS back FROM gift_card_ledger
+             WHERE gift_card_id = ? AND order_id = ? AND kind = 'adjust' AND amount_cents > 0`
+          )
+          .get(row.card_id, orderId) as DbRow;
+        return { cardId: String(row.card_id), capacityCents: Number(row.paid) - Number(back.back) };
+      });
+      return allocateRefund(capacities, amountCents).map((part) => {
+        const ref = this.lockGiftCard(part.cardId);
+        assertSpendable(ref, nowMs);
+        this.insertGiftCardLedger(part.cardId, 'adjust', part.amountCents, orderId, actorId);
+        return { cardId: part.cardId, last4: ref.last4, amountCents: part.amountCents };
+      });
     });
   }
 
@@ -5030,10 +5097,10 @@ export class SQLiteAdapter {
         .prepare(
           `SELECT
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents), 0) as gross,
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
              COALESCE(SUM(discount_total_cents), 0) as discounts,
              COALESCE(SUM(tax_total_cents), 0) as tax,
-             COALESCE(SUM(total_cents - tip_cents), 0) as net,
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net,
              COALESCE(SUM(tip_cents), 0) as tips
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}`
@@ -5066,8 +5133,8 @@ export class SQLiteAdapter {
           `SELECT
              strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') as date,
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents), 0) as gross,
-             COALESCE(SUM(total_cents - tip_cents), 0) as net
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}
            GROUP BY 1
@@ -5143,7 +5210,7 @@ export class SQLiteAdapter {
              COALESCE(SUM(oi.line_total_cents), 0) as revenue
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
-           WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id <> '${GIFT_CARD_LINE_ID}'${clause}
            GROUP BY oi.product_id
            ORDER BY revenue DESC, quantity DESC
            LIMIT ?`
@@ -5315,10 +5382,10 @@ export class SQLiteAdapter {
              r.has_cash_drawer as has_cash_drawer,
              r.status as status,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.subtotal_cents), 0) as gross,
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
              COALESCE(SUM(o.discount_total_cents), 0) as discounts,
              COALESCE(SUM(o.tax_total_cents), 0) as tax,
-             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
            FROM registers r
            JOIN locations l ON l.id = r.location_id
            JOIN orders o ON o.register_id = r.id
@@ -5373,8 +5440,8 @@ export class SQLiteAdapter {
              COALESCE(o.cashier_user_id, 'unknown') as cashier_user_id,
              COALESCE(u.name, 'Unknown') as cashier_name,
              COUNT(*) as order_count,
-             COALESCE(SUM(o.subtotal_cents), 0) as gross,
-             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
            FROM orders o
            LEFT JOIN users u ON u.id = o.cashier_user_id
            WHERE o.created_at >= ? AND o.created_at <= ?${clause}
@@ -5430,7 +5497,7 @@ export class SQLiteAdapter {
              l.name as location_name,
              COUNT(DISTINCT o.register_id) as register_count,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.total_cents - o.tip_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
            FROM locations l
            JOIN registers r ON r.location_id = l.id
            JOIN orders o ON o.register_id = r.id

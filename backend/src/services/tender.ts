@@ -15,13 +15,13 @@ import { toCents, toDollars } from './pricing';
  * is change, and it lives on the order rather than on the payment.
  */
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'zelle' | 'other';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
 
 export interface RequestedPayment {
   method: TenderMethod;
   /** Amount applied to the sale. For cash, its share — not what was handed over. */
   amount: number;
-  /** A store credit code, a card transaction id, a Zelle confirmation. */
+  /** A store credit or gift card code, a card transaction id, a Zelle confirmation. */
   reference?: string;
 }
 
@@ -41,6 +41,7 @@ const METHOD_LABELS: Record<TenderMethod, string> = {
   cash: 'Cash',
   card: 'Card',
   store_credit: 'Store Credit',
+  gift_card: 'Gift Card',
   zelle: 'Zelle',
   other: 'Other',
 };
@@ -94,6 +95,9 @@ export function validateTender(
     }
     if (payment.method === 'store_credit' && !payment.reference) {
       throw new ValidationError('A store credit payment needs its code');
+    }
+    if (payment.method === 'gift_card' && !payment.reference) {
+      throw new ValidationError('A gift card payment needs its code');
     }
 
     appliedCents += amountCents;

@@ -25,12 +25,21 @@ export interface GiftCard extends GiftCardRef {
   createdAt: number;
 }
 
+/**
+ * Stands in for product_id and variant_id on the order line of a gift card sold in an order
+ * (those columns are NOT NULL and have no foreign key). Adapters skip stock for it, reports skip
+ * it, and returns refuse it.
+ */
+export const GIFT_CARD_LINE_ID = '00000000-0000-0000-0000-0000000000c1';
+
 export interface NewGiftCard {
   codeHash: string;
   last4: string;
   amountCents: number;
   expiresAt: number | null;
   actorId: string | null;
+  /** Set when the card is sold in an order: the `issue` ledger row then names that order. */
+  orderId?: string | null;
 }
 
 export interface GiftCardRedemption {
@@ -59,6 +68,28 @@ export function assertSpendable(card: GiftCardRef, nowMs: number): void {
   if (card.expiresAt !== null && card.expiresAt <= nowMs) {
     throw new ConflictError('This gift card has expired', 'GIFT_CARD_NOT_ACTIVE');
   }
+}
+
+/**
+ * Splits a refund over the gift cards a sale was paid with, in the order given, each up to what it
+ * paid that has not already been put back. Throws when the sale did not pay that much by gift card.
+ */
+export function allocateRefund(
+  cards: Array<{ cardId: string; capacityCents: number }>,
+  amountCents: number
+): Array<{ cardId: string; amountCents: number }> {
+  assertPositiveCents(amountCents);
+  if (amountCents > cards.reduce((sum, card) => sum + card.capacityCents, 0)) {
+    throw new ValidationError('That is more than was paid by gift card on this sale and not yet refunded to it');
+  }
+  const out: Array<{ cardId: string; amountCents: number }> = [];
+  let left = amountCents;
+  for (const card of cards) {
+    const take = Math.min(card.capacityCents, left);
+    if (take > 0) out.push({ cardId: card.cardId, amountCents: take });
+    left -= take;
+  }
+  return out;
 }
 
 /** Never lets a redemption take the ledger below zero. */

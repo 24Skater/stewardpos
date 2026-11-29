@@ -40,8 +40,9 @@ const NOT_QUERIES = new Set([
   'constructor',
   'close',
   // Runs on the caller's client inside the caller's transaction; its failure path is
-  // exercised through redeemGiftCard, which wraps it.
+  // exercised through redeemGiftCard / createGiftCard, which wrap them.
   'redeemGiftCardTx',
+  'issueGiftCardTx',
 ]);
 
 const ID = '00000000-0000-0000-0000-000000000001';
@@ -86,6 +87,7 @@ const ARGS: Record<string, unknown[]> = {
   // These validate the amount before touching the database.
   createGiftCard: [{ codeHash: 'h', last4: 'ABCD', amountCents: 100, expiresAt: null, actorId: null }],
   reloadGiftCard: [ID, 100, null, 0],
+  refundToGiftCards: [ID, 100, null, 0],
   redeemGiftCard: [{ cardId: ID, amountCents: 100, orderId: null, actorId: null, nowMs: 0 }],
 };
 

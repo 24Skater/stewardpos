@@ -63,6 +63,7 @@ const WRAPPED: Call[] = [
   ['createGiftCard', (a) => a.createGiftCard({ codeHash: 'h', last4: 'ABCD', amountCents: 100, expiresAt: null, actorId: null })],
   ['reloadGiftCard', (a) => a.reloadGiftCard('x', 100, null, 0)],
   ['redeemGiftCard', (a) => a.redeemGiftCard({ cardId: 'x', amountCents: 100, orderId: null, actorId: null, nowMs: 0 })],
+  ['refundToGiftCards', (a) => a.refundToGiftCards('x', 100, null, 0)],
   ['voidGiftCard', (a) => a.voidGiftCard('x', null)],
   ['expireGiftCards', (a) => a.expireGiftCards(0)],
   ['getAllRoles', (a) => a.getAllRoles()],

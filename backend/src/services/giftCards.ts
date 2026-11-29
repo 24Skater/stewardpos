@@ -6,6 +6,9 @@ import { isFeatureOn } from './features';
 import type { AuthRequest } from '../api/middleware/auth';
 import type { GiftCard } from '../adapters/db/giftCardLedger';
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
+import { assertNotLocked, recordFailure } from './giftCardLockout';
+import { toCents, toDollars } from './pricing';
+import type { ValidatedPayment } from './tender';
 
 /**
  * Gift cards: a cents ledger per card. The balance is always the ledger sum (see migration 046);
@@ -91,7 +94,7 @@ function parseAmount(amountCents: number): number {
 }
 
 /** Synthetic principals (till sessions, API keys) are not rows in `users`, so they have no actor id. */
-function actorOf(req: Pick<AuthRequest, 'user'>): string | null {
+export function actorOf(req: Pick<AuthRequest, 'user'>): string | null {
   const id = req.user?.id;
   return id && !isSyntheticPrincipal(id) ? id : null;
 }
@@ -197,6 +200,107 @@ export async function redeem(
     actorId: ctx.actorId ?? null,
     nowMs: Date.now(),
   });
+}
+
+/**
+ * Resolves a code typed or scanned by a caller, under the lockout in `giftCardLockout.ts`: a locked
+ * caller gets a 429 before the code is even looked at, and a bad check character or unknown hash
+ * counts as a failure. Lookup and checkout both come through here.
+ */
+export async function resolveForUse(code: string, keys: string[]): Promise<GiftCard> {
+  await requireOn();
+  assertNotLocked(keys);
+  try {
+    return await findByCode(code);
+  } catch (error) {
+    if (error instanceof ValidationError || error instanceof NotFoundError) recordFailure(keys);
+    throw error;
+  }
+}
+
+async function cardIdFor(payment: ValidatedPayment, keys: string[]): Promise<string> {
+  // A single-tender sale ("paymentMethod": "gift_card") skips validateTender, so check here too.
+  if (!payment.reference) throw new ValidationError('A gift card payment needs its code');
+  return (await resolveForUse(payment.reference, keys)).id;
+}
+
+/**
+ * Swaps each gift card payment's code for the card's id, so the payment row (and anything built from
+ * it) carries a reference and never the code. Redemption itself happens later, inside the order
+ * transaction; nothing is spent here.
+ */
+export async function bindGiftCardPayments(payments: ValidatedPayment[], keys: string[]): Promise<ValidatedPayment[]> {
+  const bound: ValidatedPayment[] = [];
+  for (const payment of payments) {
+    bound.push(payment.method === 'gift_card' ? { ...payment, reference: await cardIdFor(payment, keys) } : payment);
+  }
+  return bound;
+}
+
+/**
+ * How much of `remainingCents` a gift card can settle out of band, for the card terminal to charge
+ * only the rest. Reads the balance; writes nothing, so the card is redeemed exactly once, by the
+ * order that follows the charge.
+ */
+export async function giftCardShare(
+  code: string,
+  remainingCents: number,
+  keys: string[]
+): Promise<{ cardId: string; last4: string; cents: number }> {
+  const card = await resolveForUse(code, keys);
+  if (card.status !== 'active' || (card.expiresAt !== null && card.expiresAt <= Date.now())) {
+    throw new ValidationError('That gift card cannot be used');
+  }
+  return { cardId: card.id, last4: card.last4, cents: Math.min(card.balanceCents, remainingCents) };
+}
+
+export interface GiftCardSaleInput {
+  codeHash: string;
+  last4: string;
+  amountCents: number;
+  expiresAt: number | null;
+  actorId: string | null;
+}
+
+/**
+ * Codes and ledger inputs for cards sold in an order. The plaintext codes go only to the caller's
+ * response; the adapter gets hashes. Index i of both arrays is the same card.
+ */
+export async function prepareSales(
+  req: AuthRequest,
+  amountsCents: number[]
+): Promise<{ codes: string[]; sales: GiftCardSaleInput[] }> {
+  if (amountsCents.length === 0) return { codes: [], sales: [] };
+  const months = await requireOn();
+  const expiresAt = months === null ? null : addMonths(Date.now(), months);
+  const codes = amountsCents.map(() => generateCode());
+  return {
+    codes: codes.map(formatCode),
+    sales: codes.map((code, i) => ({
+      codeHash: hashCode(code),
+      last4: code.slice(-4),
+      amountCents: parseAmount(amountsCents[i]),
+      expiresAt,
+      actorId: actorOf(req),
+    })),
+  };
+}
+
+/** Puts a refund (dollars) back on the gift cards the order was paid with; returns what went where. */
+export async function refundToCards(req: AuthRequest, orderId: string, amount: number) {
+  await requireOn();
+  const parts = await db
+    .getAdapter()
+    .refundToGiftCards(orderId, toCents(amount), actorOf(req), Date.now());
+  for (const part of parts) {
+    await audit(req, {
+      action: 'update',
+      entity: 'gift_card',
+      entityId: part.cardId,
+      after: { last4: part.last4, refundedCents: part.amountCents, orderId },
+    });
+  }
+  return parts.map((part) => ({ ...part, amount: toDollars(part.amountCents) }));
 }
 
 /** The ledger sum, in cents. */

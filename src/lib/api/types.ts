@@ -397,7 +397,7 @@ export interface QuotedCart {
   }>;
 }
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'zelle' | 'other';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
 
 /** One tender against a sale. Amounts must add up to the server's total. */
 export interface PaymentRequest {

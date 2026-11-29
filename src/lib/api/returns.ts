@@ -3,7 +3,7 @@ import { qs } from './qs';
 import type { Return, ReturnKind, ReturnStats, ReturnStatus } from './types';
 
 export type ReturnCondition = 'good' | 'damaged' | 'defective' | 'opened';
-export type RefundMethod = 'original_payment' | 'store_credit' | 'cash' | 'card';
+export type RefundMethod = 'original_payment' | 'store_credit' | 'gift_card' | 'cash' | 'card';
 export type ReturnReasonCode = 'defective' | 'wrong_item' | 'not_needed' | 'damaged' | 'other';
 
 export interface CreateReturnItem {

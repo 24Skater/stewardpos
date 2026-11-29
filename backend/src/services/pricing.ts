@@ -1,6 +1,7 @@
 import { ValidationError } from '../utils/errors';
 import type { ProductModifierGroup, OrderItemModifier } from '../adapters/db/types';
 import { allocateCents, computeTax, type TaxContext, type TaxByRate } from './taxEngine';
+import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
 
 /**
  * Server-side repricing for a sale.
@@ -113,6 +114,8 @@ export interface PricedOrder {
   total: number;
   /** Per-rate breakdown in cents, persisted as order_tax_lines. */
   taxLines: TaxByRate[];
+  /** Gift cards sold in this order, in cents: in the total, but not revenue. */
+  giftCardSoldCents: number;
 }
 
 /**
@@ -185,6 +188,12 @@ export interface RepriceOptions {
    * ask for a full discount. Treat as "not yet authoritative".
    */
   requestedDiscount?: number;
+  /**
+   * Gift cards sold in this sale, one amount in cents each. Their lines follow the catalog lines;
+   * they are never taxed (`nonTaxable`) and never discounted, and the discount clamps to the
+   * catalog subtotal only.
+   */
+  giftCardCents?: number[];
 }
 
 /**
@@ -200,7 +209,8 @@ export function repriceOrder(
   products: Map<string, PriceableProduct>,
   options: RepriceOptions
 ): PricedOrder {
-  if (requested.length === 0) {
+  const giftCardCents = options.giftCardCents ?? [];
+  if (requested.length === 0 && giftCardCents.length === 0) {
     throw new ValidationError('An order needs at least one item');
   }
 
@@ -281,13 +291,35 @@ export function repriceOrder(
     });
   }
 
+  const catalogSubtotalCents = subtotalCents;
+  for (const cents of giftCardCents) {
+    if (!Number.isInteger(cents) || cents < 1) {
+      throw new ValidationError('A gift card amount must be a whole number of cents of at least 1');
+    }
+    lineCents.push(cents);
+    subtotalCents += cents;
+    items.push({
+      productId: GIFT_CARD_LINE_ID,
+      variantId: GIFT_CARD_LINE_ID,
+      nameSnapshot: 'Gift card',
+      quantity: 1,
+      unitPrice: toDollars(cents),
+      lineDiscount: 0,
+      lineTotal: toDollars(cents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+  const isGiftLine = (i: number) => i >= requested.length;
+
   const discountCents = Math.min(
     Math.max(toCents(options.requestedDiscount ?? 0), 0),
-    subtotalCents
+    catalogSubtotalCents
   );
   const taxableCents = subtotalCents - discountCents;
-  // Discounts come off before tax, spread over the lines in proportion to their value.
-  const discounts = allocateCents(discountCents, lineCents);
+  // Discounts come off before tax, spread over the catalog lines in proportion to their value.
+  const discounts = allocateCents(discountCents, lineCents.map((c, i) => (isGiftLine(i) ? 0 : c)));
   const ctx: TaxContext = options.tax ?? {
     mode: 'exclusive',
     rounding: 'order',
@@ -301,6 +333,7 @@ export function repriceOrder(
       lineId: String(i),
       netCents: lineCents[i] - discounts[i],
       taxClassId: products.get(item.productId)?.taxClassId,
+      nonTaxable: isGiftLine(i),
     })),
     { ...ctx, legacyRateBps: Math.round(options.taxRate * 10000) }
   );
@@ -323,6 +356,7 @@ export function repriceOrder(
     // Inclusive prices already contain the tax.
     total: toDollars(ctx.mode === 'inclusive' ? taxableCents : taxableCents + tax.totalTaxCents),
     taxLines: tax.byRate,
+    giftCardSoldCents: subtotalCents - catalogSubtotalCents,
   };
 }
 
