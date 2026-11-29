@@ -181,7 +181,7 @@ describe('AdminInvoices', () => {
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     invoicesApi.downloadPdf.mockResolvedValue(new Blob(['%PDF']));
-    invoicesApi.send.mockResolvedValue({ ...detail(), emailStatus: 'not_configured' });
+    invoicesApi.send.mockResolvedValue({ ...detail(), emailStatus: 'logged' });
     const dialog = await openInvoice();
 
     fireEvent.click(await within(dialog).findByRole('button', { name: /Download PDF/ }));
@@ -189,7 +189,7 @@ describe('AdminInvoices', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: /Send/ }));
     await waitFor(() => expect(invoicesApi.send).toHaveBeenCalledWith('i5'));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Email is not configured; the invoice stays draft.');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Email is not configured (written to the server log only); the invoice status is unchanged.');
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
