@@ -1,3 +1,4 @@
+import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
 import { Pool, type PoolClient } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
@@ -3332,16 +3333,7 @@ export class PostgresAdapter {
           if (!itemsMap.has(quoteId)) {
             itemsMap.set(quoteId, []);
           }
-          itemsMap.get(quoteId)!.push({
-            id: item.id,
-            quoteId: item.quote_id,
-            serviceId: item.service_id,
-            serviceName: item.service_name,
-            description: item.description,
-            quantity: parseFloat(item.quantity),
-            unitPrice: centsToDollars(item.unit_price_cents),
-            lineTotal: centsToDollars(item.line_total_cents),
-          });
+          itemsMap.get(quoteId)!.push(quoteItemFromRow(item));
         });
       }
 
@@ -3401,16 +3393,7 @@ export class PostgresAdapter {
         notes: q.notes,
         createdAt: new Date(q.created_at).getTime(),
         expiresAt: q.expires_at ? new Date(q.expires_at).getTime() : null,
-        items: itemsResult.rows.map((item) => ({
-          id: item.id,
-          quoteId: item.quote_id,
-          serviceId: item.service_id,
-          serviceName: item.service_name,
-          description: item.description,
-          quantity: parseFloat(item.quantity),
-          unitPrice: centsToDollars(item.unit_price_cents),
-          lineTotal: centsToDollars(item.line_total_cents),
-        })),
+        items: itemsResult.rows.map(quoteItemFromRow),
       };
     } catch (error) {
       logger.error('Error getting quote by ID:', error);
@@ -3447,16 +3430,7 @@ export class PostgresAdapter {
           if (!itemsMap.has(quoteId)) {
             itemsMap.set(quoteId, []);
           }
-          itemsMap.get(quoteId)!.push({
-            id: item.id,
-            quoteId: item.quote_id,
-            serviceId: item.service_id,
-            serviceName: item.service_name,
-            description: item.description,
-            quantity: parseFloat(item.quantity),
-            unitPrice: centsToDollars(item.unit_price_cents),
-            lineTotal: centsToDollars(item.line_total_cents),
-          });
+          itemsMap.get(quoteId)!.push(quoteItemFromRow(item));
         });
       }
 
@@ -3506,8 +3480,8 @@ export class PostgresAdapter {
       if (Array.isArray(quote.items) && quote.items.length > 0) {
         for (const item of asRows(quote.items)) {
           const itemResult = await client.query(
-            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              RETURNING *`,
             [
               newQuote.id,
@@ -3516,17 +3490,10 @@ export class PostgresAdapter {
               item.quantity,
               toCents(Number(item.unitPrice)),
               toCents(Number(item.lineTotal)),
+              ...quoteItemProductColumns(item),
             ]
           );
-          items.push({
-            id: itemResult.rows[0].id,
-            quoteId: newQuote.id,
-            serviceId: itemResult.rows[0].service_id,
-            description: itemResult.rows[0].description,
-            quantity: parseFloat(itemResult.rows[0].quantity),
-            unitPrice: centsToDollars(itemResult.rows[0].unit_price_cents),
-            lineTotal: centsToDollars(itemResult.rows[0].line_total_cents),
-          });
+          items.push(quoteItemFromRow(itemResult.rows[0]));
         }
       }
 
@@ -3591,9 +3558,9 @@ export class PostgresAdapter {
         await client.query('DELETE FROM quote_items WHERE quote_id = $1', [id]);
         for (const item of asRows(quote.items)) {
           await client.query(
-            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [id, item.serviceId, item.description, item.quantity, toCents(Number(item.unitPrice)), toCents(Number(item.lineTotal))]
+            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [id, item.serviceId, item.description, item.quantity, toCents(Number(item.unitPrice)), toCents(Number(item.lineTotal)), ...quoteItemProductColumns(item)]
           );
         }
       }

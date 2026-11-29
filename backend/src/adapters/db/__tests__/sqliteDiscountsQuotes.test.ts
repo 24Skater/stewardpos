@@ -208,6 +208,21 @@ describeSqlite('quotes on SQLite', () => {
     expect(await h.adapter.getQuoteById('missing')).toBeNull();
   });
 
+  it('stores a product line with its variant, modifiers and notes, and reads them back', async () => {
+    const line = {
+      productId: 'p1', variantId: 'v1', modifierOptionIds: ['opt-a', 'opt-b'], notes: 'boxed',
+      description: 'Latte', quantity: 3, unitPrice: 5.58, lineTotal: 16.74,
+    };
+    const created = await h.adapter.createQuote({ subtotal: 16.74, total: 16.74, items: [line] });
+
+    const read = await h.adapter.getQuoteById(String(created.id));
+    expect(read.items[0]).toMatchObject({ productId: 'p1', variantId: 'v1', modifierOptionIds: ['opt-a', 'opt-b'], notes: 'boxed', lineTotal: 16.74 });
+
+    const updated = await h.adapter.updateQuote(String(created.id), { items: [{ ...line, modifierOptionIds: [], notes: undefined }] });
+    expect(updated!.items[0]).toMatchObject({ productId: 'p1', unitPrice: 5.58 });
+    expect(updated!.items[0].modifierOptionIds).toBeUndefined();
+  });
+
   it('moves through its statuses, and deletes with its lines', async () => {
     const created = await quoteFor();
     const id = String(created.id);

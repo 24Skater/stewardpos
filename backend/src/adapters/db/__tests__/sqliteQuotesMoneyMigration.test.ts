@@ -85,7 +85,8 @@ describeSqlite('migration 037 (quotes, discounts, archive money to integer cents
       "INSERT INTO archived_orders (id, customer_id, subtotal, tax, discount, total) VALUES ('ao0', 'gone', 20.2, 1.62, 2.02, 19.8)"
     ).run();
 
-    applyMigrations(db, 37, 37);
+    // Through the latest migration: the adapter reads the current schema (quote product lines and later).
+    applyMigrations(db, 37, Number.MAX_SAFE_INTEGER);
 
     const archivedQuote = db.prepare("SELECT * FROM archived_quotes WHERE id = 'aq0'").get() as Record<string, number>;
     expect(archivedQuote).toMatchObject({ subtotal_cents: 1010, tax_cents: 81, total_cents: 1091 });

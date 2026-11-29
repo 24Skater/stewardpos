@@ -547,6 +547,10 @@ export interface QuoteItem {
   serviceId?: string;
   /** Joined from `services.name` when the line references a catalog service. */
   serviceName?: string;
+  productId?: string;
+  variantId?: string;
+  modifierOptionIds?: string[];
+  notes?: string;
   description: string;
   quantity: number;
   unitPrice: number;

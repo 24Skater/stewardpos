@@ -158,10 +158,6 @@ export default function ServicesPos() {
       return;
     }
 
-    const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-    const taxTotal = subtotal * taxRate;
-    const total = subtotal + taxTotal;
-
     try {
       const quoteData: CreateQuoteRequest = {
         customerId: selectedCustomer.id,
@@ -169,21 +165,17 @@ export default function ServicesPos() {
           serviceId: item.serviceId,
           description: `${item.serviceName}${Object.keys(item.details).length > 0 ? ' - ' + Object.entries(item.details).map(([k, v]) => `${k}: ${v}`).join(', ') : ''}`,
           quantity: item.quantity,
-          unitPrice: item.unitPrice,
-          lineTotal: item.unitPrice * item.quantity,
         })),
-        subtotal,
-        taxTotal,
-        total,
         status: 'draft',
         notes: '',
       };
 
-      await quotesApi.create(quoteData);
-      
-      toast({ 
+      // The total shown is the server's: it prices the quote, this page only previews it.
+      const created = await quotesApi.create(quoteData);
+
+      toast({
         title: 'Quote created successfully',
-        description: `Total: $${total.toFixed(2)}`,
+        description: `Total: $${created.total.toFixed(2)}`,
       });
       setCart([]);
       setSelectedCustomer(null);

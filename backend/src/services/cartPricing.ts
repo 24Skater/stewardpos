@@ -7,8 +7,10 @@ import {
   toCents,
   toDollars,
   type PriceableProduct,
+  type PricedLine,
+  type ServiceLine,
 } from './pricing';
-import type { TaxContext } from './taxEngine';
+import type { TaxByRate, TaxContext } from './taxEngine';
 import {
   validateAppliedDiscounts,
   type AppliedDiscountRequest,
@@ -75,6 +77,9 @@ export interface PricingActor {
 }
 
 export interface PricedCart {
+  items: PricedLine[];
+  /** Per-rate tax breakdown in cents. */
+  taxLines: TaxByRate[];
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -103,7 +108,7 @@ export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales } = {}
+  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales; serviceLines?: ServiceLine[] } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -153,7 +158,8 @@ export async function priceCart(
 
   // Priced once without discounts first: a percentage discount needs a subtotal
   // to apply to, and that subtotal has to come from the catalog too.
-  const undiscounted = repriceOrder(lines, catalog, { taxRate, tax, giftCardCents });
+  const serviceLines = options.serviceLines;
+  const undiscounted = repriceOrder(lines, catalog, { taxRate, tax, giftCardCents, serviceLines });
 
   const validated = await validateAppliedDiscounts(appliedDiscounts, adapter, {
     // A gift card is neither discountable nor a base for a percentage discount.
@@ -166,6 +172,7 @@ export async function priceCart(
     taxRate,
     tax,
     giftCardCents,
+    serviceLines,
     requestedDiscount: toDollars(validated.totalCents),
   });
   // Tip base is total minus tax (the pre-tax amount in both modes), and not a gift card sold.
