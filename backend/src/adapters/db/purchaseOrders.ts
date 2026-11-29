@@ -1,5 +1,6 @@
 import { ConflictError, ValidationError } from '../../utils/errors';
 import type { DbRow } from './types';
+import type { MarginRow } from './reports.types';
 
 /**
  * Purchase order shapes and rules both adapters share, so SQLite and Postgres cannot disagree about
@@ -49,6 +50,9 @@ export interface PurchaseOrderLine {
   unitCostCents: number;
   externalSource: string | null;
   externalId: string | null;
+  /** Joined for display; null when the product was deleted after ordering. */
+  productName: string | null;
+  sku: string | null;
 }
 
 export interface NewPurchaseOrderLine {
@@ -162,8 +166,14 @@ export function purchaseOrderLineFromRow(r: DbRow): PurchaseOrderLine {
     unitCostCents: Number(r.unit_cost_cents),
     externalSource: r.external_source ?? null,
     externalId: r.external_id ?? null,
+    productName: r.product_name ?? null,
+    sku: r.sku ?? null,
   };
 }
+
+/** Lines with the product name and variant SKU joined in, so no caller has to look them up. */
+export const PO_LINES_SELECT = `SELECT l.*, p.name AS product_name, v.sku AS sku FROM purchase_order_lines l
+  LEFT JOIN products p ON p.id = l.product_id LEFT JOIN product_variants v ON v.id = l.variant_id`;
 
 export function withLines(po: PurchaseOrder, lines: PurchaseOrderLine[]): PurchaseOrderDetail {
   return { ...po, lines, totalCents: lines.reduce((sum, l) => sum + l.qtyOrdered * l.unitCostCents, 0) };
@@ -235,3 +245,36 @@ export function planReceive(po: PurchaseOrder, lines: PurchaseOrderLine[], reque
   const done = lines.every((l) => l.qtyReceived + (received.get(l.id) ?? 0) === l.qtyOrdered);
   return { items, status: done ? 'received' : 'partly_received' };
 }
+
+/** The vendor a variant was last ordered from, and at what cost. */
+export interface LastPoVendor {
+  variantId: string;
+  vendorId: string;
+  vendorName: string;
+  unitCostCents: number;
+}
+
+/** Rows arrive newest PO first; the first row seen for a variant is its last vendor. */
+export function lastVendorsFromRows(rows: DbRow[]): LastPoVendor[] {
+  const seen = new Map<string, LastPoVendor>();
+  for (const r of rows) {
+    if (seen.has(r.variant_id)) continue;
+    seen.set(r.variant_id, {
+      variantId: r.variant_id,
+      vendorId: r.vendor_id,
+      vendorName: r.vendor_name,
+      unitCostCents: Number(r.unit_cost_cents),
+    });
+  }
+  return [...seen.values()];
+}
+
+export const marginRowFromRow = (r: DbRow): MarginRow => ({
+  productId: String(r.product_id),
+  name: String(r.name),
+  quantity: Number(r.quantity ?? 0),
+  revenueCents: Number(r.revenue_cents ?? 0),
+  costedQuantity: Number(r.costed_quantity ?? 0),
+  costedRevenueCents: Number(r.costed_revenue_cents ?? 0),
+  costCents: Number(r.cost_cents ?? 0),
+});

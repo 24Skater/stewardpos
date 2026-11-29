@@ -253,6 +253,24 @@ export interface RegisterHourlyQuery extends ReportRangeQuery {
   registerId: string;
 }
 
+/** Margin per product; products with no recorded cost have null cost figures and are left out of `totals`. */
+export interface MarginProduct {
+  productId: string;
+  name: string;
+  quantity: number;
+  revenue: number;
+  hasCost: boolean;
+  costedRevenue: number | null;
+  cost: number | null;
+  margin: number | null;
+  marginPercent: number | null;
+}
+
+export interface MarginReport {
+  products: MarginProduct[];
+  totals: { costedRevenue: number; cost: number; margin: number; marginPercent: number | null; productsWithoutCost: number };
+}
+
 export const reportsApi = {
   salesSummary: (range?: ReportRangeQuery) =>
     apiClient.get<SalesSummary>(`/api/reports/sales-summary${qs(range)}`),
@@ -268,6 +286,9 @@ export const reportsApi = {
 
   arAging: (asOf?: string) =>
     apiClient.get<ArAging>(`/api/reports/ar-aging${qs(asOf ? { asOf } : undefined)}`),
+
+  marginByProduct: (range?: ReportRangeQuery) =>
+    apiClient.get<MarginReport>(`/api/reports/margin-by-product${qs({ from: range?.from, to: range?.to })}`),
 
   topProducts: (query?: TopProductsQuery) =>
     apiClient.get<TopProduct[]>(`/api/reports/top-products${qs(query)}`),

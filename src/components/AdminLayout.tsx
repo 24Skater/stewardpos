@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award} from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award, Truck } from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -46,6 +46,8 @@ interface AdminLayoutProps {
 const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?: string }> = [
   { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/admin/inventory', label: 'Inventory', icon: Package },
+  { path: '/admin/purchase-orders', label: 'Purchase Orders', icon: Truck },
+  { path: '/admin/vendors', label: 'Vendors', icon: Store },
   { path: '/admin/quick-keys', label: 'Quick Keys', icon: LayoutGrid },
   { path: '/admin/receipts', label: 'Receipts', icon: Receipt },
   { path: '/admin/returns', label: 'Returns & Refunds', icon: RotateCcw },

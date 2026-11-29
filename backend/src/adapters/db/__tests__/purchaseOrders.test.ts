@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   assertAction,
   assertEditable,
+  lastVendorsFromRows,
+  marginRowFromRow,
   planReceive,
   poDisplayNumber,
   purchaseOrderEventPayload,
@@ -23,7 +25,7 @@ const po = (status: PoStatus): PurchaseOrder => ({
 
 const line = (id: string, qtyOrdered: number, qtyReceived = 0, unitCostCents = 250): PurchaseOrderLine => ({
   id, position: 1, productId: 'pr', variantId: `var-${id}`, qtyOrdered, qtyReceived, unitCostCents,
-  externalSource: null, externalId: null,
+  externalSource: null, externalId: null, productName: 'Widget', sku: null,
 });
 
 describe('row mappers', () => {
@@ -36,7 +38,7 @@ describe('row mappers', () => {
     expect(poDisplayNumber(3)).toBe('PO-000003');
     expect(
       purchaseOrderLineFromRow({ id: 'l', position: 1, product_id: 'p', variant_id: null, qty_ordered: 3, qty_received: '1', unit_cost_cents: '199' })
-    ).toMatchObject({ qtyOrdered: 3, qtyReceived: 1, unitCostCents: 199, variantId: null, externalId: null });
+    ).toMatchObject({ qtyOrdered: 3, qtyReceived: 1, unitCostCents: 199, variantId: null, externalId: null, productName: null, sku: null });
     expect(vendorFromRow({ id: 'v', name: 'Acme' })).toEqual({
       id: 'v', name: 'Acme', email: null, phone: null, externalSource: null, externalId: null,
     });
@@ -104,5 +106,25 @@ describe('planReceive', () => {
   it('refuses a foreign or repeated line', () => {
     expect(() => planReceive(po('sent'), lines, [{ lineId: 'zzz', qty: 1 }])).toThrow('does not belong');
     expect(() => planReceive(po('sent'), lines, [{ lineId: 'a', qty: 1 }, { lineId: 'a', qty: 1 }])).toThrow('only once');
+  });
+});
+
+describe('lastVendorsFromRows and marginRowFromRow', () => {
+  it('keeps the first (newest) row per variant', () => {
+    const rows = [
+      { variant_id: 'a', vendor_id: 'v2', vendor_name: 'New', unit_cost_cents: '200' },
+      { variant_id: 'a', vendor_id: 'v1', vendor_name: 'Old', unit_cost_cents: 100 },
+      { variant_id: 'b', vendor_id: 'v1', vendor_name: 'Old', unit_cost_cents: 5 },
+    ];
+    expect(lastVendorsFromRows(rows)).toEqual([
+      { variantId: 'a', vendorId: 'v2', vendorName: 'New', unitCostCents: 200 },
+      { variantId: 'b', vendorId: 'v1', vendorName: 'Old', unitCostCents: 5 },
+    ]);
+  });
+
+  it('reads margin sums that Postgres returns as strings, and null sums as zero', () => {
+    expect(marginRowFromRow({ product_id: 'p', name: 'Beans', quantity: '3', revenue_cents: '900', costed_quantity: '2', costed_revenue_cents: '600', cost_cents: '400' }))
+      .toEqual({ productId: 'p', name: 'Beans', quantity: 3, revenueCents: 900, costedQuantity: 2, costedRevenueCents: 600, costCents: 400 });
+    expect(marginRowFromRow({ product_id: 'p', name: 'Beans' })).toMatchObject({ quantity: 0, revenueCents: 0, costCents: 0 });
   });
 });

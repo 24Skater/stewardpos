@@ -165,6 +165,19 @@ router.get(
 );
 
 router.get(
+  '/margin-by-product',
+  requirePermission('reports', 'read'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const range = reports.parseRange(rangeSchema.parse(req.query));
+      res.json({ success: true, data: await reports.getMarginByProduct(range) });
+    } catch (error) {
+      next(badRequest(error));
+    }
+  }
+);
+
+router.get(
   '/payment-mix',
   requirePermission('reports', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {

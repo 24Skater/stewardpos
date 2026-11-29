@@ -47,6 +47,15 @@ export const queryKeys = {
     list: (status: string, limit: number, offset: number) => ['invoices', 'list', status, limit, offset] as const,
     detail: (id: string) => ['invoices', 'detail', id] as const,
   },
+  purchaseOrders: {
+    all: ['purchaseOrders'] as const,
+    list: (status: string, limit: number, offset: number) => ['purchaseOrders', 'list', status, limit, offset] as const,
+    detail: (id: string) => ['purchaseOrders', 'detail', id] as const,
+    suggested: ['purchaseOrders', 'suggested'] as const,
+  },
+  vendors: {
+    all: ['vendors'] as const,
+  },
   giftCards: {
     all: ['giftCards'] as const,
     list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,
@@ -81,6 +90,7 @@ export const queryKeys = {
     giftCardLiability: (range: { from?: string; to?: string }) =>
       ['reports', 'giftCardLiability', range.from ?? '', range.to ?? ''] as const,
     arAging: (asOf: string) => ['reports', 'arAging', asOf] as const,
+    margin: (range: { from?: string; to?: string }) => ['reports', 'margin', range.from ?? '', range.to ?? ''] as const,
     taxByRate: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'taxByRate', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     registers: (range: { from?: string; to?: string } & ReportFilter) =>

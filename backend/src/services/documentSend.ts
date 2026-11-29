@@ -9,6 +9,7 @@ import {
   invoicePdfData,
   loadBranding,
   pdfFilename,
+  purchaseOrderPdfData,
   quoteNumber,
   quotePdfData,
   renderDocumentPdf,
@@ -76,7 +77,7 @@ function requireEmail(customer: Customer | null): string {
 
 async function deliver(
   to: string,
-  template: 'invoice' | 'quote',
+  template: 'invoice' | 'quote' | 'purchase_order',
   vars: Record<string, string>,
   pdf: RenderedPdf
 ): Promise<SendStatus> {
@@ -153,6 +154,27 @@ export async function sendQuote(req: AuthRequest, id: string) {
     after: { status: quote.status, emailStatus, sentTo: to },
   });
   return { quote, emailStatus };
+}
+
+export async function purchaseOrderPdf(id: string): Promise<RenderedPdf> {
+  const po = await db.getAdapter().getPurchaseOrder(id);
+  if (!po) throw new NotFoundError('Purchase order');
+  return pdfOf(purchaseOrderPdfData(po, await db.getAdapter().getVendor(po.vendorId)));
+}
+
+/** Emails the PO PDF to the vendor. The status does not move: `send` is its own action. Cancelled orders are refused. */
+export async function emailPurchaseOrder(req: AuthRequest, id: string): Promise<SendStatus> {
+  const adapter = db.getAdapter();
+  const po = await adapter.getPurchaseOrder(id);
+  if (!po) throw new NotFoundError('Purchase order');
+  if (po.status === 'cancelled') throw new ConflictError('A cancelled purchase order cannot be emailed', 'PO_CANCELLED');
+  const vendor = await adapter.getVendor(po.vendorId);
+  const to = vendor?.email?.trim();
+  if (!to) throw new UnprocessableEntityError('This vendor has no email address; add one before sending');
+  const pdf = await pdfOf(purchaseOrderPdfData(po, vendor));
+  const emailStatus = await deliver(to, 'purchase_order', { number: po.displayNumber, supplierName: po.vendorName, total: formatCents(po.totalCents) }, pdf);
+  await audit(req, { action: 'update', entity: 'purchase_order', entityId: id, after: { emailStatus, sentTo: to } });
+  return emailStatus;
 }
 
 export const invoiceSendToWire = (r: { invoice: InvoiceDetail; emailStatus: SendStatus }) => ({

@@ -11,11 +11,23 @@ export { useCreateOrder, useOrder, useOrders } from './useOrders';
 export { useGiftCardHistory, useGiftCardList } from './useGiftCards';
 export { useLoyaltyLookup, useLoyaltyProgram, useSaveLoyaltyProgram } from './useLoyalty';
 export { useInvoice, useInvoiceList, useRecordInvoicePayment, useVoidInvoice, useInvoiceFromQuote } from './useInvoices';
+export {
+  useCreateVendor,
+  usePurchaseOrder,
+  usePurchaseOrderAction,
+  usePurchaseOrderList,
+  useCreatePurchaseOrder,
+  useReceivePurchaseOrder,
+  useSuggestedPurchaseOrders,
+  useUpdateVendor,
+  useVendors,
+} from './usePurchaseOrders';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,
   useTaxByRateReport,
   useArAgingReport,
+  useMarginReport,
   useGiftCardLiabilityReport,
   useRegisterReport,
   useCashierReport,

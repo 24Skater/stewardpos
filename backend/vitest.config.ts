@@ -99,6 +99,7 @@ export default defineConfig({
         'src/api/routes/purchaseOrders.ts': { statements: 95, branches: 75, functions: 100, lines: 95 },
         'src/services/purchaseOrders.ts': { statements: 95, branches: 75, functions: 100, lines: 95 },
         'src/adapters/db/purchaseOrders.ts': { statements: 100, branches: 85, functions: 100, lines: 100 },
+        'src/services/suggestedPurchaseOrders.ts': { statements: 100, branches: 90, functions: 100, lines: 100 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },
         'src/services/timeClock.ts': { statements: 92, branches: 82, functions: 100, lines: 95 },
         'src/api/routes/timeClock.ts': { statements: 97, branches: 75, functions: 100, lines: 97 },

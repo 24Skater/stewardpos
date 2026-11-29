@@ -67,6 +67,15 @@ export function useArAgingReport(asOf: string) {
   });
 }
 
+/** Margin per product over the range; unknown cost is shown as such, never as a full margin. */
+export function useMarginReport(range: ReportRangeQuery) {
+  return useQuery({
+    queryKey: queryKeys.reports.margin(range),
+    queryFn: () => reportsApi.marginByProduct(range),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
 /** Gift card liability: outstanding at the range end and the movement within it. */
 export function useGiftCardLiabilityReport(range: ReportRangeQuery, enabled = true) {
   return useQuery({

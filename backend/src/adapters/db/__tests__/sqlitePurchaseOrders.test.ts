@@ -173,4 +173,46 @@ describeSqlite('vendors and purchase orders on SQLite', () => {
     await h.adapter.deleteProduct(productId);
     expect((await h.adapter.getPurchaseOrder(po.id))?.lines).toHaveLength(1);
   });
+
+  it('joins the product name and SKU onto each line', async () => {
+    const { productId } = await seedProduct(h.adapter, 'Widget', 5);
+    const po = await sentOrder([{ productId, qty: 2, costCents: 100 }]);
+    expect((await h.adapter.getPurchaseOrder(po.id))?.lines[0]).toMatchObject({ productName: 'Widget', sku: 'Widget-SKU' });
+  });
+
+  it('finds the vendor a variant was last ordered from, ignoring cancelled orders', async () => {
+    const { productId, variantId } = await seedProduct(h.adapter, 'Widget', 1);
+    expect(await h.adapter.getLastPoVendors([])).toEqual([]);
+    const order = async (name: string, cost: number) => {
+      const v = (await h.adapter.createVendor({ name })).id;
+      return h.adapter.createPurchaseOrder({
+        vendorId: v, expectedAt: null, notes: null, actorId: null, nowMs: 1,
+        lines: [{ productId, qtyOrdered: 1, unitCostCents: cost }],
+      });
+    };
+    await order('Old', 100);
+    const newer = await order('New', 200);
+    const cancelled = await order('Cancelled', 300);
+    await h.adapter.transitionPurchaseOrder(cancelled.id, 'cancelled');
+    expect(await h.adapter.getLastPoVendors([variantId, 'other'])).toEqual([
+      { variantId, vendorId: newer.vendorId, vendorName: 'New', unitCostCents: 200 },
+    ]);
+  });
+
+  it('sums margin per product from the last received cost, leaving uncosted units out of cost', async () => {
+    const costed = await seedProduct(h.adapter, 'Costed', 5);
+    const bare = await seedProduct(h.adapter, 'Bare', 5);
+    h.db.prepare('UPDATE product_variants SET unit_cost_cents = 300 WHERE id = ?').run(costed.variantId);
+    const sell = (p: { productId: string; variantId: string }, name: string, qty: number, price: number) =>
+      h.adapter.createOrder({
+        items: [{ productId: p.productId, variantId: p.variantId, nameSnapshot: name, quantity: qty, unitPrice: price, lineTotal: qty * price }],
+        subtotal: qty * price, discountTotal: 0, taxTotal: 0, total: qty * price, paymentMethod: 'Cash',
+        payments: [{ method: 'cash', amount: qty * price }],
+      });
+    await sell(costed, 'Costed', 2, 5);
+    await sell(bare, 'Bare', 1, 7);
+    const rows = await h.adapter.getMarginRows({ from: 0, to: Date.now() + 60_000 });
+    expect(rows.find((r) => r.name === 'Costed')).toMatchObject({ quantity: 2, revenueCents: 1000, costedQuantity: 2, costedRevenueCents: 1000, costCents: 600 });
+    expect(rows.find((r) => r.name === 'Bare')).toMatchObject({ revenueCents: 700, costedQuantity: 0, costedRevenueCents: 0, costCents: 0 });
+  });
 });

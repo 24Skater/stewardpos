@@ -402,3 +402,64 @@ export async function getArAging(asOf?: string) {
 export async function getGiftCardLiability(range: ReportRange) {
   return liabilityToDollars(await db.getAdapter().getGiftCardLiability(range));
 }
+
+export interface MarginProduct {
+  productId: string;
+  name: string;
+  quantity: number;
+  /** All sales of the product, dollars. */
+  revenue: number;
+  /** False when no unit sold had a recorded cost: the margin is unknown, not 100%. */
+  hasCost: boolean;
+  /** Revenue of the costed units only; the margin below is measured against it. */
+  costedRevenue: number | null;
+  cost: number | null;
+  margin: number | null;
+  marginPercent: number | null;
+}
+
+export interface MarginReport {
+  products: MarginProduct[];
+  /** Costed units only; products with no cost are left out of every total here. */
+  totals: { costedRevenue: number; cost: number; margin: number; marginPercent: number | null; productsWithoutCost: number };
+}
+
+/** Percent to two places from integer cents; null when there is nothing to divide by. */
+const percentOf = (part: number, whole: number): number | null => (whole > 0 ? Math.round((part * 10000) / whole) / 100 : null);
+
+/**
+ * Margin per product: sale revenue less `unit_cost_cents` (the last received cost) times units sold.
+ * Units whose variant has no cost are excluded from cost, margin and the totals; a product with no costed
+ * unit reports null cost, margin and percent. Refunds are not netted out.
+ */
+export async function getMarginByProduct(range: ReportRange): Promise<MarginReport> {
+  const rows = await db.getAdapter().getMarginRows(range);
+  const products = rows.map((r): MarginProduct => {
+    const hasCost = r.costedQuantity > 0;
+    const marginCents = r.costedRevenueCents - r.costCents;
+    return {
+      productId: r.productId,
+      name: r.name,
+      quantity: r.quantity,
+      revenue: toDollars(r.revenueCents),
+      hasCost,
+      costedRevenue: hasCost ? toDollars(r.costedRevenueCents) : null,
+      cost: hasCost ? toDollars(r.costCents) : null,
+      margin: hasCost ? toDollars(marginCents) : null,
+      marginPercent: hasCost ? percentOf(marginCents, r.costedRevenueCents) : null,
+    };
+  });
+  const costed = rows.filter((r) => r.costedQuantity > 0);
+  const costedRevenue = costed.reduce((s, r) => s + r.costedRevenueCents, 0);
+  const cost = costed.reduce((s, r) => s + r.costCents, 0);
+  return {
+    products,
+    totals: {
+      costedRevenue: toDollars(costedRevenue),
+      cost: toDollars(cost),
+      margin: toDollars(costedRevenue - cost),
+      marginPercent: percentOf(costedRevenue - cost, costedRevenue),
+      productsWithoutCost: rows.length - costed.length,
+    },
+  };
+}

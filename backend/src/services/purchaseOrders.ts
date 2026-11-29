@@ -44,6 +44,8 @@ export function purchaseOrderDetailToWire(po: PurchaseOrderDetail) {
     lines: po.lines.map((l) => ({
       id: l.id,
       productId: l.productId,
+      productName: l.productName,
+      sku: l.sku,
       variantId: l.variantId,
       qtyOrdered: l.qtyOrdered,
       qtyReceived: l.qtyReceived,
