@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Lock, ShieldAlert } from 'lucide-react';
 import PinPad from './PinPad';
+import TimeClockPunch from './TimeClockPunch';
 import { ApiClientError } from '@/lib/api-client';
 import { authApi } from '@/lib/api';
 import { authStore } from '@/lib/auth-store';
@@ -74,6 +75,8 @@ export interface LockScreenProps {
 
 export default function LockScreen({ displayCode, pinLength, onUnlocked }: LockScreenProps) {
   const [failure, setFailure] = useState<{ kind: FailureKind; message: string } | null>(null);
+  // The time clock needs no session, so it lives behind the lock; the server refuses it while the feature is off.
+  const [clockMode, setClockMode] = useState(false);
   const queryClient = useQueryClient();
 
   const signOn = useMutation({
@@ -138,9 +141,21 @@ export default function LockScreen({ displayCode, pinLength, onUnlocked }: LockS
             </DialogPrimitive.Description>
           </div>
 
-          <PinPad expectedLength={pinLength} onSubmit={handleSubmit} submitting={signOn.isPending} />
+          {clockMode ? (
+            <TimeClockPunch pinLength={pinLength} />
+          ) : (
+            <PinPad expectedLength={pinLength} onSubmit={handleSubmit} submitting={signOn.isPending} />
+          )}
 
-          {failure && (
+          <button
+            type="button"
+            onClick={() => setClockMode((on) => !on)}
+            className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          >
+            {clockMode ? 'Back to sign on' : 'Time clock: clock in, clock out, breaks'}
+          </button>
+
+          {!clockMode && failure && (
             <div
               role="alert"
               className="flex items-start gap-2 max-w-sm text-sm text-destructive bg-destructive/10 rounded-md px-3 py-2"
