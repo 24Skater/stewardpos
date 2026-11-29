@@ -58,8 +58,10 @@ describe('lineKeyOf', () => {
       lineKeyOf({ ...base, modifierOptionIds: ['a'] }),
       lineKeyOf({ ...base, modifierOptionIds: ['a', 'b'] }),
       lineKeyOf({ ...base, notes: 'hot' }),
+      lineKeyOf({ ...base, openPriceCents: 500 }),
+      lineKeyOf({ ...base, openPriceCents: 600 }),
     ]);
-    expect(keys.size).toBe(4);
+    expect(keys.size).toBe(6);
   });
 
   it('ignores option order and treats no options like an empty list', () => {
