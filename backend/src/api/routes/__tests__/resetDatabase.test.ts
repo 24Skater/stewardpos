@@ -5,9 +5,10 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const seed = vi.fn();
 const close = vi.fn();
+const poolQuery = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, pool: { query: vi.fn() } }) },
+  default: { getAdapter: () => ({ getUserByEmail, pool: { query: poolQuery } }) },
 }));
 
 vi.mock('../../../services/seeder', () => ({
@@ -95,6 +96,27 @@ describe('POST /api/admin/reset-database', () => {
 
     expect(response.status).toBe(200);
     expect(seed).toHaveBeenCalled();
+  });
+
+  it('empties the invoice tables before orders so no invoice keeps payments it lost', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = config.database.adapter;
+    config.database.adapter = 'postgres';
+    try {
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(200);
+      const statements = poolQuery.mock.calls.map((call) => String(call[0]));
+      const invoices = statements.findIndex((s) => s.includes('invoice_payments') && s.includes('invoice_counters'));
+      const orders = statements.findIndex((s) => s.includes('TRUNCATE TABLE orders'));
+      expect(invoices).toBeGreaterThanOrEqual(0);
+      expect(invoices).toBeLessThan(orders);
+    } finally {
+      config.database.adapter = original;
+    }
   });
 
   it('still requires an admin', async () => {

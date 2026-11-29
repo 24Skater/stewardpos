@@ -1,4 +1,24 @@
 import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
+import {
+  INVOICE_ORG_ID,
+  assertInvoiceable,
+  assertPayable,
+  assertVoidable,
+  invoiceEventPayload,
+  invoiceFromRow,
+  invoiceLineColumns,
+  invoiceLineFromRow,
+  invoicePaymentFromRow,
+  quoteForInvoice,
+  statusAfterPayment,
+  type CreatedInvoice,
+  type Invoice,
+  type InvoiceDetail,
+  type InvoiceListFilter,
+  type NewInvoice,
+  type NewInvoicePayment,
+  type RecordedInvoicePayment,
+} from './invoices';
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
@@ -30,7 +50,11 @@ import type {
   WebhookSubscription,
 } from '../../services/webhookDelivery';
 
-const GIFT_CARD_SELECT = `SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
+const INVOICE_SELECT = `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.quote_id, i.status,
+  i.issue_date, i.due_date, i.subtotal_cents, i.tax_cents, i.total_cents, i.paid_cents, i.notes, i.created_at
+  FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id`;
+
+const GIFT_CARD_SELECT =`SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
   COALESCE((SELECT SUM(amount_cents) FROM gift_card_ledger WHERE gift_card_id = c.id), 0) AS balance_cents
   FROM gift_cards c`;
 
@@ -2418,6 +2442,191 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error reading gift card history:', error);
       throw new DatabaseError('Failed to read gift card history');
+    }
+  }
+
+  // ===== Invoices =====
+  // Same contract as the Postgres adapter. Every write runs in a BEGIN IMMEDIATE transaction, so the
+  // write lock is held from the first read: the counter bump, the paid_cents read and the payment
+  // insert cannot interleave with another writer.
+
+  private readInvoice(id: string): Invoice | null {
+    const r = this.db.prepare(`${INVOICE_SELECT} WHERE i.id = ?`).get(id) as DbRow | undefined;
+    return r ? invoiceFromRow(r) : null;
+  }
+
+  private loadInvoiceDetail(invoice: Invoice): InvoiceDetail {
+    const lines = this.db.prepare('SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY position').all(invoice.id) as DbRow[];
+    const payments = this.db
+      .prepare('SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY created_at, rowid')
+      .all(invoice.id) as DbRow[];
+    return { ...invoice, lines: lines.map(invoiceLineFromRow), payments: payments.map(invoicePaymentFromRow) };
+  }
+
+  async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
+    return this.giftCardTransaction('create invoice', () => {
+      const { source } = input;
+      let customerId: string | null;
+      let notes = input.notes;
+      let totals: { subtotalCents: number; taxCents: number; totalCents: number };
+      let quoteId: string | null = null;
+      let quoteAccepted = false;
+
+      if (source.kind === 'quote') {
+        const q = this.db
+          .prepare(
+            `SELECT id, customer_id, status, notes, subtotal_cents, tax_total_cents, total_cents, expires_at
+             FROM quotes WHERE id = ?`
+          )
+          .get(source.quoteId) as DbRow | undefined;
+        if (!q) throw new NotFoundError('Quote');
+        if (this.db.prepare('SELECT 1 FROM invoices WHERE quote_id = ?').get(source.quoteId)) {
+          throw new ConflictError('This quote has already been invoiced', 'QUOTE_ALREADY_INVOICED');
+        }
+        const quote = quoteForInvoice(q, input.nowMs);
+        customerId = quote.customerId;
+        notes = notes ?? quote.notes;
+        totals = quote;
+        quoteId = source.quoteId;
+        quoteAccepted = quote.status !== 'accepted';
+      } else {
+        assertInvoiceable(source.totalCents);
+        customerId = source.customerId;
+        totals = source;
+      }
+
+      const counter = this.db
+        .prepare(
+          `INSERT INTO invoice_counters (org_id, next_number) VALUES (?, 2)
+           ON CONFLICT (org_id) DO UPDATE SET next_number = next_number + 1
+           RETURNING next_number - 1 AS number`
+        )
+        .get(INVOICE_ORG_ID) as DbRow;
+      const created = this.db
+        .prepare(
+          `INSERT INTO invoices (org_id, number, customer_id, quote_id, status, issue_date, due_date,
+                                 subtotal_cents, tax_cents, total_cents, notes, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`
+        )
+        .get(
+          INVOICE_ORG_ID, counter.number, customerId, quoteId, input.status, input.issueDate, input.dueDate,
+          totals.subtotalCents, totals.taxCents, totals.totalCents, notes, input.actorId, input.nowMs
+        ) as DbRow;
+      const id: string = created.id;
+
+      if (source.kind === 'quote') {
+        // Copied in SQL from the quote's own frozen cents, so nothing is repriced or rounded.
+        this.db
+          .prepare(
+            `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                        modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+             SELECT ?, ?, ROW_NUMBER() OVER (ORDER BY qi.rowid), qi.service_id, qi.product_id, qi.variant_id,
+                    qi.modifier_option_ids, qi.notes, qi.description, qi.quantity, qi.unit_price_cents, qi.line_total_cents
+             FROM quote_items qi WHERE qi.quote_id = ?`
+          )
+          .run(INVOICE_ORG_ID, id, source.quoteId);
+        if (quoteAccepted) this.db.prepare("UPDATE quotes SET status = 'accepted' WHERE id = ?").run(source.quoteId);
+      } else {
+        const insertLine = this.db.prepare(
+          `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                      modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const [position, line] of source.lines.entries()) {
+          insertLine.run(INVOICE_ORG_ID, id, position + 1, ...invoiceLineColumns(line));
+        }
+      }
+
+      const invoice = this.readInvoice(id) as Invoice;
+      this.insertOutboxEvent('invoice.created', invoiceEventPayload(invoice));
+      if (quoteId && quoteAccepted) {
+        this.insertOutboxEvent('quote.accepted', { id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents });
+      }
+      return { invoice: this.loadInvoiceDetail(invoice), quoteAccepted };
+    });
+  }
+
+  async getInvoice(id: string): Promise<InvoiceDetail | null> {
+    try {
+      const invoice = this.readInvoice(id);
+      return invoice ? this.loadInvoiceDetail(invoice) : null;
+    } catch (error) {
+      logger.error('Error reading invoice:', error);
+      throw new DatabaseError('Failed to read invoice');
+    }
+  }
+
+  async listInvoices(filter: InvoiceListFilter, limit: number, offset: number): Promise<{ invoices: Invoice[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) { where.push('i.status = ?'); params.push(filter.status); }
+      if (filter.customerId) { where.push('i.customer_id = ?'); params.push(filter.customerId); }
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = this.db
+        .prepare(`${INVOICE_SELECT}${clause} ORDER BY i.number DESC LIMIT ? OFFSET ?`)
+        .all(...params, limit, offset) as DbRow[];
+      const total = this.db.prepare(`SELECT COUNT(*) AS n FROM invoices i${clause}`).get(...params) as DbRow;
+      return { invoices: rows.map(invoiceFromRow), total: Number(total.n) };
+    } catch (error) {
+      logger.error('Error listing invoices:', error);
+      throw new DatabaseError('Failed to list invoices');
+    }
+  }
+
+  async recordInvoicePayment(input: NewInvoicePayment): Promise<RecordedInvoicePayment> {
+    return this.giftCardTransaction('record invoice payment', () => {
+      const before = this.readInvoice(input.invoiceId);
+      if (!before) throw new NotFoundError('Invoice');
+      assertPayable(before, input.amountCents);
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id,
+                                         drawer_session_id, recorded_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+        )
+        .get(
+          INVOICE_ORG_ID, input.invoiceId, input.method, input.amountCents, input.reference, input.registerId,
+          input.drawerSessionId, input.actorId, input.nowMs
+        ) as DbRow;
+      const paidCents = before.paidCents + input.amountCents;
+      const status = statusAfterPayment(before.totalCents, paidCents);
+      this.db.prepare('UPDATE invoices SET paid_cents = ?, status = ? WHERE id = ?').run(paidCents, status, input.invoiceId);
+      const invoice = this.readInvoice(input.invoiceId) as Invoice;
+      const paidInFull = status === 'paid';
+      if (paidInFull) this.insertOutboxEvent('invoice.paid', invoiceEventPayload(invoice));
+      return { invoice, payment: invoicePaymentFromRow(inserted), paidInFull };
+    });
+  }
+
+  /** Only an invoice with no payments; void is final. */
+  async voidInvoice(id: string): Promise<Invoice> {
+    return this.giftCardTransaction('void invoice', () => {
+      const before = this.readInvoice(id);
+      if (!before) throw new NotFoundError('Invoice');
+      const count = this.db.prepare('SELECT COUNT(*) AS n FROM invoice_payments WHERE invoice_id = ?').get(id) as DbRow;
+      assertVoidable(before, Number(count.n));
+      this.db.prepare("UPDATE invoices SET status = 'void' WHERE id = ?").run(id);
+      const invoice = this.readInvoice(id) as Invoice;
+      this.insertOutboxEvent('invoice.voided', invoiceEventPayload(invoice));
+      return invoice;
+    });
+  }
+
+  /** One statement, so it is idempotent: a second run finds nothing left to flip. */
+  async markInvoicesOverdue(today: string): Promise<number> {
+    try {
+      const rows = this.db
+        .prepare(
+          `UPDATE invoices SET status = 'overdue'
+           WHERE status IN ('sent', 'partly_paid') AND due_date < ? AND paid_cents < total_cents
+           RETURNING id`
+        )
+        .all(today);
+      return rows.length;
+    } catch (error) {
+      logger.error('Error marking invoices overdue:', error);
+      throw new DatabaseError('Failed to mark invoices overdue');
     }
   }
 
@@ -5947,14 +6156,14 @@ export class SQLiteAdapter {
         .prepare(
           `SELECT
              s.opening_float_cents
-               + COALESCE(SUM(COALESCE(o.amount_tendered_cents, o.total_cents) - COALESCE(o.change_given_cents, 0)), 0)
+               + COALESCE((SELECT SUM(COALESCE(o.amount_tendered_cents, o.total_cents) - COALESCE(o.change_given_cents, 0))
+                           FROM orders o
+                           WHERE o.drawer_session_id = s.id AND LOWER(o.payment_method) = 'cash'), 0)
+               + COALESCE((SELECT SUM(p.amount_cents) FROM invoice_payments p
+                           WHERE p.drawer_session_id = s.id AND p.method = 'cash'), 0)
                AS expected_cents
            FROM cash_drawer_sessions s
-           LEFT JOIN orders o
-             ON o.drawer_session_id = s.id
-            AND LOWER(o.payment_method) = 'cash'
-           WHERE s.id = ?
-           GROUP BY s.opening_float_cents`
+           WHERE s.id = ?`
         )
         .get(sessionId) as DbRow | undefined;
       return row ? centsToDollars(row.expected_cents) : 0;

@@ -14,6 +14,10 @@ StewardPOS records an event in the same database transaction as the change that 
 | `gift_card.redeemed` | Part or all of a gift card balance is spent |
 | `gift_card.voided` | A gift card is voided |
 | `customer.created` | A customer record is created |
+| `invoice.created` | An invoice is created, from a quote or standalone |
+| `invoice.paid` | An invoice is paid in full |
+| `invoice.voided` | An invoice is voided |
+| `quote.accepted` | A quote is accepted and converted to an invoice |
 
 ## Envelope
 

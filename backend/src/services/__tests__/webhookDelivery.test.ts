@@ -129,6 +129,9 @@ describe('enqueueEvent', () => {
     expect(Object.keys(EVENT_CATALOG)).toEqual(
       expect.arrayContaining(['gift_card.issued', 'gift_card.redeemed', 'gift_card.voided'])
     );
-    expect(Object.keys(EVENT_CATALOG)).toHaveLength(6);
+    expect(Object.keys(EVENT_CATALOG)).toEqual(
+      expect.arrayContaining(['invoice.created', 'invoice.paid', 'invoice.voided', 'quote.accepted'])
+    );
+    expect(Object.keys(EVENT_CATALOG)).toHaveLength(10);
   });
 });
