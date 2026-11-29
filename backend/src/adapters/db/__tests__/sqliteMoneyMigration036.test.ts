@@ -61,7 +61,8 @@ describeSqlite('migration 036 (returns, store credit, drawer to integer cents) o
     db.prepare("INSERT INTO store_credits (id, code, original_amount, remaining_amount) VALUES ('sc1', 'SC1', 10.1, 7.25)").run();
     db.prepare('UPDATE organizations SET drawer_variance_threshold = 5.25').run();
 
-    applyMigrations(db, 36, 36);
+    // Through the latest migration: the adapter reads the current schema (invoice payments in drawer cash, and later).
+    applyMigrations(db, 36, Number.MAX_SAFE_INTEGER);
     db.close();
 
     const { SQLiteAdapter } = await import('../SQLiteAdapter');

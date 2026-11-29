@@ -43,6 +43,9 @@ const NOT_QUERIES = new Set([
   // exercised through redeemGiftCard / createGiftCard, which wrap them.
   'redeemGiftCardTx',
   'issueGiftCardTx',
+  // Same: invoice helpers that read through the caller's client; covered via the public invoice methods.
+  'readInvoice',
+  'loadInvoiceDetail',
 ]);
 
 const ID = '00000000-0000-0000-0000-000000000001';
