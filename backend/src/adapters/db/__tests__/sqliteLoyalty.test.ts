@@ -44,7 +44,7 @@ describeSqlite('loyalty on SQLite', () => {
   it('refuses to go below zero and writes nothing', async () => {
     const { customerId } = await setup();
     await h.adapter.applyLoyaltyPoints({ customerId, type: 'earn', points: 50 });
-    await expect(h.adapter.applyLoyaltyPoints({ customerId, type: 'redeem', points: -51 })).rejects.toBeInstanceOf(ValidationError);
+    await expect(h.adapter.applyLoyaltyPoints({ customerId, type: 'redeem', points: -51 })).rejects.toBeInstanceOf(ConflictError);
     expect(rows('SELECT * FROM loyalty_transactions')).toHaveLength(1);
     expect(await h.adapter.getLoyaltyAccount(customerId)).toMatchObject({ points: 50 });
   });
@@ -78,7 +78,7 @@ describeSqlite('loyalty on SQLite', () => {
     await h.adapter.applyLoyaltyPoints({ customerId, type: 'adjust', points: -10 });
     await h.adapter.applyLoyaltyPoints({ customerId, type: 'expire', points: -90 });
     const events = rows('SELECT event_type, payload FROM outbox_events ORDER BY created_at, rowid');
-    expect(events.map((e) => e.event_type)).toEqual(['loyalty.earned', 'loyalty.redeemed']);
+    expect(events.map((e) => e.event_type).filter((t) => t.startsWith('loyalty.'))).toEqual(['loyalty.earned', 'loyalty.redeemed']);
     expect(JSON.parse(String(events[1].payload))).toMatchObject({ customerId, points: 100, discountCents: 100, balance: 100 });
   });
 

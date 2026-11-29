@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { connect, tag, type Harness } from './harness';
-import { ValidationError } from '../../../../utils/errors';
+import { ConflictError, ValidationError } from '../../../../utils/errors';
 import type { LoyaltyProgram } from '../../loyaltyLedger';
 
 /**
@@ -79,7 +79,7 @@ describe('loyalty', () => {
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const failed = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(failed.reason).toBeInstanceOf(ValidationError);
+    expect(failed.reason).toBeInstanceOf(ConflictError);
     expect(await h.adapter.getLoyaltyAccount(customerId)).toMatchObject({ points: 50 });
   });
 
