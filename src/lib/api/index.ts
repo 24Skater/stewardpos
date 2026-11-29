@@ -23,6 +23,20 @@ export { productsApi } from './products';
 export { categoriesApi } from './categories';
 export { registersApi, locationsApi } from './registers';
 export { quotesApi } from './quotes';
+export type { WithEmailStatus } from './quotes';
+export { invoicesApi, parseInvoiceNumber } from './invoices';
+export type {
+  Invoice,
+  InvoiceDetail,
+  InvoiceLine,
+  InvoicePayment,
+  InvoiceStatus,
+  InvoicePaymentMethod,
+  InvoicePage,
+  InvoiceListQuery,
+  FromQuoteRequest,
+  InvoicePaymentRequest,
+} from './invoices';
 export { quickKeysApi } from './quickKeys';
 export type { QuickKey } from './quickKeys';
 export { receiptsApi } from './receipts';

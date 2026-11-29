@@ -9,7 +9,7 @@ import QuickKeyPanel from "@/components/QuickKeyPanel";
 import CustomerPicker from "@/components/CustomerPicker";
 import ReceiptDialog from "@/components/ReceiptDialog";
 import ModifierPicker, { type ModifierSelection } from "@/components/ModifierPicker";
-import { discountsApi, ordersApi, optionTypes, productsApi, storeCreditsApi, terminalApi } from "@/lib/api";
+import { discountsApi, ordersApi, optionTypes, productsApi, quotesApi, storeCreditsApi, terminalApi } from "@/lib/api";
 import type {
   ProductModifierGroup,
   CartItem,
@@ -69,7 +69,8 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { cartFromQuote } from "@/lib/quoteCart";
 import { getErrorMessage } from '@/lib/errors';
 import { authStore, readAssumedSession } from '@/lib/auth-store';
 import { useSession } from '@/hooks/queries/useSession';
@@ -320,7 +321,37 @@ export default function POS() {
   const barcodeRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const { data: session } = useSession();
+
+  // "Pay now" from an accepted quote arrives with `state.quoteId`; load its lines into the cart and,
+  // once the sale is saved, mark the quote completed.
+  const routeQuoteId = (location.state as { quoteId?: string } | null)?.quoteId;
+  const sourceQuoteId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!routeQuoteId) return;
+    let cancelled = false;
+    cartFromQuote(routeQuoteId)
+      .then((items) => {
+        if (cancelled) return;
+        sourceQuoteId.current = routeQuoteId;
+        setCart(items);
+        navigate("/pos", { replace: true, state: null });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) toast({ title: "Could not load the quote", description: getErrorMessage(error, "Try again."), variant: "destructive" });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeQuoteId]);
+  useEffect(() => {
+    if (!lastOrderId || !sourceQuoteId.current) return;
+    const quoteId = sourceQuoteId.current;
+    sourceQuoteId.current = null;
+    quotesApi.setStatus(quoteId, 'completed').catch((error: unknown) => logger.warn("Could not complete the quote", error));
+  }, [lastOrderId]);
 
   /**
    * Whether to offer the Admin button at all.

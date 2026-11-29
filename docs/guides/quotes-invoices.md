@@ -54,3 +54,21 @@ A payment is attached to a register only when the request names one with the sam
 ## Retention
 
 Invoices outlive what they reference. Deleting a customer, quote, order, register or user sets that reference to null and never blocks the delete; "reset database" in development clears invoices with everything else. Lines keep product and service ids without foreign keys, as a frozen record.
+
+## Screens
+
+### Quotes (`/admin/quotes`)
+
+Open a quote and go to the Workflow tab.
+
+- **Send** and **Download PDF** call `POST /api/quotes/:id/send` and `GET /api/quotes/:id/pdf`. After Send the screen shows the server's `emailStatus`; a quote only becomes `sent` when the email really went out, so with no email configured it stays draft and the screen says so.
+- **Convert to invoice** (draft, sent or accepted quotes) calls `POST /api/invoices/from-quote`. Type a deposit in dollars to request one; the screen sends it as `depositCents` and shows the `depositDue` the server returns. A deposit is a request: nothing is recorded until a payment is. Converting accepts the quote, so "accept with a deposit" is this button; accepting without an invoice is the existing "Mark as Accepted".
+- **Pay now at the register** (accepted quotes whose lines are all products) opens the register with the quote's products, variants, quantities, notes and options in the cart. No price is carried over: the cart is priced by the server's cart quote, and checkout prices it again. When the sale is saved the quote is marked completed. A quote with a service line cannot be sold on an order, so it is billed by invoice instead.
+
+### Invoices (`/admin/invoices`)
+
+Needs `services` read to open; recording payments, sending and voiding need `services` write. The list filters by status and pages 25 at a time. Opening an invoice shows its lines, payments, total, paid and balance due. Record a payment with a method (cash, card, Zelle, other), an amount in dollars (sent as integer cents) and an optional reference; a payment over the balance is refused and the server's message is shown. Void is disabled once any payment exists. Send and Download PDF work as on quotes.
+
+### Taking an invoice payment at the register
+
+On the Services counter (`/services`), "Pay an invoice" finds an invoice by number: `INV-000123` or just `123` (`GET /api/invoices?number=123`). It shows the balance due and the same payment form. The request carries the device's register headers, so a cash payment at a register with an open drawer is counted in that drawer's expected cash.

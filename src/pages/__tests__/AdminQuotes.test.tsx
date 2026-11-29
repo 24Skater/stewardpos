@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
 /** Quotes: status counts and filters, the detail dialog, workflow transitions, delete. */
@@ -13,8 +14,8 @@ const QUOTES = [
   { id: 'rej-0004-dddd', customerName: 'Cy', status: 'rejected', subtotal: 1, taxTotal: 0, total: 1, createdAt: 0, items: [] },
 ];
 
-const quotesApi = { list: vi.fn(), setStatus: vi.fn(), remove: vi.fn() };
-vi.mock('@/lib/api', () => ({ quotesApi }));
+const quotesApi = { list: vi.fn(), setStatus: vi.fn(), remove: vi.fn(), get: vi.fn() };
+vi.mock('@/lib/api', () => ({ quotesApi, invoicesApi: {} }));
 
 const toastSpy = vi.fn();
 vi.mock('@/hooks/use-toast', () => ({
@@ -28,9 +29,11 @@ const { default: AdminQuotes } = await import('../admin/AdminQuotes');
 
 function renderPage() {
   return render(
+    <QueryClientProvider client={new QueryClient()}>
     <MemoryRouter>
       <AdminQuotes />
     </MemoryRouter>
+    </QueryClientProvider>
   );
 }
 

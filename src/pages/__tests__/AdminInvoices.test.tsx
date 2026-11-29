@@ -1,0 +1,196 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import type { ReactNode } from 'react';
+
+/** Admin invoices: list by status with paging, detail, record payment, over-payment, void, PDF and send. */
+
+const invoicesApi = {
+  list: vi.fn(),
+  get: vi.fn(),
+  recordPayment: vi.fn(),
+  void: vi.fn(),
+  send: vi.fn(),
+  downloadPdf: vi.fn(),
+};
+vi.mock('@/lib/api', () => ({ invoicesApi, quotesApi: {} }));
+vi.mock('@/components/AdminLayout', () => ({
+  default: ({ children }: { children: ReactNode }) => <>{children}</>,
+}));
+
+const { default: AdminInvoices } = await import('../admin/AdminInvoices');
+
+const base = {
+  number: 5,
+  displayNumber: 'INV-000005',
+  customerName: 'Grace Church',
+  status: 'sent',
+  issueDate: '2026-03-01',
+  dueDate: '2026-03-31',
+  subtotal: 100,
+  taxTotal: 8,
+  total: 108,
+  paid: 0,
+  balanceDue: 108,
+  createdAt: 1,
+};
+const SENT = { ...base, id: 'i5' };
+const detail = (over: object = {}) => ({
+  ...SENT,
+  lines: [{ id: 'l1', description: 'Studio hour', quantity: 2, unitPrice: 50, lineTotal: 100 }],
+  payments: [],
+  ...over,
+});
+
+function renderPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <AdminInvoices />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+async function openInvoice() {
+  renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'Open INV-000005' }));
+  return screen.findByRole('dialog');
+}
+
+beforeEach(() => {
+  Object.values(invoicesApi).forEach((fn) => fn.mockReset());
+  invoicesApi.list.mockResolvedValue({ invoices: [SENT], total: 60, hasMore: true });
+  invoicesApi.get.mockResolvedValue(detail());
+});
+
+describe('AdminInvoices', () => {
+  it('lists invoices and pages through them', async () => {
+    renderPage();
+
+    expect(await screen.findByText('INV-000005')).toBeInTheDocument();
+    expect(screen.getByText('Showing 1-25 of 60')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+
+    await waitFor(() => expect(invoicesApi.list).toHaveBeenLastCalledWith({ status: undefined, limit: 25, offset: 25 }));
+  });
+
+  it('filters by status and returns to the first page', async () => {
+    renderPage();
+    await screen.findByText('INV-000005');
+
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'overdue' } });
+
+    await waitFor(() => expect(invoicesApi.list).toHaveBeenLastCalledWith({ status: 'overdue', limit: 25, offset: 0 }));
+  });
+
+  it('says so when there are no invoices', async () => {
+    invoicesApi.list.mockResolvedValue({ invoices: [], total: 0, hasMore: false });
+    renderPage();
+
+    expect(await screen.findByText('No invoices found')).toBeInTheDocument();
+  });
+
+  it('shows lines, balance due and payments in the detail', async () => {
+    invoicesApi.get.mockResolvedValue(
+      detail({ paid: 8, balanceDue: 100, status: 'partly_paid', payments: [{ id: 'p1', method: 'zelle', amount: 8, reference: 'Z9', createdAt: 1 }] })
+    );
+    const dialog = await openInvoice();
+
+    expect(await within(dialog).findByText('Studio hour')).toBeInTheDocument();
+    expect(within(dialog).getByText('Balance due').nextSibling).toHaveTextContent('$100.00');
+    expect(within(dialog).getByText(/zelle \(Z9\)/)).toBeInTheDocument();
+  });
+
+  it('records a payment in cents and shows the new balance', async () => {
+    invoicesApi.recordPayment.mockResolvedValue({ invoice: { ...SENT, paid: 50, balanceDue: 58, status: 'partly_paid' }, payment: {} });
+    const dialog = await openInvoice();
+    await within(dialog).findByText('Studio hour');
+    invoicesApi.get.mockResolvedValue(detail({ paid: 50, balanceDue: 58, status: 'partly_paid', payments: [{ id: 'p1', method: 'cash', amount: 50, createdAt: 1 }] }));
+
+    fireEvent.change(within(dialog).getByLabelText('Amount'), { target: { value: '50.00' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+
+    await waitFor(() => expect(invoicesApi.recordPayment).toHaveBeenCalledWith('i5', { method: 'cash', amountCents: 5000 }));
+    await waitFor(() => expect(within(dialog).getByText('Balance due').nextSibling).toHaveTextContent('$58.00'));
+    expect(within(dialog).getByText('partly paid')).toBeInTheDocument();
+  });
+
+  it('shows the server error when a payment exceeds the balance', async () => {
+    invoicesApi.recordPayment.mockRejectedValue(new Error('Payment exceeds the balance due'));
+    const dialog = await openInvoice();
+    await within(dialog).findByText('Studio hour');
+
+    fireEvent.change(within(dialog).getByLabelText('Amount'), { target: { value: '500' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Payment exceeds the balance due');
+  });
+
+  it('rejects a zero amount before calling the server', async () => {
+    const dialog = await openInvoice();
+    await within(dialog).findByText('Studio hour');
+
+    fireEvent.change(within(dialog).getByLabelText('Amount'), { target: { value: '0' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('greater than zero');
+    expect(invoicesApi.recordPayment).not.toHaveBeenCalled();
+  });
+
+  it('disables void when the invoice has payments', async () => {
+    invoicesApi.get.mockResolvedValue(detail({ payments: [{ id: 'p1', method: 'cash', amount: 5, createdAt: 1 }], paid: 5 }));
+    const dialog = await openInvoice();
+
+    expect(await within(dialog).findByRole('button', { name: 'Void invoice' })).toBeDisabled();
+  });
+
+  it('voids an invoice with no payments', async () => {
+    invoicesApi.void.mockResolvedValue({ ...SENT, status: 'void' });
+    const dialog = await openInvoice();
+
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Void invoice' }));
+
+    await waitFor(() => expect(invoicesApi.void).toHaveBeenCalledWith('i5'));
+  });
+
+  it('shows a void failure', async () => {
+    invoicesApi.void.mockRejectedValue(new Error('Cannot void'));
+    const dialog = await openInvoice();
+
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Void invoice' }));
+
+    expect(await within(dialog).findByText('Cannot void')).toBeInTheDocument();
+  });
+
+  it('offers no payment form or void on a void invoice', async () => {
+    invoicesApi.get.mockResolvedValue(detail({ status: 'void' }));
+    const dialog = await openInvoice();
+    await within(dialog).findByText('Studio hour');
+
+    expect(within(dialog).queryByRole('button', { name: 'Record payment' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Void invoice' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
+  });
+
+  it('downloads the pdf and shows the email status after Send', async () => {
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    invoicesApi.downloadPdf.mockResolvedValue(new Blob(['%PDF']));
+    invoicesApi.send.mockResolvedValue({ ...detail(), emailStatus: 'not_configured' });
+    const dialog = await openInvoice();
+
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Download PDF/ }));
+    await waitFor(() => expect(invoicesApi.downloadPdf).toHaveBeenCalledWith('i5'));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Send/ }));
+    await waitFor(() => expect(invoicesApi.send).toHaveBeenCalledWith('i5'));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Email is not configured; the invoice stays draft.');
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+});
