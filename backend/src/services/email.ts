@@ -22,6 +22,8 @@ export interface EmailMessage {
   html?: string;
   /** Recorded in the delivery log, e.g. 'receipt'. */
   template?: string;
+  /** The body carries a secret (a gift card code): the console adapter must not write it to the server log. */
+  sensitive?: boolean;
 }
 
 export interface EmailResult {
@@ -170,7 +172,9 @@ async function deliver(target: EmailTarget, message: EmailMessage): Promise<Emai
     case 'off':
       return { status: 'failed', detail: 'Email is off' };
     default:
-      logger.info(`[email:console] To: ${message.to} | ${message.subject}\n${message.text}`);
+      logger.info(
+        `[email:console] To: ${message.to} | ${message.subject}${message.sensitive ? ' | body withheld' : `\n${message.text}`}`
+      );
       return {
         status: 'logged',
         detail: 'Written to the server log; no mail adapter is configured',

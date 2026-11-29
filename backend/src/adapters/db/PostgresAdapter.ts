@@ -11,6 +11,9 @@ import {
   assertSpendable,
   giftCardEventPayload,
   type GiftCard,
+  type GiftCardLedgerEntry,
+  type GiftCardLiabilityCents,
+  liabilityFromSums,
   type GiftCardLedgerKind,
   type GiftCardRedemption,
   type GiftCardRef,
@@ -2400,6 +2403,60 @@ export class PostgresAdapter {
       throw new DatabaseError(`Failed to ${what}`);
     } finally {
       client.release();
+    }
+  }
+
+  /** Outstanding liability at `range.to` (every ledger row up to then) and per-kind movement in the range. */
+  async getGiftCardLiability(range: ReportRange): Promise<GiftCardLiabilityCents> {
+    try {
+      const outstanding = await this.pool.query(
+        'SELECT COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger WHERE created_at <= to_timestamp($1 / 1000.0)',
+        [range.to]
+      );
+      const rows = await this.pool.query(
+        `SELECT kind, COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger
+         WHERE created_at >= to_timestamp($1 / 1000.0) AND created_at <= to_timestamp($2 / 1000.0)
+         GROUP BY kind`,
+        [range.from, range.to]
+      );
+      return liabilityFromSums(
+        Number(outstanding.rows[0].total),
+        Object.fromEntries(rows.rows.map((r) => [String(r.kind), Number(r.total)]))
+      );
+    } catch (error) {
+      logger.error('Error getting gift card liability:', error);
+      throw new DatabaseError('Failed to get gift card liability');
+    }
+  }
+
+  async listGiftCards(limit: number, offset: number): Promise<{ cards: GiftCard[]; total: number }> {
+    try {
+      const rows = await this.pool.query(`${GIFT_CARD_SELECT} ORDER BY c.created_at DESC, c.id LIMIT $1 OFFSET $2`, [limit, offset]);
+      const total = await this.pool.query('SELECT COUNT(*) AS n FROM gift_cards');
+      return { cards: rows.rows.map(toGiftCard), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing gift cards:', error);
+      throw new DatabaseError('Failed to list gift cards');
+    }
+  }
+
+  async getGiftCardHistory(id: string): Promise<GiftCardLedgerEntry[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT id, kind, amount_cents, order_id, created_at FROM gift_card_ledger
+         WHERE gift_card_id = $1 ORDER BY created_at DESC, id`,
+        [id]
+      );
+      return r.rows.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        amountCents: Number(row.amount_cents),
+        orderId: row.order_id ?? null,
+        createdAt: new Date(row.created_at).getTime(),
+      }));
+    } catch (error) {
+      logger.error('Error reading gift card history:', error);
+      throw new DatabaseError('Failed to read gift card history');
     }
   }
 

@@ -1,6 +1,7 @@
 import { ValidationError } from '../utils/errors';
 import { toCents, toDollars } from './pricing';
 import db from './database';
+import { liabilityToDollars } from './giftCards';
 import type {
   DrawerVarianceByRegister,
   NoSaleCount,
@@ -368,4 +369,9 @@ export async function getRegisterCapabilitySplit(
       net: toDollars(nonDrawerCapable.netCents),
     },
   };
+}
+
+/** Gift card liability: outstanding as of `range.to`, and movement within the range, in dollars. */
+export async function getGiftCardLiability(range: ReportRange) {
+  return liabilityToDollars(await db.getAdapter().getGiftCardLiability(range));
 }

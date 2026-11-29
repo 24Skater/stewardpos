@@ -122,6 +122,19 @@ router.get(
 );
 
 router.get(
+  '/gift-card-liability',
+  requirePermission('reports', 'read'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const range = reports.parseRange(rangeSchema.parse(req.query));
+      res.json({ success: true, data: await reports.getGiftCardLiability(range) });
+    } catch (error) {
+      next(badRequest(error));
+    }
+  }
+);
+
+router.get(
   '/top-products',
   requirePermission('reports', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {

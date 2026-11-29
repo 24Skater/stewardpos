@@ -28,6 +28,11 @@ const reloadGiftCard = vi.fn();
 const voidGiftCard = vi.fn();
 const getGiftCard = vi.fn();
 const refundToGiftCards = vi.fn();
+const listGiftCards = vi.fn();
+const getGiftCardHistory = vi.fn();
+const getGiftCardLiability = vi.fn();
+const getMessageTemplates = vi.fn();
+const createMessageLog = vi.fn();
 const getReturnById = vi.fn();
 const createRefundTransaction = vi.fn();
 const updateReturnRefundStatus = vi.fn();
@@ -58,6 +63,11 @@ vi.mock('../../../services/database', () => ({
       voidGiftCard,
       getGiftCard,
       refundToGiftCards,
+      listGiftCards,
+      getGiftCardHistory,
+      getGiftCardLiability,
+      getMessageTemplates,
+      createMessageLog,
       getReturnById,
       createRefundTransaction,
       updateReturnRefundStatus,
@@ -109,6 +119,8 @@ const stored = () => createOrder.mock.calls[0][0];
 beforeEach(() => {
   vi.clearAllMocks();
   resetGiftCardLockouts();
+  getMessageTemplates.mockResolvedValue([]);
+  createMessageLog.mockResolvedValue(undefined);
   getUserByEmail.mockResolvedValue(actor('admin'));
   getProductById.mockResolvedValue(TEA);
   getSettings.mockResolvedValue({ taxRateDefault: 0, features: { giftCards: true }, config: {} });
@@ -451,5 +463,64 @@ describe('/api/gift-cards', () => {
     let last = 0;
     for (let i = 0; i < config.rateLimit.maxGiftCardLookups + 1; i++) last = (await post('/lookup', { code: CODE })).status;
     expect(last).toBe(429);
+  });
+});
+
+describe('gift card admin reads, report and email', () => {
+  const get = (path: string) => request(app).get(path).set(auth());
+  const ID = '22222222-2222-4222-8222-222222222222';
+
+  it('lists cards by last four and balance behind discounts.read, never a code or hash', async () => {
+    listGiftCards.mockResolvedValue({ cards: [CARD], total: 1 });
+    getUserByEmail.mockResolvedValue(actor('standard', { discounts: { read: true } }));
+    const response = await get('/api/gift-cards?limit=10&offset=0');
+
+    expect(response.status).toBe(200);
+    expect(listGiftCards).toHaveBeenCalledWith(10, 0);
+    expect(response.body.meta).toMatchObject({ total: 1, hasMore: false });
+    const text = JSON.stringify(response.body);
+    expect(text).toContain(CARD.last4);
+    expect(text).not.toContain(giftCards.hashCode(CODE));
+    expect((await get('/api/gift-cards?limit=0')).status).toBe(400);
+
+    getUserByEmail.mockResolvedValue(actor('standard', { orders: { write: true } }));
+    expect((await get('/api/gift-cards')).status).toBe(403);
+  });
+
+  it('returns a card history, and 404 for an unknown card', async () => {
+    getGiftCard.mockResolvedValueOnce(CARD);
+    getGiftCardHistory.mockResolvedValue([{ id: 'l1', kind: 'issue', amountCents: 1200, orderId: null, createdAt: 1 }]);
+    const ok = await get(`/api/gift-cards/${ID}/history`);
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toHaveLength(1);
+    getGiftCard.mockResolvedValueOnce(null);
+    expect((await get(`/api/gift-cards/${ID}/history`)).status).toBe(404);
+    expect((await get('/api/gift-cards/not-a-uuid/history')).status).toBe(400);
+  });
+
+  it('serves the liability report in dollars behind reports.read', async () => {
+    getGiftCardLiability.mockResolvedValue({
+      outstandingCents: 4000, issuedCents: 5000, reloadedCents: 0, redeemedCents: 1000,
+      voidedCents: 0, expiredCents: 0, adjustedCents: 0,
+    });
+    const ok = await get('/api/reports/gift-card-liability?from=2026-01-01&to=2026-01-31');
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ outstanding: 40, issued: 50, redeemed: 10 });
+    getUserByEmail.mockResolvedValue(actor('standard', { orders: { write: true } }));
+    expect((await get('/api/reports/gift-card-liability')).status).toBe(403);
+  });
+
+  it('emails the code on sale when the order has an email, without logging the body', async () => {
+    const response = await pay({ giftCards: [{ amountCents: 2500 }], paymentMethod: 'Cash', customerEmail: 'buyer@example.com' });
+    expect(response.status).toBe(201);
+    const code = response.body.data.giftCardsIssued[0].code as string;
+    expect(createMessageLog).toHaveBeenCalledTimes(1);
+    expect(createMessageLog.mock.calls[0][0]).toMatchObject({ template: 'gift_card', recipient: 'buyer@example.com' });
+    expect(JSON.stringify(createMessageLog.mock.calls)).not.toContain(code);
+  });
+
+  it('sends no email when the sale has no address', async () => {
+    await pay({ giftCards: [{ amountCents: 2500 }], paymentMethod: 'Cash' });
+    expect(createMessageLog).not.toHaveBeenCalled();
   });
 });

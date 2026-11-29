@@ -42,6 +42,11 @@ export const queryKeys = {
     effective: ['quickKeys', 'effective'] as const,
     grid: (registerId: string | null) => ['quickKeys', 'grid', registerId ?? 'all'] as const,
   },
+  giftCards: {
+    all: ['giftCards'] as const,
+    list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,
+    history: (id: string) => ['giftCards', 'history', id] as const,
+  },
   customers: {
     all: ['customers'] as const,
     detail: (id: string) => ['customers', id] as const,
@@ -59,6 +64,8 @@ export const queryKeys = {
      */
     sales: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'sales', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
+    giftCardLiability: (range: { from?: string; to?: string }) =>
+      ['reports', 'giftCardLiability', range.from ?? '', range.to ?? ''] as const,
     taxByRate: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'taxByRate', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     registers: (range: { from?: string; to?: string } & ReportFilter) =>

@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { quotesApi, type ReportRangeQuery } from '@/lib/api';
-import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent } from 'lucide-react';
+import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import ReportRangePicker from '@/components/ReportRangePicker';
 import SalesReport, { money } from '@/components/reports/SalesReport';
@@ -14,12 +14,15 @@ import RegisterReport from '@/components/reports/RegisterReport';
 import CashierReport from '@/components/reports/CashierReport';
 import LossPreventionReport from '@/components/reports/LossPreventionReport';
 import TaxByRateReport from '@/components/reports/TaxByRateReport';
+import GiftCardLiabilityReport from '@/components/reports/GiftCardLiabilityReport';
 import {
   useSalesReport,
   useRegisterReport,
   useCashierReport,
   useLossPreventionReport,
   useTaxByRateReport,
+  useGiftCardLiabilityReport,
+  useSettings,
   useRegisters,
   useLocations,
 } from '@/hooks/queries';
@@ -79,6 +82,9 @@ export default function AdminReports() {
   const cashierReport = useCashierReport(query);
   const lossPreventionReport = useLossPreventionReport(query);
   const taxReport = useTaxByRateReport(query);
+  // Liability is store-wide, so only the range applies, not the register or location narrowing.
+  const giftCardsOn = useSettings().data?.features?.giftCards === true;
+  const giftReport = useGiftCardLiabilityReport(range, giftCardsOn);
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -250,6 +256,12 @@ export default function AdminReports() {
               <Percent className="w-4 h-4" />
               Tax
             </TabsTrigger>
+            {giftCardsOn && (
+              <TabsTrigger value="gift-cards" className="flex items-center gap-2">
+                <Gift className="w-4 h-4" />
+                Gift Cards
+              </TabsTrigger>
+            )}
             <TabsTrigger value="services" className="flex items-center gap-2">
               <Briefcase className="w-4 h-4" />
               Services
@@ -315,6 +327,16 @@ export default function AdminReports() {
               }
             />
           </TabsContent>
+
+          {giftCardsOn && (
+            <TabsContent value="gift-cards" className="space-y-6">
+              <GiftCardLiabilityReport
+                data={giftReport.data ?? null}
+                loading={giftReport.isLoading}
+                error={giftReport.error ? getErrorMessage(giftReport.error, 'The report could not be loaded') : null}
+              />
+            </TabsContent>
+          )}
 
           {/* Services Tab */}
           <TabsContent value="services" className="space-y-6">

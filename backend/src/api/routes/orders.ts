@@ -27,7 +27,7 @@ import {
   type GiftCardSales,
 } from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
-import { bindGiftCardPayments, actorOf as giftCardActorOf, prepareSales } from '../../services/giftCards';
+import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
 
 const router = Router();
@@ -588,6 +588,9 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     // The only place a sold card's plaintext code exists after this request: it is never stored or
     // logged, and the audit entry above was written from `order`, which does not have it.
     const issued = (order.giftCardsIssued as Array<Record<string, unknown>> | undefined) ?? [];
+    if (issued.length > 0 && orderData.customerEmail) {
+      await emailGiftCards(orderData.customerEmail, issued.map((card, i) => ({ code: sold.codes[i], amountCents: Number(card.amountCents) })));
+    }
     res.status(201).json({
       success: true,
       data:

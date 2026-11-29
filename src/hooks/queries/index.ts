@@ -8,10 +8,12 @@ export {
 } from './useProducts';
 export { useEffectiveQuickKeys, useQuickKeyGrid, useSaveQuickKeys } from './useQuickKeys';
 export { useCreateOrder, useOrder, useOrders } from './useOrders';
+export { useGiftCardHistory, useGiftCardList } from './useGiftCards';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,
   useTaxByRateReport,
+  useGiftCardLiabilityReport,
   useRegisterReport,
   useCashierReport,
   useLocationReport,

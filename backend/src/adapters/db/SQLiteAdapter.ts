@@ -12,6 +12,9 @@ import {
   assertSpendable,
   giftCardEventPayload,
   type GiftCard,
+  type GiftCardLedgerEntry,
+  type GiftCardLiabilityCents,
+  liabilityFromSums,
   type GiftCardLedgerKind,
   type GiftCardRedemption,
   type GiftCardRef,
@@ -2359,6 +2362,62 @@ export class SQLiteAdapter {
       }
       return due.length;
     });
+  }
+
+  /** Outstanding liability at `range.to` (every ledger row up to then) and per-kind movement in the range. */
+  async getGiftCardLiability(range: ReportRange): Promise<GiftCardLiabilityCents> {
+    try {
+      const outstanding = this.db
+        .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger WHERE created_at <= ?')
+        .get(range.to) as DbRow;
+      const rows = this.db
+        .prepare(
+          `SELECT kind, COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger
+           WHERE created_at >= ? AND created_at <= ? GROUP BY kind`
+        )
+        .all(range.from, range.to) as DbRow[];
+      return liabilityFromSums(
+        Number(outstanding.total),
+        Object.fromEntries(rows.map((r) => [String(r.kind), Number(r.total)]))
+      );
+    } catch (error) {
+      logger.error('Error getting gift card liability:', error);
+      throw new DatabaseError('Failed to get gift card liability');
+    }
+  }
+
+  async listGiftCards(limit: number, offset: number): Promise<{ cards: GiftCard[]; total: number }> {
+    try {
+      const rows = this.db
+        .prepare(`${GIFT_CARD_SELECT} ORDER BY c.created_at DESC, c.id LIMIT ? OFFSET ?`)
+        .all(limit, offset) as DbRow[];
+      const total = this.db.prepare('SELECT COUNT(*) AS n FROM gift_cards').get() as DbRow;
+      return { cards: rows.map(toGiftCard), total: Number(total.n) };
+    } catch (error) {
+      logger.error('Error listing gift cards:', error);
+      throw new DatabaseError('Failed to list gift cards');
+    }
+  }
+
+  async getGiftCardHistory(id: string): Promise<GiftCardLedgerEntry[]> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id, kind, amount_cents, order_id, created_at FROM gift_card_ledger
+           WHERE gift_card_id = ? ORDER BY created_at DESC, id`
+        )
+        .all(id) as DbRow[];
+      return rows.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        amountCents: Number(r.amount_cents),
+        orderId: r.order_id ?? null,
+        createdAt: Number(r.created_at),
+      }));
+    } catch (error) {
+      logger.error('Error reading gift card history:', error);
+      throw new DatabaseError('Failed to read gift card history');
+    }
   }
 
   // ===== Service Operations =====

@@ -1,6 +1,6 @@
 import { tipConfigSchema } from '../../services/tips';
 import { openPriceConfigSchema } from '../../services/openPrice';
-import { giftCardConfigSchema } from '../../services/giftCards';
+import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -579,6 +579,9 @@ const updateSettingsSchema = z.object({
     )
     .refine((config) => giftCardConfigSchema.safeParse(config ?? {}).success, {
       message: 'giftCardExpiryMonths must be a whole number of months from 1 to 120, or null for no expiry',
+    })
+    .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
+      message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
     })
     .refine((config) => openPriceConfigSchema.safeParse(config ?? {}).success, {
       message: 'openPriceMinCents and openPriceMaxCents must be whole cents of at least 1, with the minimum no higher than the maximum',
