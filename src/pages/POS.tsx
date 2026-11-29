@@ -8,8 +8,10 @@ import AmountPad from "@/components/AmountPad";
 import QuickKeyPanel from "@/components/QuickKeyPanel";
 import CustomerPicker from "@/components/CustomerPicker";
 import ReceiptDialog from "@/components/ReceiptDialog";
-import { discountsApi, ordersApi, optionTypes, storeCreditsApi, terminalApi } from "@/lib/api";
+import ModifierPicker, { type ModifierSelection } from "@/components/ModifierPicker";
+import { discountsApi, ordersApi, optionTypes, productsApi, storeCreditsApi, terminalApi } from "@/lib/api";
 import type {
+  ProductModifierGroup,
   CartItem,
   CreateOrderRequest,
   Customer,
@@ -46,6 +48,7 @@ import {
   changeDueFor,
   creditAppliedTo,
   getTotalDiscount as totalDiscountOf,
+  lineKeyOf,
   quickCashOptionsFor,
   receiptLinesFrom as receiptLinesOf,
   toDiscountRequests as discountRequestsOf,
@@ -291,6 +294,14 @@ export default function POS() {
   };
   const [variantPickerOpen, setVariantPickerOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  // A product with modifier groups waits here for its options before it reaches the cart.
+  const [pendingModifiers, setPendingModifiers] = useState<{
+    productId: string;
+    variantId: string;
+    openPriceCents?: number;
+    name: string;
+    groups: ProductModifierGroup[];
+  } | null>(null);
   const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
   const [lastOrderId, setLastOrderId] = useState("");
   const [lastOrderTotal, setLastOrderTotal] = useState(0);
@@ -460,7 +471,7 @@ export default function POS() {
   // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
   // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
   const quoteKey = JSON.stringify({
-    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null, i.openPriceCents ?? null]),
+    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null, i.openPriceCents ?? null, i.modifierOptionIds ?? null]),
     discounts: toDiscountRequests(appliedDiscounts),
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
@@ -486,6 +497,7 @@ export default function POS() {
               quantity: i.quantity,
               ...(i.notes ? { notes: i.notes } : {}),
               ...(i.openPriceCents !== undefined ? { openPriceCents: i.openPriceCents } : {}),
+              ...(i.modifierOptionIds?.length ? { modifierOptionIds: i.modifierOptionIds } : {}),
             })),
             appliedDiscounts: toDiscountRequests(appliedDiscounts),
             ...(taxExemption ? { taxExemption } : {}),
@@ -782,29 +794,53 @@ export default function POS() {
     setVariantPickerOpen(true);
   };
 
-  const handleAddToCart = async (productId: string, variantId: string, openPriceCents?: number) => {
+  const handleAddToCart = async (productId: string, variantId: string, openPriceCents?: number, selection?: ModifierSelection) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
 
     const variant = product.variants.find(v => v.id === variantId);
-    if (!variant || variant.stock === 0) {
+    if (!variant || variant.stock === 0 || product.soldOut) {
       toast({
-        title: "Out of stock",
+        title: product?.soldOut ? "Sold out" : "Out of stock",
         description: "This item is currently unavailable.",
         variant: "destructive",
       });
       return;
     }
 
-    const existingItem = cart.find(
-      item => item.productId === productId && item.variantId === variantId && item.openPriceCents === openPriceCents
-    );
+    // The list only says a product has option groups; the groups themselves come from the product.
+    if (!selection && product.hasModifiers) {
+      try {
+        const detail = await productsApi.get(productId);
+        const groups = (detail.modifierGroups ?? []).filter(g => g.options.length > 0);
+        if (groups.length > 0) {
+          setPendingModifiers({ productId, variantId, openPriceCents, name: product.name, groups });
+          return;
+        }
+      } catch (error) {
+        logger.warn("Failed to load modifier groups", error);
+        toast({ title: "Could not load options", description: "Try again.", variant: "destructive" });
+        return;
+      }
+    }
 
-    // Calculate price (use variant priceOverride or priceDelta, or basePrice)
-    // The keyed price is only a preview here; the server prices the line from `openPriceCents`.
-    const price = openPriceCents !== undefined
+    const modifiers = selection?.modifiers ?? [];
+    const chosen: Pick<CartItem, 'productId' | 'variantId' | 'modifierOptionIds' | 'notes' | 'openPriceCents'> = {
+      productId,
+      variantId,
+      modifierOptionIds: selection?.modifierOptionIds ?? [],
+      notes: selection?.notes,
+      openPriceCents,
+    };
+    const key = lineKeyOf(chosen);
+    const existingItem = cart.find(item => lineKeyOf(item) === key);
+
+    // Display only: the server prices the line from `openPriceCents` (or the catalog) plus the option ids.
+    const optionTotal = modifiers.reduce((sum, m) => sum + m.priceDelta, 0);
+    const unit = openPriceCents !== undefined
       ? openPriceCents / 100
       : variant.priceOverride ?? (product.basePrice + (variant.priceDelta || 0));
+    const price = Math.round((unit + optionTotal) * 100) / 100;
 
     if (existingItem) {
       if (existingItem.quantity >= variant.stock) {
@@ -816,12 +852,15 @@ export default function POS() {
         return;
       }
       setCart(cart.map(item =>
-        item === existingItem
-          ? { ...item, quantity: item.quantity + 1 }
-          : item
+        lineKeyOf(item) === key ? { ...item, quantity: item.quantity + 1 } : item
       ));
     } else {
-      setCart([...cart, { productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color, ...(openPriceCents !== undefined ? { openPriceCents } : {}) }]);
+      setCart([...cart, {
+        productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color,
+        ...(openPriceCents !== undefined ? { openPriceCents } : {}),
+        ...(modifiers.length ? { modifierOptionIds: chosen.modifierOptionIds, modifiers } : {}),
+        ...(chosen.notes ? { notes: chosen.notes } : {}),
+      }]);
     }
 
     // ARIA live region announcement
@@ -832,20 +871,18 @@ export default function POS() {
 
   };
 
-  const handleUpdateQuantity = async (productId: string, variantId: string, change: number, openPriceCents?: number) => {
-    const product = products.find(p => p.id === productId);
-    if (!product) return;
-
-    const variant = product.variants.find(v => v.id === variantId);
-    if (!variant) return;
-
-    const item = cart.find(i => i.productId === productId && i.variantId === variantId && i.openPriceCents === openPriceCents);
+  const handleUpdateQuantity = async (lineKey: string, change: number) => {
+    const item = cart.find(i => lineKeyOf(i) === lineKey);
     if (!item) return;
+
+    const product = products.find(p => p.id === item.productId);
+    const variant = product?.variants.find(v => v.id === item.variantId);
+    if (!variant) return;
 
     const newQuantity = item.quantity + change;
 
     if (newQuantity === 0) {
-      handleRemoveItem(productId, variantId, openPriceCents);
+      handleRemoveItem(lineKey);
       return;
     }
 
@@ -858,11 +895,11 @@ export default function POS() {
       return;
     }
 
-    setCart(cart.map(i => (i === item ? { ...i, quantity: newQuantity } : i)));
+    setCart(cart.map(i => (lineKeyOf(i) === lineKey ? { ...i, quantity: newQuantity } : i)));
   };
 
-  const handleRemoveItem = (productId: string, variantId: string, openPriceCents?: number) => {
-    setCart(cart.filter(i => !(i.productId === productId && i.variantId === variantId && i.openPriceCents === openPriceCents)));
+  const handleRemoveItem = (lineKey: string) => {
+    setCart(cart.filter(i => lineKeyOf(i) !== lineKey));
   };
 
   const handleCheckout = () => {
@@ -891,7 +928,8 @@ export default function POS() {
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
           if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
-          
+          if (item.modifierOptionIds?.length) orderItem.modifierOptionIds = item.modifierOptionIds;
+
           return orderItem;
         }),
         subtotal,
@@ -1026,6 +1064,7 @@ export default function POS() {
           quantity: item.quantity,
           notes: item.notes,
           openPriceCents: item.openPriceCents,
+          ...(item.modifierOptionIds?.length ? { modifierOptionIds: item.modifierOptionIds } : {}),
         })),
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
         ...(tip ? { tip } : {}),
@@ -1115,6 +1154,7 @@ export default function POS() {
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
           if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
+          if (item.modifierOptionIds?.length) orderItem.modifierOptionIds = item.modifierOptionIds;
 
           return orderItem;
         }),
@@ -1541,8 +1581,20 @@ export default function POS() {
           quantity: item.quantity,
           size: item.size,
           color: item.color,
+          notes: item.notes,
+          modifiers: item.modifiers,
         }))}
       />
+
+      {pendingModifiers && (
+        <ModifierPicker
+          productName={pendingModifiers.name}
+          groups={pendingModifiers.groups}
+          open
+          onClose={() => setPendingModifiers(null)}
+          onConfirm={(selection) => handleAddToCart(pendingModifiers.productId, pendingModifiers.variantId, pendingModifiers.openPriceCents, selection)}
+        />
+      )}
 
       {/* Checkout Dialog */}
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>

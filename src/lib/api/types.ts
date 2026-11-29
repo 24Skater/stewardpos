@@ -120,6 +120,36 @@ export interface ProductVariant {
   lowStockThreshold?: number | null;
 }
 
+export interface ModifierOption {
+  id: string;
+  groupId: string;
+  name: string;
+  /** Dollars; may be negative. */
+  priceDelta: number;
+  sortOrder: number;
+  isDefault: boolean;
+  soldOut: boolean;
+}
+
+/** A group as one product sells it: the binding's overrides already applied. */
+export interface ProductModifierGroup {
+  groupId: string;
+  name: string;
+  sortOrder: number;
+  minSelections: number;
+  /** Null means no limit. */
+  maxSelections: number | null;
+  isRequired: boolean;
+  options: ModifierOption[];
+}
+
+/** A chosen option as snapshotted on an order line. */
+export interface OrderItemModifier {
+  optionId: string | null;
+  name: string;
+  priceDelta: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -133,6 +163,11 @@ export interface Product {
   openPrice?: boolean;
   openPriceMinCents?: number | null;
   openPriceMaxCents?: number | null;
+  soldOut?: boolean;
+  /** On the catalog list: the register should open the option picker. */
+  hasModifiers?: boolean;
+  /** Only on `GET /products/:id`. */
+  modifierGroups?: ProductModifierGroup[];
   variants: ProductVariant[];
   createdAt: number;
   updatedAt: number;
@@ -228,6 +263,9 @@ export interface CartItem {
   lineDiscount?: number;
   /** Set when the cashier keyed this line's unit price (cents). Never merged with another line. */
   openPriceCents?: number;
+  /** Chosen modifier options; the server prices them, `price` already includes them for display. */
+  modifierOptionIds?: string[];
+  modifiers?: OrderItemModifier[];
 }
 
 // ===== Orders =====
@@ -245,6 +283,7 @@ export interface OrderItem {
   lineDiscount: number;
   lineTotal: number;
   notes?: string;
+  modifiers?: OrderItemModifier[];
 }
 
 export interface OrderTaxLine {
@@ -322,6 +361,7 @@ export interface QuoteCartLine {
   quantity: number;
   notes?: string;
   openPriceCents?: number;
+  modifierOptionIds?: string[];
 }
 
 export interface QuoteCartRequest {
@@ -391,6 +431,7 @@ export interface CreateOrderRequest {
     notes?: string;
     /** The one price the server will take from a till; see the open-price rules. */
     openPriceCents?: number;
+    modifierOptionIds?: string[];
   }>;
   subtotal: number;
   /**

@@ -205,6 +205,17 @@ export function receiptLinesFrom(order: Order, cart: readonly CartItem[]): CartI
     size: item.size,
     color: item.color,
     notes: item.notes,
+    modifiers: item.modifiers,
     lineDiscount: item.lineDiscount,
   }));
+}
+
+/**
+ * What makes two cart lines the same line: product, variant, chosen options and note.
+ * A latte with oat milk and a latte with a note are different lines.
+ */
+export function lineKeyOf(
+  item: Pick<CartItem, 'productId' | 'variantId' | 'modifierOptionIds' | 'notes' | 'openPriceCents'>
+): string {
+  return JSON.stringify([item.productId, item.variantId, [...(item.modifierOptionIds ?? [])].sort(), item.notes ?? '', item.openPriceCents ?? null]);
 }

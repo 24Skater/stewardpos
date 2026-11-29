@@ -676,6 +676,13 @@ export class SQLiteAdapter {
           taxClassId: product.tax_class_id ?? null,
           soldOut: product.sold_out === 1,
           ...openPriceFields(product),
+          // Lets the register know to open the option picker without fetching every product.
+          hasModifiers: this.db
+            .prepare(
+              `SELECT 1 FROM product_modifier_groups b JOIN modifier_groups g ON g.id = b.group_id
+               WHERE b.product_id = ? AND g.deleted_at IS NULL LIMIT 1`
+            )
+            .get(product.id) !== undefined,
           variants: variants.map((v) => mapVariantRow(v, this.readVariantOptions(String(v.id)))),
           createdAt: product.created_at,
           updatedAt: product.updated_at,

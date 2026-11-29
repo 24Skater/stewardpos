@@ -22,6 +22,7 @@ import AdminLayout from '@/components/AdminLayout';
 import { getCurrentSession, hasPermission, type AuthSession } from '@/lib/auth';
 import { exportInventoryToCSV } from '@/lib/export-utils';
 import ImportInventoryDialog from '@/components/ImportInventoryDialog';
+import ProductModifierSettings from '@/components/admin/ProductModifierSettings';
 import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
 import { applyVariantChanges, diffVariants } from '@/lib/variant-sync';
@@ -746,6 +747,13 @@ export default function AdminInventory() {
                     ))}
                   </div>
                 </div>
+                {!isNewProduct && (
+                  <ProductModifierSettings
+                    key={editingProduct.id}
+                    productId={editingProduct.id}
+                    initialSoldOut={editingProduct.soldOut === true}
+                  />
+                )}
               </div>
             )}
             <DialogFooter>

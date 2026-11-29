@@ -16,6 +16,8 @@ export { componentsApi } from './components';
 export { customersApi } from './customers';
 export { discountsApi } from './discounts';
 export { drawerApi } from './drawer';
+export { modifiersApi } from './modifiers';
+export type { ModifierGroup, ModifierGroupInput, ModifierOptionInput, ProductModifierBinding } from './modifiers';
 export { ordersApi } from './orders';
 export { productsApi } from './products';
 export { categoriesApi } from './categories';
