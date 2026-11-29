@@ -91,6 +91,8 @@ export interface PricedLine {
   notes?: string;
   /** Snapshot of the chosen options; their deltas are already in `unitPrice`. */
   modifiers: OrderItemModifier[];
+  /** Set on a service line (documents only); `productId` is then empty. */
+  serviceId?: string;
   /** This line's share of the order's tax, in cents; refunds read it back instead of today's rates. */
   taxCents: number;
   taxDetail: LineTaxDetail[];
@@ -174,6 +176,16 @@ export function resolveModifiers(product: PriceableProduct, optionIds: string[] 
   return chosen.map(({ option }) => ({ optionId: option.id, name: option.name, priceDelta: option.priceDelta }));
 }
 
+/** A service already resolved from the catalog by the document pricer; priced here only for tax. */
+export interface ServiceLine {
+  serviceId: string;
+  name: string;
+  /** May be fractional (hours); the line total is already rounded to cents. */
+  quantity: number;
+  unitCents: number;
+  lineCents: number;
+}
+
 export interface RepriceOptions {
   /** Fractional rate, e.g. 0.08 for 8%. Taken from store settings, never the client. */
   taxRate: number;
@@ -194,6 +206,11 @@ export interface RepriceOptions {
    * catalog subtotal only.
    */
   giftCardCents?: number[];
+  /**
+   * Services on a quote or invoice. They join the same tax pass as the products (default tax class,
+   * discountable), so rounding and rate grouping match a register sale of the same lines.
+   */
+  serviceLines?: ServiceLine[];
 }
 
 /**
@@ -210,7 +227,8 @@ export function repriceOrder(
   options: RepriceOptions
 ): PricedOrder {
   const giftCardCents = options.giftCardCents ?? [];
-  if (requested.length === 0 && giftCardCents.length === 0) {
+  const serviceLines = options.serviceLines ?? [];
+  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0) {
     throw new ValidationError('An order needs at least one item');
   }
 
@@ -291,6 +309,23 @@ export function repriceOrder(
     });
   }
 
+  for (const service of serviceLines) {
+    lineCents.push(service.lineCents);
+    subtotalCents += service.lineCents;
+    items.push({
+      productId: '',
+      serviceId: service.serviceId,
+      nameSnapshot: service.name,
+      quantity: service.quantity,
+      unitPrice: toDollars(service.unitCents),
+      lineDiscount: 0,
+      lineTotal: toDollars(service.lineCents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+
   const catalogSubtotalCents = subtotalCents;
   for (const cents of giftCardCents) {
     if (!Number.isInteger(cents) || cents < 1) {
@@ -311,7 +346,7 @@ export function repriceOrder(
       taxDetail: [],
     });
   }
-  const isGiftLine = (i: number) => i >= requested.length;
+  const isGiftLine = (i: number) => i >= requested.length + serviceLines.length;
 
   const discountCents = Math.min(
     Math.max(toCents(options.requestedDiscount ?? 0), 0),

@@ -206,7 +206,7 @@ describe('ServicesPos building a quote', () => {
   });
 
   it('submits a draft quote for the chosen customer, then clears it', async () => {
-    createQuote.mockResolvedValue({ id: 'q1' });
+    createQuote.mockResolvedValue({ id: 'q1', total: 108 });
     await renderServices();
     pickCustomer(/Grace Church/);
     expect(await screen.findByText('office@grace.org')).toBeInTheDocument();
@@ -216,9 +216,11 @@ describe('ServicesPos building a quote', () => {
 
     await waitFor(() => expect(createQuote).toHaveBeenCalled());
     const quote = createQuote.mock.calls[0][0] as CreateQuoteRequest;
-    expect(quote).toMatchObject({ customerId: 'c1', subtotal: 100, taxTotal: 8, total: 108, status: 'draft' });
+    expect(quote).toMatchObject({ customerId: 'c1', status: 'draft' });
+    expect(quote).not.toHaveProperty('total');
+    expect(quote).not.toHaveProperty('subtotal');
     expect(quote.items).toEqual([
-      { serviceId: 's1', description: 'Sound Engineer - location: Main Hall', quantity: 1, unitPrice: 100, lineTotal: 100 },
+      { serviceId: 's1', description: 'Sound Engineer - location: Main Hall', quantity: 1 },
     ]);
     expect(toastSpy).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'Quote created successfully', description: 'Total: $108.00' })

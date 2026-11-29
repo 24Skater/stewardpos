@@ -1,21 +1,24 @@
 import { apiClient } from '../api-client';
 import type { Quote, QuoteStatus } from './types';
 
-/** A quote line as the API accepts it — no `id`, which the server assigns. */
+/**
+ * A quote line as the API accepts it: what is sold and how many. Prices, tax and totals are always
+ * computed by the server from the catalog, so there is nowhere to send them. A line has a
+ * `serviceId` or a `productId`; `description` is optional display text (defaults to the name).
+ */
 export interface QuoteItemInput {
   serviceId?: string;
-  description: string;
+  productId?: string;
+  variantId?: string;
+  modifierOptionIds?: string[];
+  notes?: string;
+  description?: string;
   quantity: number;
-  unitPrice: number;
-  lineTotal: number;
 }
 
 export interface CreateQuoteRequest {
   customerId?: string;
   items: QuoteItemInput[];
-  subtotal: number;
-  taxTotal?: number;
-  total: number;
   notes?: string;
   status?: QuoteStatus;
   expiresAt?: number;

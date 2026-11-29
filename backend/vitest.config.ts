@@ -84,6 +84,7 @@ export default defineConfig({
         'src/services/returnPricing.ts': { statements: 96, branches: 86, functions: 100, lines: 98 },
         'src/services/reports.ts': { statements: 97, branches: 95, functions: 100, lines: 97 },
         'src/adapters/db/variantOptions.ts': { statements: 100, branches: 90, functions: 100, lines: 100 },
+        'src/services/documentPricing.ts': { statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/services/giftCards.ts': { statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/adapters/db/giftCardLedger.ts': { statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },

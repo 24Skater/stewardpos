@@ -1,3 +1,4 @@
+import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
@@ -3203,16 +3204,7 @@ export class SQLiteAdapter {
           notes: q.notes,
           createdAt: q.created_at,
           expiresAt: q.expires_at,
-          items: items.map((i) => ({
-            id: i.id,
-            quoteId: i.quote_id,
-            serviceId: i.service_id,
-            serviceName: i.service_name,
-            description: i.description,
-            quantity: i.quantity,
-            unitPrice: centsToDollars(i.unit_price_cents),
-            lineTotal: centsToDollars(i.line_total_cents),
-          })),
+          items: items.map(quoteItemFromRow),
         };
       });
     } catch (error) {
@@ -3257,16 +3249,7 @@ export class SQLiteAdapter {
         notes: q.notes,
         createdAt: q.created_at,
         expiresAt: q.expires_at,
-        items: items.map((i) => ({
-          id: i.id,
-          quoteId: i.quote_id,
-          serviceId: i.service_id,
-          serviceName: i.service_name,
-          description: i.description,
-          quantity: i.quantity,
-          unitPrice: centsToDollars(i.unit_price_cents),
-          lineTotal: centsToDollars(i.line_total_cents),
-        })),
+        items: items.map(quoteItemFromRow),
       };
     } catch (error) {
       logger.error('Error getting quote by ID:', error);
@@ -3308,16 +3291,7 @@ export class SQLiteAdapter {
           notes: q.notes,
           createdAt: q.created_at,
           expiresAt: q.expires_at,
-          items: items.map((i) => ({
-            id: i.id,
-            quoteId: i.quote_id,
-            serviceId: i.service_id,
-            serviceName: i.service_name,
-            description: i.description,
-            quantity: i.quantity,
-            unitPrice: centsToDollars(i.unit_price_cents),
-            lineTotal: centsToDollars(i.line_total_cents),
-          })),
+          items: items.map(quoteItemFromRow),
         };
       });
     } catch (error) {
@@ -3355,8 +3329,8 @@ export class SQLiteAdapter {
         for (const item of asRows(quote.items)) {
           const itemResult = this.db
             .prepare(
-              `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents)
-               VALUES (?, ?, ?, ?, ?, ?)`
+              `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               newQuote.id,
@@ -3364,22 +3338,15 @@ export class SQLiteAdapter {
               item.description,
               item.quantity,
               toCents(Number(item.unitPrice)),
-              toCents(Number(item.lineTotal))
+              toCents(Number(item.lineTotal)),
+              ...quoteItemProductColumns(item)
             );
 
           const newItem = this.db
             .prepare('SELECT * FROM quote_items WHERE rowid = ?')
             .get(itemResult.lastInsertRowid) as any;
 
-          items.push({
-            id: newItem.id,
-            quoteId: newQuote.id,
-            serviceId: newItem.service_id,
-            description: newItem.description,
-            quantity: newItem.quantity,
-            unitPrice: centsToDollars(newItem.unit_price_cents),
-            lineTotal: centsToDollars(newItem.line_total_cents),
-          });
+          items.push(quoteItemFromRow(newItem));
         }
       }
 
@@ -3444,10 +3411,10 @@ export class SQLiteAdapter {
         for (const item of asRows(quote.items)) {
           this.db
             .prepare(
-              `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents)
-               VALUES (?, ?, ?, ?, ?, ?)`
+              `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
-            .run(id, item.serviceId, item.description, item.quantity, toCents(Number(item.unitPrice)), toCents(Number(item.lineTotal)));
+            .run(id, item.serviceId, item.description, item.quantity, toCents(Number(item.unitPrice)), toCents(Number(item.lineTotal)), ...quoteItemProductColumns(item));
         }
       }
 
