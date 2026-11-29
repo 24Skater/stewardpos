@@ -119,12 +119,18 @@ export function buildPayments(
   credit: StoreCredit | null | undefined,
   creditApplied: number,
   amountDue: number,
+  gift?: AppliedGiftCard | null,
+  giftApplied = 0,
 ): PaymentRequest[] | undefined {
-  if (!credit || creditApplied <= 0) return undefined;
-
-  const payments: PaymentRequest[] = [
-    { method: 'store_credit', amount: creditApplied, reference: credit.code },
-  ];
+  const payments: PaymentRequest[] = [];
+  if (credit && creditApplied > 0) {
+    payments.push({ method: 'store_credit', amount: creditApplied, reference: credit.code });
+  }
+  // The code travels in the request only; the server swaps it for the card id before storing.
+  if (gift && giftApplied > 0) {
+    payments.push({ method: 'gift_card', amount: giftApplied, reference: gift.code });
+  }
+  if (payments.length === 0) return undefined;
 
   if (amountDue > 0) {
     const lowered = method.toLowerCase();
@@ -135,6 +141,24 @@ export function buildPayments(
   }
 
   return payments;
+}
+
+/** Cards being sold add to what is owed but are never taxed or discounted (the server does the same). */
+export function withGiftSales(totals: CartTotals, giftSoldDollars: number): CartTotals {
+  return giftSoldDollars === 0 ? totals : { ...totals, total: Math.round((totals.total + giftSoldDollars) * 100) / 100 };
+}
+
+/** A gift card the cashier has looked up and applied. `code` lives in memory for this sale only. */
+export interface AppliedGiftCard {
+  code: string;
+  last4: string;
+  balanceCents: number;
+}
+
+/** How much of what is still owed (dollars) the gift card can cover; a partial redemption leaves the rest on the card. */
+export function giftCardAppliedTo(owed: number, gift: AppliedGiftCard | null | undefined): number {
+  if (!gift) return 0;
+  return Math.min(gift.balanceCents, Math.max(Math.round(owed * 100), 0)) / 100;
 }
 
 /**

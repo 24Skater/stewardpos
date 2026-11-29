@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal} from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift} from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -36,12 +36,14 @@ import {
   SidebarSeparator,
 } from '@steward-apps/ui';
 import { logout, getCurrentSession, type AuthSession } from '@/lib/auth';
+import { adminApi } from '@/lib/api';
 
 interface AdminLayoutProps {
   children: ReactNode;
 }
 
-const navItems = [
+/** `feature`: shown only while that switch is on. */
+const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?: string }> = [
   { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/admin/inventory', label: 'Inventory', icon: Package },
   { path: '/admin/quick-keys', label: 'Quick Keys', icon: LayoutGrid },
@@ -59,6 +61,7 @@ const navItems = [
   { path: '/admin/quotes', label: 'Quotes', icon: FileCheck },
   { path: '/admin/tax', label: 'Tax', icon: Percent },
   { path: '/admin/modifiers', label: 'Modifiers', icon: SlidersHorizontal },
+  { path: '/admin/gift-cards', label: 'Gift Cards', icon: Gift, feature: 'giftCards' },
   { path: '/admin/settings', label: 'Settings', icon: Settings },
   { path: '/admin/roles', label: 'Roles & Users', icon: Shield },
   { path: '/admin/components', label: 'Components', icon: Code },
@@ -75,6 +78,19 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const { theme, setTheme } = useTheme();
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [features, setFeatures] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    // Best effort: a settings failure just leaves feature-gated links hidden.
+    void (async () => {
+      try {
+        const settings = await adminApi.settings.get();
+        setFeatures(settings?.features ?? {});
+      } catch {
+        setFeatures({});
+      }
+    })();
+  }, []);
 
   useEffect(() => {
     const loadSession = async () => {
@@ -134,7 +150,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
           <SidebarSeparator />
 
           <SidebarSection>
-            {navItems.map((item) => {
+            {navItems.filter((item) => !item.feature || features[item.feature] === true).map((item) => {
               const Icon = item.icon;
               return (
                 <SidebarLink

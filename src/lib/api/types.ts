@@ -1,4 +1,5 @@
 import type { TipRequest } from "../tips";
+import type { GiftCardIssued } from "./giftCards";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -336,6 +337,11 @@ export interface Order {
   items?: OrderItem[];
   /** One row per tender. `paymentMethod` is the summary: a name, or 'Split'. */
   payments?: Payment[];
+  /**
+   * Cards sold in this sale. `code` is present only on the create response and only once: show it,
+   * never store it.
+   */
+  giftCardsIssued?: GiftCardIssued[];
 }
 
 /**
@@ -369,6 +375,13 @@ export interface QuoteCartRequest {
   appliedDiscounts?: AppliedDiscountRequest[];
   taxExemption?: TaxExemption;
   tip?: TipRequest;
+  /** Gift cards to sell: an amount, never a price. */
+  giftCards?: GiftCardSale[];
+}
+
+/** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
+export interface GiftCardSale {
+  amountCents: number;
 }
 
 /**
@@ -445,6 +458,8 @@ export interface CreateOrderRequest {
   /** The server turns this into cents; it never trusts a client total. */
   tip?: TipRequest;
   taxExemption?: TaxExemption;
+  /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
+  giftCards?: GiftCardSale[];
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;
@@ -659,6 +674,8 @@ export interface StoreConfig {
   /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */
   tipPresetsBps?: number[];
   tipAllowCustom?: boolean;
+  /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
+  giftCardPresetsCents?: number[];
   /** Store-wide bounds for open prices, in cents, when a product sets none. */
   openPriceMinCents?: number;
   openPriceMaxCents?: number;

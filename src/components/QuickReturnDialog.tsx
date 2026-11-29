@@ -18,7 +18,7 @@ import {
   type RefundMethod,
   type ReturnReasonCode,
 } from '@/lib/api';
-import { Search, Receipt, RotateCcw, DollarSign, CreditCard, Wallet, AlertTriangle, CheckCircle2, Clock, ChevronRight } from 'lucide-react';
+import { Search, Receipt, RotateCcw, DollarSign, CreditCard, Wallet, Gift, AlertTriangle, CheckCircle2, Clock, ChevronRight } from 'lucide-react';
 import { format } from 'date-fns';
 
 interface ReturnItem extends OrderItem {
@@ -48,6 +48,9 @@ const refundMethods = [
   { value: 'card', label: 'Card', icon: CreditCard },
   { value: 'store_credit', label: 'Store Credit', icon: Wallet },
 ];
+
+/** Offered only when the sale was (partly) paid by gift card; the server puts it back on those cards. */
+const giftCardRefundMethod = { value: 'gift_card', label: 'Gift Card', icon: Gift };
 
 /** A line item on a previous return against this order. */
 interface ExistingReturnItem {
@@ -80,6 +83,7 @@ export default function QuickReturnDialog({ open, onClose, onComplete }: QuickRe
   const [reasonCode, setReasonCode] = useState<ReturnReasonCode>('not_needed');
   const [reasonDetails, setReasonDetails] = useState('');
   const [refundMethod, setRefundMethod] = useState<RefundMethod>('cash');
+  const paidWithGiftCard = order?.payments?.some((p) => p.method === 'gift_card') === true;
   const [processing, setProcessing] = useState(false);
   
   // Step state
@@ -501,7 +505,7 @@ export default function QuickReturnDialog({ open, onClose, onComplete }: QuickRe
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {refundMethods.map(r => (
+                    {[...refundMethods, ...(paidWithGiftCard ? [giftCardRefundMethod] : [])].map(r => (
                       <SelectItem key={r.value} value={r.value}>
                         <div className="flex items-center gap-2">
                           <r.icon className="w-4 h-4" />

@@ -1,11 +1,11 @@
 # Gift cards
 
-A cents ledger per card. Off by default. This page covers the ledger and service layer (T-19) and checkout, selling, lookup and refunds over HTTP (T-20). Register and admin screens come in T-21 and will extend it.
+A cents ledger per card. Off by default. This page covers the ledger and service layer (T-19) and checkout, selling, lookup and refunds over HTTP (T-20). The register, admin and report screens (T-21) are covered below.
 
 ## Turn it on
 
 1. Settings, Features: switch on `giftCards` (stored as `settings.features.giftCards`). With it off, issue, reload, void and redeem refuse and the expiry sweep does nothing.
-2. Optional, in `settings.config` (validated on save): `giftCardExpiryMonths`, a whole number from 1 to 120, or `null` (the default) for cards that never expire.
+2. Optional, in `settings.config` (validated on save): `giftCardExpiryMonths`, a whole number from 1 to 120, or `null` (the default) for cards that never expire; and `giftCardPresetsCents`, up to 8 whole-cent amounts (1 to 1000000) offered as one-tap buttons when selling a card (default 2500, 5000, 10000).
 
 ## Expiry is regulated
 
@@ -56,7 +56,35 @@ Five bad codes (a bad check character or a code nobody holds) within 15 minutes 
 
 Process a return's refund with `refundMethod: "gift_card"`. The refund is put back on the gift card or cards the original sale was paid with as positive `adjust` ledger rows carrying the order id, filling them in the order they were used, never more than each paid in total across all refunds of that sale. A card that is void or expired cannot take it (refund another way). Other tenders still work as before: refunds here are not split across tenders automatically, the cashier picks the method.
 
+## At the register
+
+With `giftCards` on, the register header has two buttons.
+
+- **Gift card** sells a card: pick a preset or key a custom amount. The card is a line in the cart and is sent as `giftCards: [{ amountCents }]`, never as a price in `items`. A cart may hold only gift cards. After the sale is paid, a dialog shows the code once, with a Print button; the receipt follows when it is closed. The code is held in component state only: it is not put in `localStorage`, not kept in the query cache, and not logged, and the order mutation's result is reset once the dialog has the codes.
+- **Balance** looks a code up (last four, balance, status, expiry). Users with `discounts.write` also see Reload and Void card; others do not (the server enforces it regardless). A run of wrong codes shows "Too many wrong gift card codes. Locked for about N minutes".
+
+At checkout a **Gift Card** field sits beside store credit. Apply a code and the card covers what it can; the rest goes to the chosen method (cash, Zelle or the card terminal), so a partial redemption leaves the remainder on the card. On the terminal path the code is sent as `giftCardCode` and the reader is charged only the rest.
+
+Refunds: the returns screens offer **Gift Card** as a refund method when the original sale had a gift card payment (the order's payments are read to know). Where the order cannot be read, the option is not offered; the server also refuses it for a sale with no gift card payment.
+
+## Emailing a sold card
+
+When a sale that includes a gift card has a customer email, each card's code is sent with the `gift_card` template (edit it under Templates; variables `code`, `amount`, `recipientName`). The code is in the message because that is the point of it, but it is not stored: the message log keeps recipient, template and status only, never a body, and the console mail adapter (the default, which writes mail to the server log) writes only the recipient and subject for this template. Sending is best effort and never fails the sale. If the template is switched off nothing is sent.
+
+## Admin list and history
+
+Admin, Gift Cards (shown only while the feature is on; needs `discounts.read`) lists cards newest first, 25 to a page: last four, balance, status, expiry and created date, with each card's ledger rows on demand. It never shows a code or hash; neither is ever sent to the browser. Routes: `GET /api/gift-cards?limit&offset` (limit up to 200) and `GET /api/gift-cards/:id/history`, both `discounts.read`.
+
+## Liability report
+
+Reports, Gift Cards (`GET /api/reports/gift-card-liability`, `reports.read`, same range parameters as other reports; register and location filters do not apply because liability is store-wide). Dollars on the wire:
+
+- `outstanding`: the sum of every ledger row up to the end of the range, what is still owed on cards.
+- Within the range: `issued`, `reloaded`, `redeemed`, `voided` and `expired` (shown as positive amounts) and `adjusted` (signed; refunds put back on cards are positive).
+
+Outstanding at the end equals outstanding at the start plus issued, reloaded and adjusted, less redeemed, voided and expired.
+
 ## Not included yet
 
-- No register or admin screens (T-21): the till has no gift card button yet, so these are API-level.
+- Selling a reload through checkout; a reload is a manager action on the Balance screen.
 - Store credit from returns is a separate table and is untouched.

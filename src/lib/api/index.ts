@@ -31,6 +31,7 @@ export { reportsApi } from './reports';
 export { returnsApi } from './returns';
 export { servicesApi } from './services';
 export { storeCreditsApi } from './storeCredits';
+export { giftCardsApi, giftCardErrorMessage } from './giftCards';
 export { setupApi } from './setup';
 export { taxApi } from './tax';
 export type { TaxJurisdiction, TaxRate, TaxClass, TaxClassKind, TaxRateInput, TaxClassInput } from './tax';
@@ -101,6 +102,7 @@ export type {
   ReturnsSummary,
   SalesByDay,
   TaxByRate,
+  GiftCardLiability,
   SalesByLocation,
   SalesByRegisterResult,
   SalesSummary,
@@ -148,6 +150,7 @@ export type {
 } from './registers';
 export type { CreateServiceRequest, UpdateServiceRequest } from './services';
 export type { StoreCredit, StoreCreditStatus } from './storeCredits';
+export type { GiftCard, GiftCardIssued, GiftCardLedgerEntry, GiftCardLedgerKind, GiftCardPage, GiftCardStatus } from './giftCards';
 export type { CreateQuoteRequest, QuoteItemInput, UpdateQuoteRequest } from './quotes';
 export type {
   AuthMethod,

@@ -34,11 +34,11 @@ import OverridePrompt, { type OverrideGrant } from "@/components/register/Overri
 import { getDeviceToken, getSelectedRegisterId, subscribeToSelectedRegisterId } from "@/lib/register-device";
 import { ApiClientError } from "@/lib/api-client";
 import { SHIFT_REQUIRED, OVERRIDE_REQUIRED } from "@/lib/register-error-codes";
-import type { OverrideAction, EmvReceipt } from "@/lib/api";
+import type { OverrideAction, EmvReceipt, GiftCardIssued } from "@/lib/api";
 import TipSelector from "@/components/TipSelector";
 import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
-import type { AppliedDiscount, CartTotals } from "@/lib/register-math";
+import type { AppliedDiscount, AppliedGiftCard, CartTotals } from "@/lib/register-math";
 import {
   amountDueAfterCredit,
   buildPayments as buildPaymentsFor,
@@ -47,15 +47,21 @@ import {
   calculateTotals as totalsOf,
   changeDueFor,
   creditAppliedTo,
+  giftCardAppliedTo,
   getTotalDiscount as totalDiscountOf,
   lineKeyOf,
   quickCashOptionsFor,
   receiptLinesFrom as receiptLinesOf,
   toDiscountRequests as discountRequestsOf,
+  withGiftSales,
 } from "@/lib/register-math";
 import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
+import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
+import GiftCardCodesDialog from "@/components/GiftCardCodesDialog";
+import GiftCardBalanceDialog from "@/components/GiftCardBalanceDialog";
+import GiftCardTender from "@/components/GiftCardTender";
 import CashDrawerDialog from "@/components/CashDrawerDialog";
 import RegisterSwitcher from "@/components/RegisterSwitcher";
 import { useToast } from "@/hooks/use-toast";
@@ -369,6 +375,13 @@ export default function POS() {
   // reduces what is owed, not what the sale was worth, so it never touches the
   // totals - only how they are paid.
   const [appliedCredit, setAppliedCredit] = useState<StoreCredit | null>(null);
+  // Gift cards: the applied tender (its code lives in memory for this sale only), cards being sold
+  // (amounts, never prices), and the codes of cards just sold, held only until the dialog closes.
+  const [appliedGift, setAppliedGift] = useState<AppliedGiftCard | null>(null);
+  const [giftSales, setGiftSales] = useState<number[]>([]);
+  const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
+  const [giftSellOpen, setGiftSellOpen] = useState(false);
+  const [giftBalanceOpen, setGiftBalanceOpen] = useState(false);
   const [creditCodeInput, setCreditCodeInput] = useState('');
   const [creditLoading, setCreditLoading] = useState(false);
 
@@ -467,6 +480,7 @@ export default function POS() {
   const toDiscountRequests = (applied: AppliedDiscount[]) => discountRequestsOf(applied);
 
   const tipsEnabled = settings?.features?.tips === true;
+  const giftCardsOn = settings?.features?.giftCards === true;
   const sentTip = tipsEnabled ? tip : null;
   // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
   // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
@@ -475,17 +489,19 @@ export default function POS() {
     discounts: toDiscountRequests(appliedDiscounts),
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
+    giftCards: giftSales,
   });
   const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
+  const giftSoldDollars = giftSales.reduce((sum, cents) => sum + cents, 0) / 100;
   // Totals before the tip; `total` here never includes it.
   const totals: CartTotals = useMemo(
-    () => quoteCurrent?.totals ?? totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate),
-    [quoteCurrent, cart, appliedDiscounts, taxExemption, taxRate]
+    () => quoteCurrent?.totals ?? withGiftSales(totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate), giftSoldDollars),
+    [quoteCurrent, cart, appliedDiscounts, taxExemption, taxRate, giftSoldDollars]
   );
   const calculateTotals = () => totals;
 
   useEffect(() => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0) return;
     let stale = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -502,6 +518,7 @@ export default function POS() {
             appliedDiscounts: toDiscountRequests(appliedDiscounts),
             ...(taxExemption ? { taxExemption } : {}),
             ...(sentTip ? { tip: sentTip } : {}),
+            ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
           });
           if (!stale && q) {
             setQuoted({
@@ -530,7 +547,7 @@ export default function POS() {
 
   const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
   // Same base as the server: total less tax is the pre-tax, post-discount amount.
-  const tipBase = totals.total - totals.taxTotal;
+  const tipBase = totals.total - totals.taxTotal - giftSoldDollars;
   const tipAmount = quoteCurrent ? quoteCurrent.tip : tipsEnabled ? tipDollarsFor(tip, tipBase) : 0;
   const totalWithTip = Math.round((totals.total + tipAmount) * 100) / 100;
 
@@ -539,9 +556,14 @@ export default function POS() {
     [appliedCredit, totalWithTip]
   );
 
+  const giftApplied = useMemo(
+    () => giftCardAppliedTo(amountDueAfterCredit(totalWithTip, creditApplied), appliedGift),
+    [appliedGift, creditApplied, totalWithTip]
+  );
+
   const amountDue = useMemo(
-    () => amountDueAfterCredit(totalWithTip, creditApplied),
-    [creditApplied, totalWithTip]
+    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied),
+    [creditApplied, giftApplied, totalWithTip]
   );
 
   const openExemptDialog = () => {
@@ -558,7 +580,7 @@ export default function POS() {
   };
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
-    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue);
+    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied);
 
   const changeDue = useMemo(
     () => changeDueFor(cashTendered, amountDue),
@@ -902,8 +924,20 @@ export default function POS() {
     setCart(cart.filter(i => lineKeyOf(i) !== lineKey));
   };
 
+  const giftCardsField = () =>
+    giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {};
+
+  /** Clears the gift card parts of a finished sale and holds any new codes for the one-time dialog. */
+  const finishGiftCards = (issued?: GiftCardIssued[]) => {
+    setIssuedCards(issued ?? []);
+    setGiftSales([]);
+    setAppliedGift(null);
+    // The response carried plaintext codes; do not leave it in the mutation's retained result.
+    if (issued?.length) createOrder.reset();
+  };
+
   const handleCheckout = () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0) return;
     setCheckoutOpen(true);
   };
 
@@ -940,6 +974,7 @@ export default function POS() {
         // The server recomputes the amounts; this says which discounts to honour.
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
+        ...giftCardsField(),
         paymentMethod: selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
@@ -970,6 +1005,7 @@ export default function POS() {
       setLastOrderPaymentMethod(selectedPaymentMethod);
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(undefined);
+      finishGiftCards(response.giftCardsIssued);
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
@@ -1047,7 +1083,7 @@ export default function POS() {
       // on a card, and the register can tell locally. Everything else goes to
       // the server, which prices the cart and decides the amount itself — the
       // till no longer computes a figure and asks for it to be charged.
-      if (appliedCredit && amountDue <= 0) {
+      if ((appliedCredit || appliedGift) && amountDue <= 0) {
         setTerminalState({ phase: 'idle' });
         await completeCardOrder('', undefined);
         return;
@@ -1069,6 +1105,8 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
         ...(tip ? { tip } : {}),
         storeCreditCode: appliedCredit?.code,
+        giftCardCode: appliedGift?.code,
+        ...giftCardsField(),
         ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
@@ -1165,6 +1203,7 @@ export default function POS() {
         ...(tip ? { tip } : {}),
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
+        ...giftCardsField(),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
         ...customerFields(),
@@ -1195,6 +1234,7 @@ export default function POS() {
       setLastOrderPaymentMethod('Card');
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(authCode);
+      finishGiftCards(response.giftCardsIssued);
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
@@ -1342,6 +1382,18 @@ export default function POS() {
               <Briefcase className="w-4 h-4 mr-1" />
               Services
             </Button>
+            {giftCardsOn && (
+              <>
+                <Button variant="outline" onClick={() => setGiftSellOpen(true)} className="border-border" size="sm">
+                  <Gift className="w-4 h-4 mr-1" />
+                  Gift card
+                </Button>
+                <Button variant="outline" onClick={() => setGiftBalanceOpen(true)} className="border-border" size="sm">
+                  <Wallet className="w-4 h-4 mr-1" />
+                  Balance
+                </Button>
+              </>
+            )}
             <Button 
               variant="outline" 
               onClick={() => navigate('/inventory')}
@@ -1518,6 +1570,8 @@ export default function POS() {
             onUpdateQuantity={handleUpdateQuantity}
             onRemoveItem={handleRemoveItem}
             onCheckout={handleCheckout}
+            giftCardsCents={giftSales}
+            onRemoveGiftCard={(index) => setGiftSales((current) => current.filter((_, i) => i !== index))}
           />
         </div>
       </div>
@@ -1529,7 +1583,7 @@ export default function POS() {
           className="rounded-full shadow-lg bg-primary hover:bg-primary/90 text-primary-foreground"
           onClick={handleCheckout}
         >
-          Cart ({cart.length})
+          Cart ({cart.length + giftSales.length})
         </Button>
       </div>
 
@@ -1562,9 +1616,30 @@ export default function POS() {
         />
       )}
 
+      {giftCardsOn && (
+        <>
+          <GiftCardSellDialog
+            open={giftSellOpen}
+            presetsCents={settings?.config?.giftCardPresetsCents ?? DEFAULT_GIFT_CARD_PRESETS_CENTS}
+            onAdd={(cents) => {
+              setGiftSales((current) => [...current, cents]);
+              setGiftSellOpen(false);
+            }}
+            onClose={() => setGiftSellOpen(false)}
+          />
+          <GiftCardBalanceDialog
+            open={giftBalanceOpen}
+            onClose={() => setGiftBalanceOpen(false)}
+            canManage={session ? hasPermission(session, 'discounts', 'write') : false}
+          />
+        </>
+      )}
+      <GiftCardCodesDialog cards={issuedCards} onClose={() => setIssuedCards([])} />
+
       {/* Receipt Dialog */}
       <ReceiptDialog
-        open={receiptDialogOpen}
+        // The one-time code dialog goes first; the receipt follows once it is closed.
+        open={receiptDialogOpen && issuedCards.length === 0}
         onClose={() => setReceiptDialogOpen(false)}
         orderId={lastOrderId}
         total={lastOrderTotal}
@@ -1852,6 +1927,15 @@ export default function POS() {
               </p>
             )}
           </div>
+
+          {giftCardsOn && (
+            <GiftCardTender
+              applied={appliedGift}
+              appliedAmount={giftApplied}
+              onApply={setAppliedGift}
+              onRemove={() => setAppliedGift(null)}
+            />
+          )}
 
           {/* Cash tendered */}
           {selectedPaymentMethod === 'Cash' && amountDue > 0 && (

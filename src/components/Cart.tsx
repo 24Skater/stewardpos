@@ -11,11 +11,15 @@ interface CartProps {
   onUpdateQuantity: (lineKey: string, change: number) => void;
   onRemoveItem: (lineKey: string) => void;
   onCheckout: () => void;
+  /** Cards being sold, in cents. Shown as lines of their own; never priced from a product. */
+  giftCardsCents?: number[];
+  onRemoveGiftCard?: (index: number) => void;
 }
 
-export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout }: CartProps) {
-  const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout, giftCardsCents = [], onRemoveGiftCard }: CartProps) {
+  const total =
+    items.reduce((sum, item) => sum + item.price * item.quantity, 0) + giftCardsCents.reduce((sum, c) => sum + c, 0) / 100;
+  const itemCount = items.reduce((sum, item) => sum + item.quantity, 0) + giftCardsCents.length;
 
   return (
     <Card className="flex flex-col h-full bg-card border-border">
@@ -32,7 +36,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
       </div>
 
       <ScrollArea className="flex-1 p-4">
-        {items.length === 0 ? (
+        {items.length === 0 && giftCardsCents.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center py-12">
             <ShoppingBag className="w-16 h-16 text-muted-foreground/30 mb-4" />
             <p className="text-muted-foreground">Cart is empty</p>
@@ -40,6 +44,25 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
           </div>
         ) : (
           <div className="space-y-3">
+            {giftCardsCents.map((cents, index) => (
+              <Card key={`gift-${index}`} className="p-3 bg-secondary/30 border-border">
+                <div className="flex items-center gap-3">
+                  <div className="flex-1">
+                    <h4 className="font-medium text-sm text-foreground">Gift card</h4>
+                    <p className="text-sm font-semibold text-primary mt-1">${(cents / 100).toFixed(2)}</p>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground hover:text-destructive shrink-0"
+                    onClick={() => onRemoveGiftCard?.(index)}
+                    aria-label={`Remove the $${(cents / 100).toFixed(2)} gift card from the order`}
+                  >
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  </Button>
+                </div>
+              </Card>
+            ))}
             {items.map((item) => {
               const variant = item.product.variants.find(v => v.id === item.variantId);
               const lineKey = lineKeyOf(item);
@@ -126,7 +149,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
         <Button 
           className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold"
           size="lg"
-          disabled={items.length === 0}
+          disabled={items.length === 0 && giftCardsCents.length === 0}
           onClick={onCheckout}
         >
           Checkout

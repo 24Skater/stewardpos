@@ -58,6 +58,16 @@ export function useTaxByRateReport(range: ReportRangeQuery) {
   });
 }
 
+/** Gift card liability: outstanding at the range end and the movement within it. */
+export function useGiftCardLiabilityReport(range: ReportRangeQuery, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.reports.giftCardLiability(range),
+    queryFn: () => reportsApi.giftCardLiability(range),
+    enabled,
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
 /** Sales attributed to whoever rang them at checkout — what the PIN-and-shift phase exists to make possible. */
 export function useCashierReport(range: ReportRangeQuery) {
   return useQuery({

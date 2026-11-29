@@ -44,6 +44,30 @@ function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   return parsed.data;
 }
 
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+/** Admin list: last four, balance, status, expiry. Never a code or hash. `discounts.read`, the read side of issue/reload/void. */
+router.get('/', requirePermission('discounts', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { limit, offset } = parse(listQuerySchema, req.query);
+    const { cards, total } = await giftCards.listCards(limit, offset);
+    res.json({ success: true, data: cards, meta: { total, limit, offset, hasMore: offset + cards.length < total } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/:id/history', requirePermission('discounts', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    res.json({ success: true, data: await giftCards.history(parse(idSchema, req.params.id)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/lookup', lookupLimiter, requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { code } = parse(lookupSchema, req.body);

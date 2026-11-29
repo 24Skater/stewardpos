@@ -98,3 +98,36 @@ export function assertCovers(balanceCents: number, amountCents: number): void {
     throw new ValidationError('The gift card balance does not cover that amount');
   }
 }
+
+/** Ledger totals in cents for a range: `outstanding` as of the range end, the rest within the range. */
+export interface GiftCardLiabilityCents {
+  outstandingCents: number;
+  issuedCents: number;
+  reloadedCents: number;
+  redeemedCents: number;
+  voidedCents: number;
+  expiredCents: number;
+  /** Signed: refunds put back on a card are positive. */
+  adjustedCents: number;
+}
+
+export interface GiftCardLedgerEntry {
+  id: string;
+  kind: GiftCardLedgerKind;
+  amountCents: number;
+  orderId: string | null;
+  createdAt: number;
+}
+
+/** Folds the per-kind sums (cents, ledger sign) into the report shape; shared so both adapters agree. */
+export function liabilityFromSums(outstanding: number, byKind: Record<string, number>): GiftCardLiabilityCents {
+  return {
+    outstandingCents: outstanding,
+    issuedCents: byKind.issue ?? 0,
+    reloadedCents: byKind.reload ?? 0,
+    redeemedCents: 0 - (byKind.redeem ?? 0),
+    voidedCents: 0 - (byKind.void ?? 0),
+    expiredCents: 0 - (byKind.expire ?? 0),
+    adjustedCents: byKind.adjust ?? 0,
+  };
+}

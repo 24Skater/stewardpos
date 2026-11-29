@@ -54,6 +54,10 @@ export interface CreateChargeRequest {
   tip?: TipRequest;
   /** The server takes the credit's share off the card, and checks it is usable. */
   storeCreditCode?: string;
+  /** The server takes the card's share off the reader charge (it only reads the balance; the order redeems). */
+  giftCardCode?: string;
+  /** Cards sold in this sale, as amounts. */
+  giftCards?: Array<{ amountCents: number }>;
   /** Must match the sale's own exemption, or the card is charged tax the sale does not carry. */
   taxExemption?: { certificateNumber: string; reason?: string };
   currency?: string;

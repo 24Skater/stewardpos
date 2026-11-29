@@ -73,6 +73,17 @@ export interface TaxByRate {
   taxAmount: number;
 }
 
+/** Gift card liability in dollars: outstanding as of the range end, movement within the range. */
+export interface GiftCardLiability {
+  outstanding: number;
+  issued: number;
+  reloaded: number;
+  redeemed: number;
+  voided: number;
+  expired: number;
+  adjusted: number;
+}
+
 export interface TopProduct {
   productId: string;
   /** The name as sold, so a later rename cannot rewrite an old report. */
@@ -233,6 +244,9 @@ export const reportsApi = {
 
   taxByRate: (range?: ReportRangeQuery) =>
     apiClient.get<TaxByRate[]>(`/api/reports/tax-by-rate${qs(range)}`),
+
+  giftCardLiability: (range?: ReportRangeQuery) =>
+    apiClient.get<GiftCardLiability>(`/api/reports/gift-card-liability${qs(range)}`),
 
   topProducts: (query?: TopProductsQuery) =>
     apiClient.get<TopProduct[]>(`/api/reports/top-products${qs(query)}`),

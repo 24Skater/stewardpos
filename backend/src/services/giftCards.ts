@@ -4,10 +4,12 @@ import db from './database';
 import { audit, isSyntheticPrincipal } from './audit';
 import { isFeatureOn } from './features';
 import type { AuthRequest } from '../api/middleware/auth';
-import type { GiftCard } from '../adapters/db/giftCardLedger';
+import type { GiftCard, GiftCardLiabilityCents } from '../adapters/db/giftCardLedger';
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/errors';
 import { assertNotLocked, recordFailure } from './giftCardLockout';
 import { toCents, toDollars } from './pricing';
+import { renderTemplate } from './templates';
+import { sendEmail } from './email';
 import type { ValidatedPayment } from './tender';
 
 /**
@@ -31,6 +33,11 @@ export const GIFT_CARD_EXPIRY_SWEEP_MS = 60 * 60 * 1000;
 /** Store setting: months until an issued card expires; absent or null means never. */
 export const giftCardConfigSchema = z.object({
   giftCardExpiryMonths: z.number().int().min(1).max(120).nullable().optional(),
+});
+
+/** Store setting: amounts (cents) offered as one-tap buttons when selling a card. */
+export const giftCardPresetsSchema = z.object({
+  giftCardPresetsCents: z.array(z.number().int().min(1).max(GIFT_CARD_MAX_CENTS)).max(8).optional(),
 });
 
 const amountSchema = z.number().int().min(1).max(GIFT_CARD_MAX_CENTS);
@@ -314,4 +321,53 @@ export async function balance(cardId: string): Promise<number> {
 export async function expireDue(nowMs: number = Date.now()): Promise<number> {
   if (!(await featureSettings()).on) return 0;
   return db.getAdapter().expireGiftCards(nowMs);
+}
+
+/**
+ * Emails each sold card's code. The code is the point of the message, so it is in the body, but it
+ * is never persisted: the message log keeps no body, and `sensitive` keeps the console adapter from
+ * writing it to the server log. Best effort; a failed email must not fail a paid sale.
+ */
+export async function emailGiftCards(
+  to: string,
+  cards: Array<{ code: string; amountCents: number }>
+): Promise<void> {
+  for (const card of cards) {
+    try {
+      const rendered = await renderTemplate('gift_card', 'email', {
+        code: card.code,
+        amount: `$${(card.amountCents / 100).toFixed(2)}`,
+        recipientName: 'there',
+      });
+      if (!rendered.enabled) return;
+      await sendEmail({ to, subject: rendered.subject, template: 'gift_card', text: rendered.text, html: rendered.html, sensitive: true });
+    } catch {
+      // A template lookup failure is not worth failing a paid sale; sendEmail itself never throws.
+    }
+  }
+}
+
+/** Cents in, dollars out, like the other reports. */
+export function liabilityToDollars(c: GiftCardLiabilityCents) {
+  return {
+    outstanding: toDollars(c.outstandingCents),
+    issued: toDollars(c.issuedCents),
+    reloaded: toDollars(c.reloadedCents),
+    redeemed: toDollars(c.redeemedCents),
+    voided: toDollars(c.voidedCents),
+    expired: toDollars(c.expiredCents),
+    adjusted: toDollars(c.adjustedCents),
+  };
+}
+
+/** Admin list: a page of cards, newest first, with balances. Never a code or hash. */
+export async function listCards(limit: number, offset: number) {
+  return db.getAdapter().listGiftCards(limit, offset);
+}
+
+/** Admin history: one card's ledger rows, newest first. */
+export async function history(cardId: string) {
+  const adapter = db.getAdapter();
+  if (!(await adapter.getGiftCard(cardId))) throw new NotFoundError('Gift card');
+  return adapter.getGiftCardHistory(cardId);
 }

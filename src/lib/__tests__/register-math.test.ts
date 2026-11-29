@@ -3,6 +3,8 @@ import type { CartItem, Order, OrderItem, StoreCredit } from '@/lib/api';
 import {
   amountDueAfterCredit,
   buildPayments,
+  giftCardAppliedTo,
+  withGiftSales,
   calculateDiscountAmount,
   calculateSubtotal,
   calculateTotals,
@@ -311,5 +313,35 @@ describe('receiptLinesFrom', () => {
     cart.length = 0;
 
     expect(lines).toHaveLength(1);
+  });
+});
+
+describe('gift card tender math', () => {
+  const gift = { code: 'ABCD', last4: 'ABCD', balanceCents: 1500 };
+
+  it('applies at most the balance and never more than is owed', () => {
+    expect(giftCardAppliedTo(40, gift)).toBe(15);
+    expect(giftCardAppliedTo(10, gift)).toBe(10);
+    expect(giftCardAppliedTo(0, gift)).toBe(0);
+    expect(giftCardAppliedTo(10, null)).toBe(0);
+  });
+
+  it('splits a gift card with the chosen tender, code as the reference', () => {
+    expect(buildPayments('Card', null, 0, 25, gift, 15)).toEqual([
+      { method: 'gift_card', amount: 15, reference: 'ABCD' },
+      { method: 'card', amount: 25 },
+    ]);
+    expect(buildPayments('Cash', null, 0, 0, gift, 15)).toEqual([{ method: 'gift_card', amount: 15, reference: 'ABCD' }]);
+  });
+
+  it('puts store credit first when both are applied', () => {
+    const credit = { code: 'SC1', remainingAmount: 5 } as never;
+    expect(buildPayments('Cash', credit, 5, 3, gift, 2)?.map((p) => p.method)).toEqual(['store_credit', 'gift_card', 'cash']);
+  });
+
+  it('adds cards sold to the total without touching tax', () => {
+    const totals = { subtotal: 10, discountTotal: 0, taxTotal: 1, total: 11 };
+    expect(withGiftSales(totals, 25)).toEqual({ ...totals, total: 36 });
+    expect(withGiftSales(totals, 0)).toBe(totals);
   });
 });
