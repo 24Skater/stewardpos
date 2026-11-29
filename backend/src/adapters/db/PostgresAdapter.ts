@@ -1,4 +1,24 @@
 import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
+import {
+  INVOICE_ORG_ID,
+  assertInvoiceable,
+  assertPayable,
+  assertVoidable,
+  invoiceEventPayload,
+  invoiceFromRow,
+  invoiceLineColumns,
+  invoiceLineFromRow,
+  invoicePaymentFromRow,
+  quoteForInvoice,
+  statusAfterPayment,
+  type CreatedInvoice,
+  type Invoice,
+  type InvoiceDetail,
+  type InvoiceListFilter,
+  type NewInvoice,
+  type NewInvoicePayment,
+  type RecordedInvoicePayment,
+} from './invoices';
 import { Pool, type PoolClient } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
@@ -595,7 +615,13 @@ async function insertOutboxEvent(
   );
 }
 
-const GIFT_CARD_SELECT = `SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
+/** Dates are cast to text: node-pg would otherwise turn a DATE into a local-midnight JS Date. */
+const INVOICE_SELECT = `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.quote_id, i.status,
+  i.issue_date::text AS issue_date, i.due_date::text AS due_date, i.subtotal_cents, i.tax_cents,
+  i.total_cents, i.paid_cents, i.notes, i.created_at
+  FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id`;
+
+const GIFT_CARD_SELECT =`SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
   COALESCE((SELECT SUM(amount_cents) FROM gift_card_ledger WHERE gift_card_id = c.id), 0) AS balance_cents
   FROM gift_cards c`;
 
@@ -2608,6 +2634,184 @@ export class PostgresAdapter {
       }
       return due.rows.length;
     });
+  }
+
+  // ===== Invoices =====
+  // Numbers come from invoice_counters, bumped by an upsert in the same transaction as the insert:
+  // the upsert row-locks the counter until commit, so concurrent creators queue and a rolled-back
+  // invoice gives its number back (sequential, gap-free). Payments and voids lock the invoice row
+  // (FOR UPDATE) before reading paid_cents, so two payments cannot both fit in one balance.
+
+  private async readInvoice(client: PoolClient, id: string, lock = false): Promise<Invoice | null> {
+    const r = await client.query(`${INVOICE_SELECT} WHERE i.id = $1${lock ? ' FOR UPDATE OF i' : ''}`, [id]);
+    return r.rows[0] ? invoiceFromRow(r.rows[0]) : null;
+  }
+
+  async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
+    return this.inTransaction('create invoice', async (client) => {
+      const { source } = input;
+      let customerId: string | null;
+      let notes = input.notes;
+      let totals: { subtotalCents: number; taxCents: number; totalCents: number };
+      let quoteId: string | null = null;
+      let quoteAccepted = false;
+
+      if (source.kind === 'quote') {
+        const q = await client.query(
+          `SELECT id, customer_id, status, notes, subtotal_cents, tax_total_cents, total_cents, expires_at
+           FROM quotes WHERE id = $1 FOR UPDATE`,
+          [source.quoteId]
+        );
+        if (!q.rows[0]) throw new NotFoundError('Quote');
+        const existing = await client.query('SELECT 1 FROM invoices WHERE quote_id = $1', [source.quoteId]);
+        if (existing.rows.length > 0) {
+          throw new ConflictError('This quote has already been invoiced', 'QUOTE_ALREADY_INVOICED');
+        }
+        const quote = quoteForInvoice(q.rows[0], input.nowMs);
+        customerId = quote.customerId;
+        notes = notes ?? quote.notes;
+        totals = quote;
+        quoteId = source.quoteId;
+        quoteAccepted = quote.status !== 'accepted';
+      } else {
+        assertInvoiceable(source.totalCents);
+        customerId = source.customerId;
+        totals = source;
+      }
+
+      const counter = await client.query(
+        `INSERT INTO invoice_counters (org_id, next_number) VALUES ($1, 2)
+         ON CONFLICT (org_id) DO UPDATE SET next_number = invoice_counters.next_number + 1
+         RETURNING next_number - 1 AS number`,
+        [INVOICE_ORG_ID]
+      );
+      const created = await client.query(
+        `INSERT INTO invoices (org_id, number, customer_id, quote_id, status, issue_date, due_date,
+                               subtotal_cents, tax_cents, total_cents, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+        [
+          INVOICE_ORG_ID, counter.rows[0].number, customerId, quoteId, input.status, input.issueDate, input.dueDate,
+          totals.subtotalCents, totals.taxCents, totals.totalCents, notes, input.actorId,
+        ]
+      );
+      const id: string = created.rows[0].id;
+
+      if (source.kind === 'quote') {
+        // Copied in SQL from the locked quote's own frozen cents, so nothing is repriced or rounded.
+        await client.query(
+          `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                      modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+           SELECT $1::uuid, $2::uuid, ROW_NUMBER() OVER (), qi.service_id, qi.product_id, qi.variant_id,
+                  qi.modifier_option_ids, qi.notes, qi.description, qi.quantity, qi.unit_price_cents, qi.line_total_cents
+           FROM quote_items qi WHERE qi.quote_id = $3`,
+          [INVOICE_ORG_ID, id, source.quoteId]
+        );
+        if (quoteAccepted) await client.query("UPDATE quotes SET status = 'accepted' WHERE id = $1", [source.quoteId]);
+      } else {
+        for (const [position, line] of source.lines.entries()) {
+          await client.query(
+            `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                        modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            [INVOICE_ORG_ID, id, position + 1, ...invoiceLineColumns(line)]
+          );
+        }
+      }
+
+      const invoice = (await this.readInvoice(client, id)) as Invoice;
+      await insertOutboxEvent(client, 'invoice.created', invoiceEventPayload(invoice));
+      if (quoteId && quoteAccepted) {
+        await insertOutboxEvent(client, 'quote.accepted', {
+          id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents,
+        });
+      }
+      return { invoice: await this.loadInvoiceDetail(client, invoice), quoteAccepted };
+    });
+  }
+
+  private async loadInvoiceDetail(q: Pick<PoolClient, 'query'>, invoice: Invoice): Promise<InvoiceDetail> {
+    const lines = await q.query('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY position', [invoice.id]);
+    const payments = await q.query('SELECT * FROM invoice_payments WHERE invoice_id = $1 ORDER BY created_at, id', [invoice.id]);
+    return { ...invoice, lines: lines.rows.map(invoiceLineFromRow), payments: payments.rows.map(invoicePaymentFromRow) };
+  }
+
+  async getInvoice(id: string): Promise<InvoiceDetail | null> {
+    try {
+      const r = await this.pool.query(`${INVOICE_SELECT} WHERE i.id = $1`, [id]);
+      return r.rows[0] ? await this.loadInvoiceDetail(this.pool, invoiceFromRow(r.rows[0])) : null;
+    } catch (error) {
+      logger.error('Error reading invoice:', error);
+      throw new DatabaseError('Failed to read invoice');
+    }
+  }
+
+  async listInvoices(filter: InvoiceListFilter, limit: number, offset: number): Promise<{ invoices: Invoice[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) where.push(`i.status = $${params.push(filter.status)}`);
+      if (filter.customerId) where.push(`i.customer_id = $${params.push(filter.customerId)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = await this.pool.query(
+        `${INVOICE_SELECT}${clause} ORDER BY i.number DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      );
+      const total = await this.pool.query(`SELECT COUNT(*) AS n FROM invoices i${clause}`, params);
+      return { invoices: rows.rows.map(invoiceFromRow), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing invoices:', error);
+      throw new DatabaseError('Failed to list invoices');
+    }
+  }
+
+  async recordInvoicePayment(input: NewInvoicePayment): Promise<RecordedInvoicePayment> {
+    return this.inTransaction('record invoice payment', async (client) => {
+      const before = await this.readInvoice(client, input.invoiceId, true);
+      if (!before) throw new NotFoundError('Invoice');
+      assertPayable(before, input.amountCents);
+      const inserted = await client.query(
+        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        [INVOICE_ORG_ID, input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
+      );
+      const paidCents = before.paidCents + input.amountCents;
+      const status = statusAfterPayment(before.totalCents, paidCents);
+      await client.query('UPDATE invoices SET paid_cents = $2, status = $3 WHERE id = $1', [input.invoiceId, paidCents, status]);
+      const invoice = (await this.readInvoice(client, input.invoiceId)) as Invoice;
+      const paidInFull = status === 'paid';
+      if (paidInFull) await insertOutboxEvent(client, 'invoice.paid', invoiceEventPayload(invoice));
+      return { invoice, payment: invoicePaymentFromRow(inserted.rows[0]), paidInFull };
+    });
+  }
+
+  /** Only an invoice with no payments; void is final. */
+  async voidInvoice(id: string): Promise<Invoice> {
+    return this.inTransaction('void invoice', async (client) => {
+      const before = await this.readInvoice(client, id, true);
+      if (!before) throw new NotFoundError('Invoice');
+      const count = await client.query('SELECT COUNT(*) AS n FROM invoice_payments WHERE invoice_id = $1', [id]);
+      assertVoidable(before, Number(count.rows[0].n));
+      await client.query("UPDATE invoices SET status = 'void' WHERE id = $1", [id]);
+      const invoice = (await this.readInvoice(client, id)) as Invoice;
+      await insertOutboxEvent(client, 'invoice.voided', invoiceEventPayload(invoice));
+      return invoice;
+    });
+  }
+
+  /** One statement, so it is idempotent and cannot race a payment: the row lock re-checks the balance. */
+  async markInvoicesOverdue(today: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE invoices SET status = 'overdue'
+         WHERE status IN ('sent', 'partly_paid') AND due_date < $1::date AND paid_cents < total_cents
+         RETURNING id`,
+        [today]
+      );
+      return r.rows.length;
+    } catch (error) {
+      logger.error('Error marking invoices overdue:', error);
+      throw new DatabaseError('Failed to mark invoices overdue');
+    }
   }
 
   // ===== Service Operations =====
@@ -6213,14 +6417,14 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT
            s.opening_float_cents
-             + COALESCE(SUM(COALESCE(o.amount_tendered_cents, o.total_cents) - COALESCE(o.change_given_cents, 0)), 0)
+             + COALESCE((SELECT SUM(COALESCE(o.amount_tendered_cents, o.total_cents) - COALESCE(o.change_given_cents, 0))
+                         FROM orders o
+                         WHERE o.drawer_session_id = s.id AND LOWER(o.payment_method) = 'cash'), 0)
+             + COALESCE((SELECT SUM(p.amount_cents) FROM invoice_payments p
+                         WHERE p.drawer_session_id = s.id AND p.method = 'cash'), 0)
              AS expected_cents
          FROM cash_drawer_sessions s
-         LEFT JOIN orders o
-           ON o.drawer_session_id = s.id
-          AND LOWER(o.payment_method) = 'cash'
-         WHERE s.id = $1
-         GROUP BY s.opening_float_cents`,
+         WHERE s.id = $1`,
         [sessionId]
       );
       return result.rows[0] ? centsToDollars(result.rows[0].expected_cents) : 0;

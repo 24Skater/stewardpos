@@ -21,7 +21,7 @@ import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
 
 /** Mirrors the backend event catalog (`services/outbox.ts`). */
-const EVENT_TYPES = ['order.created', 'order.refunded', 'customer.created', 'gift_card.issued', 'gift_card.redeemed', 'gift_card.voided'];
+const EVENT_TYPES = ['order.created', 'order.refunded', 'customer.created', 'gift_card.issued', 'gift_card.redeemed', 'gift_card.voided', 'invoice.created', 'invoice.paid', 'invoice.voided', 'quote.accepted'];
 const STATUSES: WebhookDeliveryStatus[] = ['pending', 'delivered', 'failed', 'dead'];
 
 export default function AdminWebhooks() {

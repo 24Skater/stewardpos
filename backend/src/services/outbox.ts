@@ -7,6 +7,10 @@ export const EVENT_CATALOG = {
   'gift_card.issued': 'A gift card was issued (the code is never included).',
   'gift_card.redeemed': 'Part or all of a gift card balance was spent.',
   'gift_card.voided': 'A gift card was voided and its remaining balance written off.',
+  'invoice.created': 'An invoice was created.',
+  'invoice.paid': 'An invoice was paid in full.',
+  'invoice.voided': 'An invoice was voided.',
+  'quote.accepted': 'A quote was accepted and converted to an invoice.',
 } as const;
 
 export type EventType = keyof typeof EVENT_CATALOG;

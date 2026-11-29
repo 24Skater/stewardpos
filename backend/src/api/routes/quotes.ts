@@ -33,7 +33,7 @@ router.use(authenticate);
 // in the schemas, so Zod drops them. Open prices and gift cards are register-only and are refused.
 const registerOnly = (what: string) => z.undefined({ error: `${what} cannot be used on a quote` }).optional();
 
-const quoteItemSchema = z
+export const quoteItemSchema = z
   .object({
     productId: z.string().min(1).optional(),
     variantId: z.string().min(1).optional(),
@@ -64,7 +64,7 @@ const createQuoteSchema = z.object({
 type QuoteItemInput = z.infer<typeof quoteItemSchema>;
 
 /** Lines in, server-priced lines and totals out; the only source of money on a stored quote. */
-async function priceItems(items: QuoteItemInput[]) {
+export async function priceItems(items: QuoteItemInput[]) {
   const priced = await priceDocument(
     items.map((line) =>
       line.serviceId !== undefined
