@@ -94,6 +94,8 @@ export default defineConfig({
         'src/adapters/db/arAging.ts': { statements: 95, branches: 65, functions: 80, lines: 95 },
         'src/services/giftCards.ts':{ statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/adapters/db/giftCardLedger.ts': { statements: 100, branches: 95, functions: 100, lines: 100 },
+        'src/loyalty/**': { statements: 96, branches: 88, functions: 100, lines: 97 },
+        'src/adapters/db/loyaltyLedger.ts': { statements: 97, branches: 85, functions: 100, lines: 97 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },
       },
     },

@@ -29,6 +29,7 @@ import {
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
+import { loyaltyRequestSchema, settleLoyaltySale, type LoyaltyRequest } from '../../loyalty';
 
 const router = Router();
 
@@ -139,6 +140,8 @@ const quoteSchema = z.object({
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
+  /** Who earns, and points to spend; the server decides what the points are worth. */
+  loyalty: loyaltyRequestSchema.optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 const createOrderSchema = z.object({
@@ -152,6 +155,7 @@ const createOrderSchema = z.object({
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
+  loyalty: loyaltyRequestSchema.optional(),
   paymentMethod: z.string(),
   /** Cash handed over. The server computes the change and rejects a shortfall. */
   cashTendered: z.number().min(0).optional(),
@@ -289,13 +293,14 @@ function priceCart(
   tip: TipRequest | undefined,
   taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
   registerAllowsOpenPrice: boolean,
-  giftCards: GiftCardSales
+  giftCards: GiftCardSales,
+  loyalty?: LoyaltyRequest
 ) {
   return priceCartService(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, loyalty }
   );
 }
 
@@ -305,12 +310,12 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts, tip, taxExemption, giftCards } = quoteSchema.parse(req.body);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards, loyalty } = quoteSchema.parse(req.body);
     // Only a cart carrying a manual price needs to know which register is asking.
     const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
       ? (await resolveCallerRegister(req)).allowOpenPrice
       : false;
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards);
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, loyalty);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -404,7 +409,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
 
     const priced = await priceCart(
       req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
-      register.allowOpenPrice, orderData.giftCards
+      register.allowOpenPrice, orderData.giftCards, orderData.loyalty
     );
 
     // A discount whose catalog entry demands approval, or whose amount blew
@@ -572,6 +577,18 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     }
 
     await recordDiscountUsage(req, String(order.id), priced.appliedDiscounts, orderData.customerEmail);
+
+    // After the sale is saved, like discount usage: points are debited and earned against the real order id.
+    if (orderData.loyalty) {
+      await settleLoyaltySale({
+        orderId: String(order.id),
+        request: orderData.loyalty,
+        discountCents: priced.loyaltyRedemption?.discountCents ?? 0,
+        netSalesCents: priced.netSalesCents,
+        orderTotalCents: toCents(priced.total),
+        actorId: giftCardActorOf(req),
+      });
+    }
 
     logger.info(`Created order: ${order.id} - Total: $${order.total}`);
     // Orders are immutable, so one create row is the whole story for a sale.

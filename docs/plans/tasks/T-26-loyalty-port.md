@@ -12,3 +12,11 @@ Tier: sonnet. Review: Y (discounts touch money). Branch: feat/T-26-loyalty. Depe
 
 ## Tests
 Earn and redeem math; external and off modes never write `loyalty_transactions`; redeem cannot exceed balance; refund reverses.
+
+## Pre-step findings (migration 004, money columns per 037)
+- `loyalty_programs`: name, description, `points_per_dollar` and `points_redemption_rate` (DECIMAL, points that equal $1), `min_points_redemption`, `tiers` JSON `[{name, minPoints, multiplier}]`, `excluded_categories`, `is_active`. No `org_id`.
+- `customer_loyalty`: customer_id, program_id (unique pair), `current_points`, `lifetime_points`, `current_tier`, `last_earn_at`, `last_redeem_at`. Balance lives here; `loyalty_transactions` is the history.
+- `loyalty_transactions`: customer_loyalty_id, order_id (plain FK), `transaction_type` earn|redeem|adjust|expire, signed `points`, `order_total_cents`, `discount_amount_cents`, processed_by.
+- `orders` has no `customer_id` (only `customer_email`), so checkout takes `loyalty: { customerId, redeemPoints? }` and the order link is `loyalty_transactions.order_id`.
+- `customers.external_loyalty_id` did not exist; migration 050 adds it, plus a unique (order_id, type) index for earn and redeem so a retry cannot double-post.
+- Not implemented: `excluded_categories` (earning ignores it), per-batch expiry (whole balance of idle accounts expires), restoring redeemed points on refund.

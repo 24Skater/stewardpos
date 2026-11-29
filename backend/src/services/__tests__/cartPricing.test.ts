@@ -4,9 +4,12 @@ const getProductById = vi.fn();
 const getSettings = vi.fn();
 const listTaxClasses = vi.fn();
 const listTaxRates = vi.fn();
+const getCustomerById = vi.fn();
+const getLoyaltyProgram = vi.fn();
+const getLoyaltyAccount = vi.fn();
 
 vi.mock('../database', () => ({
-  default: { getAdapter: () => ({ getProductById, getSettings, listTaxClasses, listTaxRates }) },
+  default: { getAdapter: () => ({ getProductById, getSettings, listTaxClasses, listTaxRates, getCustomerById, getLoyaltyProgram, getLoyaltyAccount }) },
 }));
 
 const { priceCart } = await import('../cartPricing');
@@ -148,3 +151,48 @@ describe('priceCart open price', () => {
     expect(priced.openPriceLines).toEqual([]);
   });
 });
+
+describe('priceCart loyalty redemption', () => {
+  const ON = { taxRateDefault: 0.1, features: { loyalty: true }, providers: { loyalty: 'internal' } };
+  const PROGRAM = { id: 'prog', name: 'P', description: null, pointsPerDollar: 1, pointsRedemptionRate: 100, minPointsRedemption: 100, tiers: [], isActive: true };
+  const loyalty = (redeemPoints?: number) => ({ customerId: 'cust-1', redeemPoints });
+
+  beforeEach(() => {
+    getSettings.mockResolvedValue(ON);
+    getCustomerById.mockResolvedValue({ id: 'cust-1' });
+    getLoyaltyProgram.mockResolvedValue(PROGRAM);
+    getLoyaltyAccount.mockResolvedValue({ points: 1000 });
+  });
+
+  it('takes the points off before tax at the server rate, whatever the client claims', async () => {
+    // $7.00 less 300 points ($3.00) is $4.00, taxed at 10% = $0.40.
+    const priced = await priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor, { loyalty: loyalty(300) });
+    expect(priced).toMatchObject({ subtotal: 7, discountTotal: 3, taxTotal: 0.4, total: 4.4 });
+    expect(priced.loyaltyRedemption).toEqual({ customerId: 'cust-1', points: 300, discountCents: 300 });
+    // Earn base: $4.00 net of the redemption, no tax.
+    expect(priced.netSalesCents).toBe(400);
+  });
+
+  it('leaves tip and tax out of what loyalty earns on', async () => {
+    getSettings.mockResolvedValue({ ...ON, features: { loyalty: true, tips: true } });
+    const priced = await priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor, {
+      loyalty: loyalty(),
+      tip: { amountCents: 200 },
+    });
+    expect(priced).toMatchObject({ tip: 2, total: 9.7 });
+    expect(priced.loyaltyRedemption).toBeNull();
+    expect(priced.netSalesCents).toBe(700);
+  });
+
+  it('refuses points beyond the balance and points worth more than what is left', async () => {
+    await expect(priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor, { loyalty: loyalty(2000) })).rejects.toThrow('Not enough loyalty points');
+    getLoyaltyAccount.mockResolvedValue({ points: 100_000 });
+    await expect(priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor, { loyalty: loyalty(80_000) })).rejects.toThrow('worth more');
+  });
+
+  it('refuses a redemption when loyalty is off', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.1 });
+    await expect(priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor, { loyalty: loyalty(300) })).rejects.toThrow('not enabled');
+  });
+});
+

@@ -43,6 +43,21 @@ import {
   type NewGiftCard,
 } from './giftCardLedger';
 import { escapeLike } from './like';
+import {
+  LOYALTY_PROGRAM_SELECT,
+  loyaltyEventFor,
+  loyaltyEventPayload,
+  planLoyaltyChange,
+  toLoyaltyAccount,
+  toLoyaltyOrderTxn,
+  toLoyaltyProgram,
+  type LoyaltyAccount,
+  type LoyaltyBalance,
+  type LoyaltyOrderTxn,
+  type LoyaltyPointsChange,
+  type LoyaltyProgram,
+  type LoyaltyProgramInput,
+} from './loyaltyLedger';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
   DeliveryMark,
@@ -2422,6 +2437,151 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error listing gift cards:', error);
       throw new DatabaseError('Failed to list gift cards');
+    }
+  }
+
+  // ---- Loyalty (T-26). Rules live in loyaltyLedger.ts so both adapters agree. ----
+
+  async getLoyaltyProgram(): Promise<LoyaltyProgram | null> {
+    try {
+      const r = this.db.prepare(`${LOYALTY_PROGRAM_SELECT} WHERE is_active = 1 ORDER BY created_at LIMIT 1`).get() as DbRow | undefined;
+      return r ? toLoyaltyProgram(r) : null;
+    } catch (error) {
+      logger.error('Error reading loyalty program:', error);
+      throw new DatabaseError('Failed to read loyalty program');
+    }
+  }
+
+  /** One program per store: updates the active one, or creates it. */
+  async saveLoyaltyProgram(input: LoyaltyProgramInput): Promise<LoyaltyProgram> {
+    return this.giftCardTransaction('save loyalty program', () => {
+      const values = [input.name, input.description ?? null, input.pointsPerDollar, input.pointsRedemptionRate, input.minPointsRedemption, JSON.stringify(input.tiers)];
+      const existing = this.db.prepare('SELECT id FROM loyalty_programs WHERE is_active = 1 ORDER BY created_at LIMIT 1').get() as DbRow | undefined;
+      const id = existing ? String(existing.id) : crypto.randomUUID();
+      if (existing) {
+        this.db
+          .prepare(
+            `UPDATE loyalty_programs SET name = ?, description = ?, points_per_dollar = ?, points_redemption_rate = ?,
+               min_points_redemption = ?, tiers = ?, updated_at = ? WHERE id = ?`
+          )
+          .run(...values, Date.now(), id);
+      } else {
+        this.db
+          .prepare(
+            `INSERT INTO loyalty_programs (id, name, description, points_per_dollar, points_redemption_rate, min_points_redemption, tiers, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(id, ...values, Date.now(), Date.now());
+      }
+      return toLoyaltyProgram(this.db.prepare(`${LOYALTY_PROGRAM_SELECT} WHERE id = ?`).get(id) as DbRow);
+    });
+  }
+
+  async getLoyaltyAccount(customerId: string): Promise<LoyaltyAccount | null> {
+    try {
+      const r = this.db
+        .prepare(
+          `SELECT cl.customer_id, cl.program_id, cl.current_points, cl.lifetime_points, cl.current_tier, cl.last_earn_at AS last_earn_ms
+             FROM customer_loyalty cl JOIN loyalty_programs p ON p.id = cl.program_id
+            WHERE cl.customer_id = ? AND p.is_active = 1 ORDER BY p.created_at LIMIT 1`
+        )
+        .get(customerId) as DbRow | undefined;
+      return r ? toLoyaltyAccount(r) : null;
+    } catch (error) {
+      logger.error('Error reading loyalty account:', error);
+      throw new DatabaseError('Failed to read loyalty account');
+    }
+  }
+
+  /** Posts one signed change atomically (an immediate transaction), so a balance can never go negative. */
+  async applyLoyaltyPoints(change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
+    return this.giftCardTransaction('apply loyalty points', () => {
+      const programRow = this.db.prepare(`${LOYALTY_PROGRAM_SELECT} WHERE is_active = 1 ORDER BY created_at LIMIT 1`).get() as DbRow | undefined;
+      if (!programRow) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
+      const program = toLoyaltyProgram(programRow);
+      const now = Date.now();
+      this.db
+        .prepare('INSERT OR IGNORE INTO customer_loyalty (id, customer_id, program_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(crypto.randomUUID(), change.customerId, program.id, now, now);
+      const acct = this.db
+        .prepare('SELECT id, current_points, lifetime_points FROM customer_loyalty WHERE customer_id = ? AND program_id = ?')
+        .get(change.customerId, program.id) as DbRow;
+      const next = planLoyaltyChange(
+        program,
+        { points: Number(acct.current_points), lifetimePoints: Number(acct.lifetime_points) },
+        change
+      );
+      this.db
+        .prepare(
+          `UPDATE customer_loyalty SET current_points = ?, lifetime_points = ?,
+             tier_achieved_at = CASE WHEN current_tier <> ? THEN ? ELSE tier_achieved_at END,
+             current_tier = ?,
+             last_earn_at = CASE WHEN ? = 'earn' THEN ? ELSE last_earn_at END,
+             last_redeem_at = CASE WHEN ? = 'redeem' THEN ? ELSE last_redeem_at END,
+             updated_at = ?
+           WHERE id = ?`
+        )
+        .run(next.points, next.lifetimePoints, next.tier, now, next.tier, change.type, now, change.type, now, now, acct.id);
+      this.db
+        .prepare(
+          `INSERT INTO loyalty_transactions (id, customer_loyalty_id, order_id, transaction_type, points, description,
+             order_total_cents, discount_amount_cents, processed_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(crypto.randomUUID(), acct.id, change.orderId ?? null, change.type, change.points, change.description ?? null,
+          change.orderTotalCents ?? null, change.discountCents ?? null, change.actorId ?? null, now);
+      const balance: LoyaltyBalance = { programId: program.id, points: next.points, lifetimePoints: next.lifetimePoints, tier: next.tier };
+      const event = loyaltyEventFor(change.type);
+      if (event) this.insertOutboxEvent(event, loyaltyEventPayload(change, balance));
+      return balance;
+    });
+  }
+
+  async getLoyaltyOrderTransactions(orderId: string): Promise<LoyaltyOrderTxn[]> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT cl.customer_id, t.transaction_type, t.points, t.description
+             FROM loyalty_transactions t JOIN customer_loyalty cl ON cl.id = t.customer_loyalty_id
+            WHERE t.order_id = ? ORDER BY t.created_at`
+        )
+        .all(orderId) as DbRow[];
+      return rows.map(toLoyaltyOrderTxn);
+    } catch (error) {
+      logger.error('Error reading loyalty transactions:', error);
+      throw new DatabaseError('Failed to read loyalty transactions');
+    }
+  }
+
+  /** Accounts holding points whose last earn (or creation) is before `cutoffMs`. */
+  async listIdleLoyaltyAccounts(cutoffMs: number): Promise<Array<{ customerId: string; points: number }>> {
+    try {
+      const rows = this.db
+        .prepare('SELECT customer_id, current_points FROM customer_loyalty WHERE current_points > 0 AND COALESCE(last_earn_at, created_at) < ?')
+        .all(cutoffMs) as DbRow[];
+      return rows.map((row) => ({ customerId: String(row.customer_id), points: Number(row.current_points) }));
+    } catch (error) {
+      logger.error('Error listing idle loyalty accounts:', error);
+      throw new DatabaseError('Failed to list idle loyalty accounts');
+    }
+  }
+
+  async getExternalLoyaltyId(customerId: string): Promise<string | null> {
+    try {
+      const r = this.db.prepare('SELECT external_loyalty_id FROM customers WHERE id = ?').get(customerId) as DbRow | undefined;
+      return (r?.external_loyalty_id as string | null | undefined) ?? null;
+    } catch (error) {
+      logger.error('Error reading external loyalty id:', error);
+      throw new DatabaseError('Failed to read external loyalty id');
+    }
+  }
+
+  async setExternalLoyaltyId(customerId: string, externalId: string | null): Promise<boolean> {
+    try {
+      return this.db.prepare('UPDATE customers SET external_loyalty_id = ? WHERE id = ?').run(externalId, customerId).changes > 0;
+    } catch (error) {
+      logger.error('Error saving external loyalty id:', error);
+      throw new DatabaseError('Failed to save external loyalty id');
     }
   }
 

@@ -19,6 +19,8 @@ import {
 import { resolveTipCents, type TipRequest } from './tips';
 import { resolveOpenPrices, type OpenPriceLine } from './openPrice';
 import { GIFT_CARD_MAX_CENTS } from './giftCards';
+import { ValidationError } from '../utils/errors';
+import { loyaltyFor, type LoyaltyRequest } from '../loyalty';
 
 /**
  * Pricing a cart authoritatively, for every caller that needs a total.
@@ -89,6 +91,10 @@ export interface PricedCart {
   appliedDiscounts: ValidatedDiscount[];
   /** Lines sold at a cashier-entered price, for the sale's audit entry. */
   openPriceLines: OpenPriceLine[];
+  /** Points spent on this cart and what the server says they are worth; already inside `discountTotal`. */
+  loyaltyRedemption: { customerId: string; points: number; discountCents: number } | null;
+  /** Sales net of discounts, excluding tax, tip and gift cards sold: what loyalty earns on, in cents. */
+  netSalesCents: number;
 }
 
 interface TaxSettings {
@@ -108,7 +114,7 @@ export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales; serviceLines?: ServiceLine[] } = {}
+  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales; serviceLines?: ServiceLine[]; loyalty?: LoyaltyRequest } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -168,12 +174,22 @@ export async function priceCart(
     mayGrantManualDiscount: actor.mayGrantManualDiscount,
   });
 
+  // Points are worth what the program says, never what the client says; they come off before tax like any discount.
+  let loyaltyCents = 0;
+  if (options.loyalty?.redeemPoints) {
+    loyaltyCents = await loyaltyFor(settings, adapter).quote(options.loyalty.customerId, options.loyalty.redeemPoints);
+    const discountable = toCents(undiscounted.subtotal) - undiscounted.giftCardSoldCents - validated.totalCents;
+    if (loyaltyCents > discountable) {
+      throw new ValidationError('Those loyalty points are worth more than what is left to pay');
+    }
+  }
+
   const repriced = repriceOrder(lines, catalog, {
     taxRate,
     tax,
     giftCardCents,
     serviceLines,
-    requestedDiscount: toDollars(validated.totalCents),
+    requestedDiscount: toDollars(validated.totalCents + loyaltyCents),
   });
   // Tip base is total minus tax (the pre-tax amount in both modes), and not a gift card sold.
   const tipCents = resolveTipCents(
@@ -188,6 +204,11 @@ export async function priceCart(
     total: toDollars(toCents(repriced.total) + tipCents),
     appliedDiscounts: validated.discounts,
     openPriceLines,
+    loyaltyRedemption:
+      loyaltyCents > 0 && options.loyalty?.redeemPoints
+        ? { customerId: options.loyalty.customerId, points: options.loyalty.redeemPoints, discountCents: loyaltyCents }
+        : null,
+    netSalesCents: toCents(repriced.total) - toCents(repriced.taxTotal) - repriced.giftCardSoldCents,
   };
 }
 

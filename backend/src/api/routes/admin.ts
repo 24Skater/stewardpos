@@ -1,6 +1,7 @@
 import { tipConfigSchema } from '../../services/tips';
 import { openPriceConfigSchema } from '../../services/openPrice';
 import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
+import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -580,6 +581,9 @@ const updateSettingsSchema = z.object({
     .refine((config) => giftCardConfigSchema.safeParse(config ?? {}).success, {
       message: 'giftCardExpiryMonths must be a whole number of months from 1 to 120, or null for no expiry',
     })
+    .refine((config) => loyaltyConfigSchema.safeParse(config ?? {}).success, {
+      message: 'loyaltyPointsExpireMonths must be a whole number of months from 1 to 120, or null for no expiry',
+    })
     .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
       message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
     })
@@ -1094,6 +1098,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
       await pool.query('TRUNCATE TABLE invoice_payments, invoice_lines, invoices, invoice_counters CASCADE');
       // Cards go with the orders: a card left without its ledger would read as a zero balance.
       await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
+      // Points are earned on orders, so they go too: a balance with no history would be unexplainable.
+      await pool.query('TRUNCATE TABLE loyalty_transactions, customer_loyalty CASCADE');
       await pool.query('TRUNCATE TABLE order_items CASCADE');
       await pool.query('TRUNCATE TABLE orders CASCADE');
       await pool.query('TRUNCATE TABLE product_variants CASCADE');
@@ -1108,6 +1114,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM invoice_lines;
         DELETE FROM invoices;
         DELETE FROM invoice_counters;
+        DELETE FROM loyalty_transactions;
+        DELETE FROM customer_loyalty;
         DELETE FROM gift_card_ledger;
         DELETE FROM gift_cards;
         DELETE FROM order_items;
