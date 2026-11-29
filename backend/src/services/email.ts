@@ -15,6 +15,12 @@ import { decryptCredentials } from './credentialCrypto';
  */
 export type EmailStatus = 'sent' | 'failed' | 'logged';
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+  contentType: string;
+}
+
 export interface EmailMessage {
   to: string;
   subject: string;
@@ -24,6 +30,7 @@ export interface EmailMessage {
   template?: string;
   /** The body carries a secret (a gift card code): the console adapter must not write it to the server log. */
   sensitive?: boolean;
+  attachments?: EmailAttachment[];
 }
 
 export interface EmailResult {
@@ -128,6 +135,7 @@ async function sendViaSmtp(target: EmailTarget, message: EmailMessage): Promise<
     subject: message.subject,
     text: message.text,
     html: message.html,
+    attachments: message.attachments?.map((a) => ({ filename: a.filename, content: a.content, contentType: a.contentType })),
   });
   return {
     status: 'sent',
@@ -150,6 +158,10 @@ async function sendViaResend(target: EmailTarget, message: EmailMessage): Promis
       subject: message.subject,
       text: message.text,
       ...(message.html ? { html: message.html } : {}),
+      // Resend takes attachment bytes as base64.
+      ...(message.attachments?.length
+        ? { attachments: message.attachments.map((a) => ({ filename: a.filename, content: a.content.toString('base64') })) }
+        : {}),
     }),
   });
 
@@ -163,6 +175,11 @@ async function sendViaResend(target: EmailTarget, message: EmailMessage): Promis
   return { status: 'sent', detail: 'Accepted by Resend', ...(body?.id ? { messageId: body.id } : {}) };
 }
 
+function describeAttachments(attachments: EmailAttachment[] | undefined): string {
+  if (!attachments?.length) return '';
+  return ` | attachments: ${attachments.map((a) => `${a.filename} (${a.content.length} bytes)`).join(', ')}`;
+}
+
 async function deliver(target: EmailTarget, message: EmailMessage): Promise<EmailResult> {
   switch (target.adapter) {
     case 'smtp':
@@ -173,7 +190,7 @@ async function deliver(target: EmailTarget, message: EmailMessage): Promise<Emai
       return { status: 'failed', detail: 'Email is off' };
     default:
       logger.info(
-        `[email:console] To: ${message.to} | ${message.subject}${message.sensitive ? ' | body withheld' : `\n${message.text}`}`
+        `[email:console] To: ${message.to} | ${message.subject}${message.sensitive ? ' | body withheld' : `\n${message.text}`}${describeAttachments(message.attachments)}`
       );
       return {
         status: 'logged',

@@ -117,6 +117,8 @@ export type {
   SalesByDay,
   TaxByRate,
   GiftCardLiability,
+  ArAging,
+  ArAgingBuckets,
   SalesByLocation,
   SalesByRegisterResult,
   SalesSummary,

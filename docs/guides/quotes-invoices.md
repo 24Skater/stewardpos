@@ -1,6 +1,6 @@
 # Quotes and invoices
 
-Quotes are server-priced (see `documentPricing`): a line names a product or service and a quantity, and the server computes every price, tax and total. An invoice is the billable record that follows. This page covers the invoice API; the screens, PDF, email and aging report are later tasks.
+Quotes are server-priced (see `documentPricing`): a line names a product or service and a quantity, and the server computes every price, tax and total. An invoice is the billable record that follows. This page covers the invoice API, the PDF and email of quotes and invoices, and the receivables aging report. The screens are described under Screens below.
 
 Tax, payment terms and invoice rules differ by place: check your local rules before relying on the defaults here.
 
@@ -46,6 +46,19 @@ A payment is attached to a register only when the request names one with the sam
 ## Reading
 
 `GET /api/invoices?status=&customerId=&limit=&offset=` lists newest number first with `meta` (`total`, `limit`, `offset`, `hasMore`). `GET /api/invoices/:id` returns the lines, the payments and `balanceDue`.
+
+## PDF and email
+
+- `GET /api/invoices/:id/pdf` and `GET /api/quotes/:id/pdf` (`services` read) return `application/pdf` as an attachment named for the document number (`INV-000042.pdf`; quotes have no number of their own, so they use `Q-` plus the first eight characters of the id). The PDF shows the store logo, name and address from Settings, the dates, the customer, the lines, tax, payments and balance due, all from the stored cents.
+- Tax is shown as one line: invoices and quotes store a tax total, not a breakdown by rate. Check your local rules for what an invoice must show.
+- The logo is read only from an `/uploads/<folder>/<file>` URL, through the storage port (local disk or S3), which refuses anything but a single plain path segment. A missing, oversized (over 2 MB) or unsupported file (PDF embeds PNG and JPEG only) is skipped and the PDF renders without a logo.
+- `POST /api/invoices/:id/send` and `POST /api/quotes/:id/send` (`services` write, audited) email the PDF to the customer using the `invoice` or `quote` message template (edit them under message templates). The response is the document as the detail route returns it plus `emailStatus` (`sent`, `failed`, `logged` when no mail adapter is configured, or `suppressed` when the template is switched off).
+- A draft becomes `sent` only when `emailStatus` is `sent`. A failed, logged or suppressed email leaves it a draft. Re-sending a sent, part-paid or overdue invoice is allowed and never changes its status. A void invoice cannot be sent, and neither can a cancelled or rejected quote (409). A customer without an email address is a 422.
+- Quotes follow their own status model: a `draft` quote becomes `sent` on a delivered email; an accepted or completed quote can be re-sent unchanged.
+
+## Receivables aging
+
+`GET /api/reports/ar-aging?asOf=YYYY-MM-DD` (`reports` read; default today in the store's timezone) lists open invoices (sent, partly paid or overdue: not draft, void or paid; balance above zero; issued on or before `asOf`) in buckets by days past the due date: `current` (not yet due, or due today), `days1to30`, `days31to60`, `days61to90`, `days90plus`, in total and per customer, in dollars. Balances are today's balances: a payment recorded after `asOf` is already deducted. The report is the Receivables tab of the admin reports screen, as of the end of the selected period.
 
 ## Webhook events
 

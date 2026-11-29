@@ -88,6 +88,10 @@ export default defineConfig({
         'src/api/routes/invoices.ts': { statements: 95, branches: 80, functions: 100, lines: 95 },
         'src/services/invoices.ts': { statements: 95, branches: 85, functions: 100, lines: 95 },
         'src/adapters/db/invoices.ts': { statements: 100, branches: 90, functions: 100, lines: 100 },
+        'src/services/documentPdf.ts': { statements: 95, branches: 85, functions: 100, lines: 97 },
+        'src/services/documentSend.ts': { statements: 98, branches: 85, functions: 100, lines: 98 },
+        // openInvoiceFromRow runs only in the adapter suites (SQLite and Postgres), so a local run reads lower.
+        'src/adapters/db/arAging.ts': { statements: 95, branches: 65, functions: 80, lines: 95 },
         'src/services/giftCards.ts':{ statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/adapters/db/giftCardLedger.ts': { statements: 100, branches: 95, functions: 100, lines: 100 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },

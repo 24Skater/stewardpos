@@ -19,6 +19,7 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import { Pool, type PoolClient } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
@@ -2812,6 +2813,34 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error marking invoices overdue:', error);
       throw new DatabaseError('Failed to mark invoices overdue');
+    }
+  }
+
+  /** Draft to sent in one statement, so it cannot overwrite a payment's status. False when it was not a draft. */
+  async markInvoiceSent(id: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query("UPDATE invoices SET status = 'sent' WHERE id = $1 AND status = 'draft' RETURNING id", [id]);
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error marking invoice sent:', error);
+      throw new DatabaseError('Failed to mark invoice sent');
+    }
+  }
+
+  /** Open invoices (not void, not paid, balance above zero) issued by `asOf`, bucketed by days past due. */
+  async getArAging(asOf: string): Promise<ArAging> {
+    try {
+      const r = await this.pool.query(
+        `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.due_date::text AS due_date,
+                (i.total_cents - i.paid_cents) AS balance_cents
+         FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id
+         WHERE i.status NOT IN ('draft', 'void', 'paid') AND i.total_cents > i.paid_cents AND i.issue_date <= $1::date`,
+        [asOf]
+      );
+      return buildArAging(r.rows.map(openInvoiceFromRow), asOf);
+    } catch (error) {
+      logger.error('Error getting AR aging:', error);
+      throw new DatabaseError('Failed to get AR aging');
     }
   }
 

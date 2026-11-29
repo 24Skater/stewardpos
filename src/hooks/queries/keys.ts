@@ -71,6 +71,7 @@ export const queryKeys = {
       ['reports', 'sales', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     giftCardLiability: (range: { from?: string; to?: string }) =>
       ['reports', 'giftCardLiability', range.from ?? '', range.to ?? ''] as const,
+    arAging: (asOf: string) => ['reports', 'arAging', asOf] as const,
     taxByRate: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'taxByRate', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     registers: (range: { from?: string; to?: string } & ReportFilter) =>

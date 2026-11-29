@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { quotesApi, type ReportRangeQuery } from '@/lib/api';
-import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift } from 'lucide-react';
+import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift, Clock } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import ReportRangePicker from '@/components/ReportRangePicker';
 import SalesReport, { money } from '@/components/reports/SalesReport';
@@ -15,6 +15,7 @@ import CashierReport from '@/components/reports/CashierReport';
 import LossPreventionReport from '@/components/reports/LossPreventionReport';
 import TaxByRateReport from '@/components/reports/TaxByRateReport';
 import GiftCardLiabilityReport from '@/components/reports/GiftCardLiabilityReport';
+import ArAgingReport from '@/components/reports/ArAgingReport';
 import {
   useSalesReport,
   useRegisterReport,
@@ -22,6 +23,7 @@ import {
   useLossPreventionReport,
   useTaxByRateReport,
   useGiftCardLiabilityReport,
+  useArAgingReport,
   useSettings,
   useRegisters,
   useLocations,
@@ -85,6 +87,8 @@ export default function AdminReports() {
   // Liability is store-wide, so only the range applies, not the register or location narrowing.
   const giftCardsOn = useSettings().data?.features?.giftCards === true;
   const giftReport = useGiftCardLiabilityReport(range, giftCardsOn);
+  // Receivables are as of the period's end date; an open-ended range means today on the server.
+  const arAgingReport = useArAgingReport(range.to ?? '');
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -256,6 +260,10 @@ export default function AdminReports() {
               <Percent className="w-4 h-4" />
               Tax
             </TabsTrigger>
+            <TabsTrigger value="ar-aging" className="flex items-center gap-2">
+              <Clock className="w-4 h-4" />
+              Receivables
+            </TabsTrigger>
             {giftCardsOn && (
               <TabsTrigger value="gift-cards" className="flex items-center gap-2">
                 <Gift className="w-4 h-4" />
@@ -325,6 +333,14 @@ export default function AdminReports() {
               error={
                 taxReport.error ? getErrorMessage(taxReport.error, 'The report could not be loaded') : null
               }
+            />
+          </TabsContent>
+
+          <TabsContent value="ar-aging" className="space-y-6">
+            <ArAgingReport
+              data={arAgingReport.data ?? null}
+              loading={arAgingReport.isLoading}
+              error={arAgingReport.error ? getErrorMessage(arAgingReport.error, 'The report could not be loaded') : null}
             />
           </TabsContent>
 

@@ -2,6 +2,8 @@ import { ValidationError } from '../utils/errors';
 import { toCents, toDollars } from './pricing';
 import db from './database';
 import { liabilityToDollars } from './giftCards';
+import { storeToday } from './invoices';
+import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
   DrawerVarianceByRegister,
   NoSaleCount,
@@ -368,6 +370,31 @@ export async function getRegisterCapabilitySplit(
       orderCount: nonDrawerCapable.orderCount,
       net: toDollars(nonDrawerCapable.netCents),
     },
+  };
+}
+
+const toDollarBuckets = (b: BucketTotals): BucketTotals =>
+  Object.fromEntries(AGING_BUCKETS.map((k) => [k, toDollars(b[k])])) as BucketTotals;
+
+/**
+ * Accounts-receivable aging as of a date (default: today in the store's timezone), in dollars.
+ * Open invoices are bucketed by days past their due date; see `adapters/db/arAging`.
+ */
+export async function getArAging(asOf?: string) {
+  if (asOf !== undefined && (!DATE_ONLY.test(asOf) || Number.isNaN(Date.parse(`${asOf}T00:00:00Z`)))) {
+    throw new ValidationError('"asOf" must be a real date as YYYY-MM-DD');
+  }
+  const aging = await db.getAdapter().getArAging(asOf ?? (await storeToday()));
+  return {
+    asOf: aging.asOf,
+    buckets: toDollarBuckets(aging.buckets),
+    total: toDollars(aging.totalCents),
+    customers: aging.customers.map((c) => ({
+      customerId: c.customerId,
+      customerName: c.customerName,
+      buckets: toDollarBuckets(c.buckets),
+      total: toDollars(c.totalCents),
+    })),
   };
 }
 

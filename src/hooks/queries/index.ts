@@ -14,6 +14,7 @@ export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,
   useTaxByRateReport,
+  useArAgingReport,
   useGiftCardLiabilityReport,
   useRegisterReport,
   useCashierReport,

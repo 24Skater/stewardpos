@@ -44,6 +44,45 @@ describe('the console adapter', () => {
   });
 });
 
+describe('attachments', () => {
+  const PDF = Buffer.from('%PDF-1.3 secret-bytes');
+  const WITH_PDF = { ...MESSAGE, attachments: [{ filename: 'INV-1.pdf', content: PDF, contentType: 'application/pdf' }] };
+
+  it('names and sizes them in the console log without writing their bytes', async () => {
+    const { default: logger } = await import('../../utils/logger');
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => logger);
+    config.email.adapter = 'console';
+
+    expect((await sendEmail(WITH_PDF)).status).toBe('logged');
+
+    const line = String(info.mock.calls.at(-1)?.[0]);
+    expect(line).toContain(`INV-1.pdf (${PDF.length} bytes)`);
+    expect(line).not.toContain('secret-bytes');
+    info.mockRestore();
+  });
+
+  it('passes them to SMTP as buffers', async () => {
+    config.email.adapter = 'smtp';
+    config.email.smtp = { host: 'mail.example.com', port: 587, secure: false };
+
+    await sendEmail(WITH_PDF);
+
+    expect(sendMail.mock.calls[0][0].attachments).toEqual([{ filename: 'INV-1.pdf', content: PDF, contentType: 'application/pdf' }]);
+  });
+
+  it('passes them to Resend as base64', async () => {
+    config.email.adapter = 'resend';
+    config.email.resendApiKey = 'key';
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200 });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await sendEmail(WITH_PDF);
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.attachments).toEqual([{ filename: 'INV-1.pdf', content: PDF.toString('base64') }]);
+  });
+});
+
 describe('the SMTP adapter', () => {
   it('sends through the configured server', async () => {
     config.email.adapter = 'smtp';

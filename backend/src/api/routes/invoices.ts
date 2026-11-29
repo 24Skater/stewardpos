@@ -5,6 +5,7 @@ import { requirePermission } from '../middleware/authorize';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import db from '../../services/database';
 import * as invoices from '../../services/invoices';
+import * as documentSend from '../../services/documentSend';
 import { quoteItemSchema } from './quotes';
 import type { DocumentLine } from '../../services/documentPricing';
 
@@ -20,6 +21,8 @@ router.use(authenticate);
  * POST /api/invoices/from-quote    accept a quote: convert it, optionally returning a deposit due
  * POST /api/invoices/:id/payments  record a payment (integer cents)
  * POST /api/invoices/:id/void      void an invoice with no payments
+ * GET  /api/invoices/:id/pdf       the invoice as a PDF download
+ * POST /api/invoices/:id/send      email the PDF to the customer; draft becomes sent only if the email was sent
  *
  * Money in responses is dollars, like quotes. Requests carry cents.
  */
@@ -103,6 +106,17 @@ router.get('/:id', requirePermission('services', 'read'), async (req: AuthReques
   }
 });
 
+router.get('/:id/pdf', requirePermission('services', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const pdf = await documentSend.invoicePdf(parse(idSchema, req.params.id));
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+    res.send(pdf.buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.post('/', requirePermission('services', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = parse(createSchema, req.body);
@@ -155,6 +169,15 @@ router.post('/:id/void', requirePermission('services', 'write'), async (req: Aut
   try {
     const invoice = await invoices.voidInvoice(req, parse(idSchema, req.params.id));
     res.json({ success: true, data: invoices.invoiceToWire(invoice) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/:id/send', requirePermission('services', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const result = await documentSend.sendInvoice(req, parse(idSchema, req.params.id));
+    res.json({ success: true, data: documentSend.invoiceSendToWire(result) });
   } catch (error) {
     next(error);
   }
