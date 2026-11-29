@@ -196,6 +196,7 @@ describeSqlite('invoices on SQLite', () => {
     expect((await h.adapter.listInvoices({}, 2, 2)).invoices.map((i) => i.number)).toEqual([1]);
     expect((await h.adapter.listInvoices({ status: 'draft' }, 10, 0)).invoices.map((i) => i.id)).toEqual([b.id]);
     expect((await h.adapter.listInvoices({ status: 'void' }, 10, 0)).total).toBe(1);
+    expect((await h.adapter.listInvoices({ number: 2 }, 10, 0)).invoices.map((i) => i.number)).toEqual([2]);
     expect(await h.adapter.getInvoice('missing')).toBeNull();
   });
 

@@ -2562,6 +2562,7 @@ export class SQLiteAdapter {
       const params: unknown[] = [];
       if (filter.status) { where.push('i.status = ?'); params.push(filter.status); }
       if (filter.customerId) { where.push('i.customer_id = ?'); params.push(filter.customerId); }
+      if (filter.number) { where.push('i.number = ?'); params.push(filter.number); }
       const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
       const rows = this.db
         .prepare(`${INVOICE_SELECT}${clause} ORDER BY i.number DESC LIMIT ? OFFSET ?`)
