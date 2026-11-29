@@ -130,6 +130,8 @@ export interface RecordedInvoicePayment {
 export interface InvoiceListFilter {
   status?: InvoiceStatus;
   customerId?: string;
+  /** The integer shown as INV-000123. */
+  number?: number;
 }
 
 export const formatInvoiceNumber = (n: number): string => `INV-${String(n).padStart(6, '0')}`;

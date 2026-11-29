@@ -45,6 +45,7 @@ vi.mock('@/pages/admin/AdminRoles', () => ({ default: () => <p>page:AdminRoles</
 vi.mock('@/pages/admin/AdminAudit', () => ({ default: () => <p>page:AdminAudit</p> }));
 vi.mock('@/pages/admin/AdminComponents', () => ({ default: () => <p>page:AdminComponents</p> }));
 vi.mock('@/pages/admin/AdminQuotes', () => ({ default: () => <p>page:AdminQuotes</p> }));
+vi.mock('@/pages/admin/AdminInvoices', () => ({ default: () => <p>page:AdminInvoices</p> }));
 vi.mock('@/pages/admin/AdminApiKeys', () => ({ default: () => <p>page:AdminApiKeys</p> }));
 vi.mock('@/pages/admin/AdminReturns', () => ({ default: () => <p>page:AdminReturns</p> }));
 vi.mock('@/pages/admin/AdminReceipts', () => ({ default: () => <p>page:AdminReceipts</p> }));
@@ -92,6 +93,7 @@ describe('App routing', () => {
     ['/admin/customers', 'AdminCustomers'],
     ['/admin/services', 'AdminServices'],
     ['/admin/quotes', 'AdminQuotes'],
+    ['/admin/invoices', 'AdminInvoices'],
     ['/admin/settings', 'AdminSettings'],
     ['/admin/roles', 'AdminRoles'],
     ['/admin/audit', 'AdminAudit'],

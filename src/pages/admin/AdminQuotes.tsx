@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { quotesApi, type QuoteStatus } from '@/lib/api';
 import { Search, Eye, Send, CheckCircle, XCircle, Clock, FileText, DollarSign, Trash2 } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
+import QuoteFlowActions from '@/components/QuoteFlowActions';
 import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
 
@@ -454,6 +455,14 @@ export default function AdminQuotes() {
                       </div>
                     </div>
                   )}
+
+                  <QuoteFlowActions
+                    quote={selectedQuote}
+                    onChanged={async () => {
+                      await loadQuotes();
+                      setSelectedQuote(await quotesApi.get(selectedQuote.id));
+                    }}
+                  />
 
                   {/* Rejected/Cancelled states */}
                   {(selectedQuote.status === 'rejected' || selectedQuote.status === 'cancelled') && (

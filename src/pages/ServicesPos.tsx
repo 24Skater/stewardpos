@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import PhoneInput from '@/components/PhoneInput';
+import InvoiceCounterPayment from '@/components/InvoiceCounterPayment';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -293,6 +294,8 @@ interface ServiceField {
               )}
             </CardContent>
           </Card>
+
+          <InvoiceCounterPayment />
 
           {/* Search */}
           <div className="mb-4">

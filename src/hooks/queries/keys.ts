@@ -42,6 +42,11 @@ export const queryKeys = {
     effective: ['quickKeys', 'effective'] as const,
     grid: (registerId: string | null) => ['quickKeys', 'grid', registerId ?? 'all'] as const,
   },
+  invoices: {
+    all: ['invoices'] as const,
+    list: (status: string, limit: number, offset: number) => ['invoices', 'list', status, limit, offset] as const,
+    detail: (id: string) => ['invoices', 'detail', id] as const,
+  },
   giftCards: {
     all: ['giftCards'] as const,
     list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,
