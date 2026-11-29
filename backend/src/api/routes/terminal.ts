@@ -11,7 +11,7 @@ import {
 import db from '../../services/database';
 import { resolveTerminal } from '../../services/terminalGateway';
 import { recordChargeOutcome } from '../../services/paymentOutcome';
-import { priceCart, pricingActor, taxExemptionSchema } from '../../services/cartPricing';
+import { priceCart, pricingActor, taxExemptionSchema, modifierOptionIds, NOTES_MAX } from '../../services/cartPricing';
 import { toCents } from '../../services/pricing';
 import { getOpenShift } from '../../services/registerShifts';
 import { tipRequestSchema } from '../../services/tips';
@@ -60,7 +60,8 @@ const chargeSchema = z.object({
         productId: z.string(),
         variantId: z.string().optional(),
         quantity: z.number().int().min(1),
-        notes: z.string().optional(),
+        notes: z.string().max(NOTES_MAX).optional(),
+        modifierOptionIds: modifierOptionIds.optional(),
       })
     )
     .min(1, 'A card payment needs something to sell'),

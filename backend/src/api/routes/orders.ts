@@ -17,7 +17,13 @@ import {
   type ValidatedDiscount,
 } from '../../services/discountPricing';
 import { cardPortion, cashPortion, singleTender, validateTender } from '../../services/tender';
-import { priceCart as priceCartService, taxExemptionSchema, type CartLine } from '../../services/cartPricing';
+import {
+  priceCart as priceCartService,
+  taxExemptionSchema,
+  modifierOptionIds,
+  NOTES_MAX,
+  type CartLine,
+} from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
 
 const router = Router();
@@ -71,8 +77,9 @@ const orderItemSchema = z.object({
   lineTotal: z.number().min(0).optional(),
   notes: z.preprocess(
     (val) => (val === null || val === undefined || val === '' ? undefined : val),
-    z.string().optional()
+    z.string().max(NOTES_MAX).optional()
   ),
+  modifierOptionIds: modifierOptionIds.optional(),
 });
 
 /** A discount the register says it applied. Its value is resolved server-side. */
@@ -111,7 +118,8 @@ const quoteSchema = z.object({
           z.string().optional()
         ),
         quantity: z.number().int().min(1),
-        notes: z.string().optional(),
+        notes: z.string().max(NOTES_MAX).optional(),
+        modifierOptionIds: modifierOptionIds.optional(),
       })
     )
     .min(1),
