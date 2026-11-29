@@ -23,8 +23,8 @@ async function product(name: string, extra: Record<string, unknown> = {}): Promi
 async function register(): Promise<string> {
   registerSeq += 1;
   const { rows } = await h.query(
-    `INSERT INTO registers (location_id, name, register_number, display_code)
-     VALUES ($1, $2, $3, $4) RETURNING id`,
+    `INSERT INTO registers (org_id, location_id, name, register_number, display_code)
+     SELECT l.org_id, l.id, $2, $3, $4 FROM locations l WHERE l.id = $1 RETURNING id`,
     [MAIN_LOCATION, `${mark} till ${registerSeq}`, 900000 + registerSeq * 7 + Math.floor(Math.random() * 5000) * 100, `${mark}-${registerSeq}`.toUpperCase()]
   );
   registerIds.push(String(rows[0].id));
