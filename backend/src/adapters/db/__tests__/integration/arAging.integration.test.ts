@@ -55,6 +55,7 @@ describe('AR aging on Postgres', () => {
     const voided = await make(700, dueDaysAgo(5), {}, customerId);
     await h.adapter.voidInvoice(voided.id);
     await make(900, dueDaysAgo(5), { issueDate: '2005-08-01' }, customerId);
+    await make(800, dueDaysAgo(5), { status: 'draft' }, customerId); // not billed yet, so not a receivable
 
     const aging = await h.adapter.getArAging(AS_OF);
     const mine = aging.customers.find((c) => c.customerId === customerId);

@@ -58,7 +58,7 @@ A payment is attached to a register only when the request names one with the sam
 
 ## Receivables aging
 
-`GET /api/reports/ar-aging?asOf=YYYY-MM-DD` (`reports` read; default today in the store's timezone) lists open invoices (not void, not paid, balance above zero, issued on or before `asOf`) in buckets by days past the due date: `current` (not yet due, or due today), `days1to30`, `days31to60`, `days61to90`, `days90plus`, in total and per customer, in dollars. Balances are today's balances: a payment recorded after `asOf` is already deducted. The report is the Receivables tab of the admin reports screen, as of the end of the selected period.
+`GET /api/reports/ar-aging?asOf=YYYY-MM-DD` (`reports` read; default today in the store's timezone) lists open invoices (sent, partly paid or overdue: not draft, void or paid; balance above zero; issued on or before `asOf`) in buckets by days past the due date: `current` (not yet due, or due today), `days1to30`, `days31to60`, `days61to90`, `days90plus`, in total and per customer, in dollars. Balances are today's balances: a payment recorded after `asOf` is already deducted. The report is the Receivables tab of the admin reports screen, as of the end of the selected period.
 
 ## Webhook events
 

@@ -36,6 +36,7 @@ describeSqlite('AR aging and marking sent on SQLite', () => {
     const voided = await make(700, dueDaysAgo(5));
     await h.adapter.voidInvoice(voided.id);
     await make(900, dueDaysAgo(5), { issueDate: '2026-08-01' });
+    await make(800, dueDaysAgo(5), { status: 'draft' }); // not billed yet, so not a receivable
 
     const aging = await h.adapter.getArAging(AS_OF);
     expect(aging.buckets).toEqual({

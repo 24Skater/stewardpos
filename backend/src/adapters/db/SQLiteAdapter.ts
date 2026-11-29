@@ -2650,7 +2650,7 @@ export class SQLiteAdapter {
           `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.due_date,
                   (i.total_cents - i.paid_cents) AS balance_cents
            FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id
-           WHERE i.status NOT IN ('void', 'paid') AND i.total_cents > i.paid_cents AND i.issue_date <= ?`
+           WHERE i.status NOT IN ('draft', 'void', 'paid') AND i.total_cents > i.paid_cents AND i.issue_date <= ?`
         )
         .all(asOf) as DbRow[];
       return buildArAging(rows.map(openInvoiceFromRow), asOf);
