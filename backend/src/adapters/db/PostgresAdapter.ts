@@ -794,7 +794,11 @@ export class PostgresAdapter {
                   -- size, then colour - with sku as the tiebreak so two
                   -- otherwise-identical variants still sort stably.
                   ORDER BY pv.size, pv.color, pv.sku
-                ) FILTER (WHERE pv.id IS NOT NULL) as variants
+                ) FILTER (WHERE pv.id IS NOT NULL) as variants,
+                EXISTS (
+                  SELECT 1 FROM product_modifier_groups b JOIN modifier_groups g ON g.id = b.group_id
+                  WHERE b.product_id = p.id AND g.deleted_at IS NULL
+                ) AS has_modifiers
          FROM products p
          LEFT JOIN product_variants pv ON p.id = pv.product_id
          ${where}
@@ -814,6 +818,7 @@ export class PostgresAdapter {
         taxClassId: row.tax_class_id ?? null,
         soldOut: row.sold_out === true,
         ...openPriceFields(row),
+        hasModifiers: row.has_modifiers === true,
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),

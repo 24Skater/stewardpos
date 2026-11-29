@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { adminApi, receiptsApi } from '@/lib/api';
+import type { OrderItemModifier } from '@/lib/api';
 import { Mail, Printer } from "lucide-react";
 import Barcode from '@/components/Barcode';
 import { printReceipt } from '@/lib/print-receipt';
@@ -33,6 +34,8 @@ interface CartItem {
   quantity: number;
   size?: string;
   color?: string;
+  notes?: string;
+  modifiers?: OrderItemModifier[];
 }
 
 interface ReceiptDialogProps {
@@ -190,6 +193,14 @@ export default function ReceiptDialog({
                   <p className="item-details text-xs text-gray-500 ml-2">
                     {[item.size, item.color].filter(Boolean).join(' / ')}
                   </p>
+                )}
+                {item.modifiers?.map((m, i) => (
+                  <p key={`${m.optionId ?? m.name}-${i}`} className="item-details text-xs text-gray-500 ml-2">
+                    + {m.name}
+                  </p>
+                ))}
+                {item.notes && (
+                  <p className="item-details text-xs text-gray-500 ml-2 italic">Note: {item.notes}</p>
                 )}
               </div>
             )) : (

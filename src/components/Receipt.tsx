@@ -84,6 +84,12 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
                 {item.size && `Size: ${item.size}`} {item.color && `Color: ${item.color}`}
               </div>
             )}
+            {item.modifiers?.map((m, i) => (
+              <div key={`${m.optionId ?? m.name}-${i}`} className="text-xs text-gray-600 ml-2">
+                + {m.name}
+                {m.priceDelta !== 0 && ` (${m.priceDelta > 0 ? '+' : '-'}$${Math.abs(m.priceDelta).toFixed(2)})`}
+              </div>
+            ))}
             <div className="text-xs text-gray-600 ml-2">
               {item.quantity} × ${item.unitPrice.toFixed(2)}
               {item.lineDiscount > 0 && ` (−$${item.lineDiscount.toFixed(2)})`}

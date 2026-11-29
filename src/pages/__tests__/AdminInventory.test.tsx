@@ -27,6 +27,10 @@ vi.mock('@/lib/api', async (importOriginal) => ({
   categoriesApi: m.categories,
   adminApi: m.admin,
   uploadApi: m.upload,
+  modifiersApi: {
+    groups: { list: async () => [] },
+    product: { groups: async () => [], setGroups: vi.fn(), setSoldOut: vi.fn() },
+  },
 }));
 
 vi.mock('@/lib/auth', async (importOriginal) => ({

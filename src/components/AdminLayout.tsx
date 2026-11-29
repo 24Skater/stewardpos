@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent, LayoutGrid} from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal} from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -58,6 +58,7 @@ const navItems = [
   { path: '/admin/services', label: 'Services', icon: Briefcase },
   { path: '/admin/quotes', label: 'Quotes', icon: FileCheck },
   { path: '/admin/tax', label: 'Tax', icon: Percent },
+  { path: '/admin/modifiers', label: 'Modifiers', icon: SlidersHorizontal },
   { path: '/admin/settings', label: 'Settings', icon: Settings },
   { path: '/admin/roles', label: 'Roles & Users', icon: Shield },
   { path: '/admin/components', label: 'Components', icon: Code },

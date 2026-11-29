@@ -83,6 +83,19 @@ describeSqlite('modifier CRUD on SQLite', () => {
     expect(await h.adapter.setProductModifierGroups(productId, [])).toEqual([]);
   });
 
+  it('flags products with groups in the catalog list', async () => {
+    const { productId } = await seedProduct(h.adapter, 'Latte');
+    const g = await h.adapter.createModifierGroup(GROUP);
+    const flag = async () => (await h.adapter.getAllProducts()).products.find((p) => p.id === productId)?.hasModifiers;
+    expect(await flag()).toBe(false);
+    await h.adapter.setProductModifierGroups(productId, [
+      { groupId: g.id, sortOrder: 0, overrideMin: null, overrideMax: null, overrideIsRequired: null },
+    ]);
+    expect(await flag()).toBe(true);
+    await h.adapter.deleteModifierGroup(g.id);
+    expect(await flag()).toBe(false);
+  });
+
   it('flags a product sold out', async () => {
     const { productId } = await seedProduct(h.adapter, 'Scone');
     expect(await h.adapter.setProductSoldOut(productId, true)).toBe(true);

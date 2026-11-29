@@ -1,15 +1,15 @@
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { CartItem, Product } from "@/lib/api";
+import { lineKeyOf } from "@/lib/register-math";
 import { Minus, Plus, Trash2, ShoppingBag } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 
 interface CartProps {
   items: (CartItem & { product: Product })[];
-  // `openPriceCents` tells apart two lines of one open-price product rung at different prices.
-  onUpdateQuantity: (productId: string, variantId: string, change: number, openPriceCents?: number) => void;
-  onRemoveItem: (productId: string, variantId: string, openPriceCents?: number) => void;
+  onUpdateQuantity: (lineKey: string, change: number) => void;
+  onRemoveItem: (lineKey: string) => void;
   onCheckout: () => void;
 }
 
@@ -42,8 +42,9 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
           <div className="space-y-3">
             {items.map((item) => {
               const variant = item.product.variants.find(v => v.id === item.variantId);
+              const lineKey = lineKeyOf(item);
               return (
-                <Card key={`${item.productId}-${item.variantId}-${item.openPriceCents ?? ''}`} className="p-3 bg-secondary/30 border-border">
+                <Card key={lineKey} className="p-3 bg-secondary/30 border-border">
                   <div className="flex items-start gap-3">
                     <div className="flex-1 min-w-0">
                       <h4 className="font-medium text-sm text-foreground truncate">
@@ -56,6 +57,15 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                           {variant.color && `Color: ${variant.color}`}
                         </p>
                       )}
+                      {item.modifiers?.map((m) => (
+                        <p key={m.optionId ?? m.name} className="text-xs text-muted-foreground mt-0.5">
+                          {m.name}
+                          {m.priceDelta !== 0 && ` (${m.priceDelta > 0 ? '+' : '-'}$${Math.abs(m.priceDelta).toFixed(2)})`}
+                        </p>
+                      ))}
+                      {item.notes && (
+                        <p className="text-xs text-muted-foreground mt-0.5 italic">Note: {item.notes}</p>
+                      )}
                       <p className="text-sm font-semibold text-primary mt-1">
                         ${item.price.toFixed(2)}
                       </p>
@@ -64,7 +74,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive shrink-0"
-                      onClick={() => onRemoveItem(item.productId, item.variantId, item.openPriceCents)}
+                      onClick={() => onRemoveItem(lineKey)}
                       aria-label={`Remove ${item.nameSnapshot ?? item.product?.name ?? 'item'} from the order`}
                     >
                       <Trash2 className="w-4 h-4" aria-hidden="true" />
@@ -75,7 +85,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="outline"
                       size="icon"
                       className="h-8 w-8 border-border"
-                      onClick={() => onUpdateQuantity(item.productId, item.variantId, -1, item.openPriceCents)}
+                      onClick={() => onUpdateQuantity(lineKey, -1)}
                       aria-label={`Decrease quantity of ${item.nameSnapshot ?? item.product?.name ?? 'item'}`}
                     >
                       <Minus className="w-3 h-3" aria-hidden="true" />
@@ -87,7 +97,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="outline"
                       size="icon"
                       className="h-8 w-8 border-border"
-                      onClick={() => onUpdateQuantity(item.productId, item.variantId, 1, item.openPriceCents)}
+                      onClick={() => onUpdateQuantity(lineKey, 1)}
                       aria-label={`Increase quantity of ${item.nameSnapshot ?? item.product?.name ?? 'item'}`}
                     >
                       <Plus className="w-3 h-3" aria-hidden="true" />
