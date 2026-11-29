@@ -1,6 +1,6 @@
 # Quotes and invoices
 
-Quotes are server-priced (see `documentPricing`): a line names a product or service and a quantity, and the server computes every price, tax and total. An invoice is the billable record that follows. This page covers the invoice API, the PDF and email of quotes and invoices, and the receivables aging report. The screens are a separate task.
+Quotes are server-priced (see `documentPricing`): a line names a product or service and a quantity, and the server computes every price, tax and total. An invoice is the billable record that follows. This page covers the invoice API, the PDF and email of quotes and invoices, and the receivables aging report. The screens are described under Screens below.
 
 Tax, payment terms and invoice rules differ by place: check your local rules before relying on the defaults here.
 
