@@ -7,6 +7,7 @@ import { partialUpdate } from '../../utils/zod';
 import db from '../../services/database';
 import { priceDocument } from '../../services/documentPricing';
 import { NOTES_MAX, modifierOptionIds } from '../../services/cartPricing';
+import * as documentSend from '../../services/documentSend';
 import logger from '../../utils/logger';
 
 const router = Router();
@@ -24,6 +25,8 @@ router.use(authenticate);
  * PUT    /api/quotes/:id          - Update quote
  * PUT    /api/quotes/:id/status   - Update quote status
  * DELETE /api/quotes/:id          - Delete quote
+ * GET    /api/quotes/:id/pdf      - The quote as a PDF download
+ * POST   /api/quotes/:id/send     - Email the PDF; draft becomes sent only if the email was sent
  */
 
 // Validation schemas
@@ -150,6 +153,17 @@ router.get('/:id', requirePermission('services', 'read'), async (req: AuthReques
   }
 });
 
+router.get('/:id/pdf', requirePermission('services', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const pdf = await documentSend.quotePdf(req.params.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+    res.send(pdf.buffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
 /**
  * POST /api/quotes
  * Create new quote (service order)
@@ -234,6 +248,15 @@ router.put('/:id/status', requirePermission('services', 'write'), async (req: Au
     } else {
       next(error);
     }
+  }
+});
+
+router.post('/:id/send', requirePermission('services', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { quote, emailStatus } = await documentSend.sendQuote(req, req.params.id);
+    res.json({ success: true, data: { ...quote, emailStatus } });
+  } catch (error) {
+    next(error);
   }
 });
 

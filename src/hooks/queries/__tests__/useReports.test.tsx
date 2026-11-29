@@ -23,6 +23,7 @@ vi.mock('@/lib/api', () => ({
       })
     ),
     salesByCashier: vi.fn(() => Promise.resolve([])),
+    arAging: vi.fn(() => Promise.resolve({ asOf: '2026-06-30', buckets: {}, total: 0, customers: [] })),
     salesByLocation: vi.fn(() => Promise.resolve([])),
     drawerVarianceByRegister: vi.fn(() => Promise.resolve([])),
     noSaleCounts: vi.fn(() => Promise.resolve([])),
@@ -34,6 +35,7 @@ const { reportsApi } = await import('@/lib/api');
 const {
   useRegisterReport,
   useCashierReport,
+  useArAgingReport,
   useLossPreventionReport,
   useRegisterHourly,
 } = await import('../useReports');
@@ -185,5 +187,19 @@ describe('useRegisterHourly', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(reportsApi.registerHourly).toHaveBeenCalledWith({ from: '2026-08-01', registerId: 'r1' });
+  });
+});
+
+describe('useArAgingReport', () => {
+  it('asks for the date given and for the server default when there is none', async () => {
+    const { Wrapper } = wrapper();
+
+    const dated = renderHook(() => useArAgingReport('2026-06-30'), { wrapper: Wrapper });
+    await waitFor(() => expect(dated.result.current.isSuccess).toBe(true));
+    expect(reportsApi.arAging).toHaveBeenCalledWith('2026-06-30');
+
+    const open = renderHook(() => useArAgingReport(''), { wrapper: Wrapper });
+    await waitFor(() => expect(open.result.current.isSuccess).toBe(true));
+    expect(reportsApi.arAging).toHaveBeenLastCalledWith(undefined);
   });
 });

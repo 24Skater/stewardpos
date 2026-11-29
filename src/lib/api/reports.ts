@@ -84,6 +84,24 @@ export interface GiftCardLiability {
   adjusted: number;
 }
 
+/** The aging buckets of open invoices, by days past the due date, in dollars. */
+export interface ArAgingBuckets {
+  current: number;
+  days1to30: number;
+  days31to60: number;
+  days61to90: number;
+  days90plus: number;
+}
+
+/** Accounts receivable aging as of a date, in total and per customer. */
+export interface ArAging {
+  /** `YYYY-MM-DD`. */
+  asOf: string;
+  buckets: ArAgingBuckets;
+  total: number;
+  customers: Array<{ customerId: string | null; customerName: string | null; buckets: ArAgingBuckets; total: number }>;
+}
+
 export interface TopProduct {
   productId: string;
   /** The name as sold, so a later rename cannot rewrite an old report. */
@@ -247,6 +265,9 @@ export const reportsApi = {
 
   giftCardLiability: (range?: ReportRangeQuery) =>
     apiClient.get<GiftCardLiability>(`/api/reports/gift-card-liability${qs(range)}`),
+
+  arAging: (asOf?: string) =>
+    apiClient.get<ArAging>(`/api/reports/ar-aging${qs(asOf ? { asOf } : undefined)}`),
 
   topProducts: (query?: TopProductsQuery) =>
     apiClient.get<TopProduct[]>(`/api/reports/top-products${qs(query)}`),

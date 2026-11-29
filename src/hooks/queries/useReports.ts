@@ -58,6 +58,15 @@ export function useTaxByRateReport(range: ReportRangeQuery) {
   });
 }
 
+/** Open invoices by days past due, as of a date (empty means today on the server). */
+export function useArAgingReport(asOf: string) {
+  return useQuery({
+    queryKey: queryKeys.reports.arAging(asOf),
+    queryFn: () => reportsApi.arAging(asOf || undefined),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
 /** Gift card liability: outstanding at the range end and the movement within it. */
 export function useGiftCardLiabilityReport(range: ReportRangeQuery, enabled = true) {
   return useQuery({
