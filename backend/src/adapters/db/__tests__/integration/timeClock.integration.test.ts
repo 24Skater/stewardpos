@@ -18,7 +18,8 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  // Entries, breaks and edits go with their users.
+  // Hours block a user delete, so remove them first (breaks and edits go with their entries).
+  await h.query('DELETE FROM time_entries WHERE user_id = ANY($1::uuid[])', [userIds]);
   await h.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
   await h.close();
 });
@@ -90,7 +91,7 @@ describe('time clock on Postgres', () => {
     expect(closed[0].breaks[0].endAt).toBe(T0 + 16 * HOUR);
   });
 
-  it('deleting a user removes their hours and clears an editor reference', async () => {
+  it('refuses to delete a user with hours and clears an editor reference', async () => {
     const fay = await user('fay');
     const boss = await user('boss2');
     const entry = (await clockIn(fay, T0))!;
@@ -101,7 +102,7 @@ describe('time clock on Postgres', () => {
     await h.query('DELETE FROM users WHERE id = $1', [boss]);
     const edit = await h.query('SELECT editor_id FROM time_entry_edits WHERE entry_id = $1', [entry.id]);
     expect(edit.rows[0].editor_id).toBeNull();
-    await h.query('DELETE FROM users WHERE id = $1', [fay]);
-    expect(await h.adapter.getTimeEntry(entry.id)).toBeNull();
+    await expect(h.query('DELETE FROM users WHERE id = $1', [fay])).rejects.toThrow();
+    expect(await h.adapter.getTimeEntry(entry.id)).not.toBeNull();
   });
 });

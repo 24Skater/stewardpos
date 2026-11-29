@@ -3,13 +3,13 @@
 -- All instants are TIMESTAMPTZ (UTC). "Which day or week" is decided at read time in the store's
 -- timezone, never stored.
 --
--- Deleting a user deletes their hours (CASCADE), so a user delete and the admin data reset keep
--- working; deactivating a user keeps them. The editor and supervisor on an edit are SET NULL so a
+-- Hours are payroll records: a user with hours cannot be deleted (deactivate them instead), like a
+-- user with sales. The admin data reset deletes time entries before users. The editor and supervisor on an edit are SET NULL so a
 -- departed manager never blocks anything. The till shift link is SET NULL for the same reason.
 CREATE TABLE IF NOT EXISTS time_entries (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   org_id UUID NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001',
-  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id),
   clock_in_at TIMESTAMPTZ NOT NULL,
   clock_out_at TIMESTAMPTZ,
   register_shift_id UUID REFERENCES register_shifts(id) ON DELETE SET NULL,

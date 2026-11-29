@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS time_entries (
   id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   org_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001',
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
   clock_in_at INTEGER NOT NULL,
   clock_out_at INTEGER,
   register_shift_id TEXT REFERENCES register_shifts(id) ON DELETE SET NULL,

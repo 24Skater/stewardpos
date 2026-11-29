@@ -127,7 +127,7 @@ describeSqlite('time clock on SQLite', () => {
     expect(await h.adapter.getOpenTimeEntry(bob)).not.toBeNull();
   });
 
-  it('keeps working after the user is deleted: their hours go with them, an editor reference is cleared', async () => {
+  it('keeps a user with hours (payroll records) and clears a deleted editor reference', async () => {
     const ann = await seedUser(h.adapter, 'ann@example.com');
     const boss = await seedUser(h.adapter, 'boss@example.com');
     const entry = (await clockIn(ann))!;
@@ -137,7 +137,7 @@ describeSqlite('time clock on SQLite', () => {
     });
     expect(await h.adapter.deleteUser(boss)).toBe(true);
     expect(h.db.prepare('SELECT editor_id FROM time_entry_edits WHERE entry_id = ?').get(entry.id)).toEqual({ editor_id: null });
-    expect(await h.adapter.deleteUser(ann)).toBe(true);
-    expect(await h.adapter.getTimeEntry(entry.id)).toBeNull();
+    await expect(h.adapter.deleteUser(ann)).rejects.toThrow();
+    expect(await h.adapter.getTimeEntry(entry.id)).not.toBeNull();
   });
 });
