@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { describeSqlite, useFreshSqlite, seedProduct } from './sqliteHarness';
 import { ConflictError, NotFoundError, ValidationError } from '../../../utils/errors';
 

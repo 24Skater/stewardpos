@@ -117,7 +117,7 @@ describe('purchase orders (Postgres)', () => {
     expect(await stock()).toEqual(before);
   });
 
-  it('lists by status and vendor and replaces a draft's lines', async () => {
+  it("lists by status and vendor and replaces a draft's lines", async () => {
     const po = await sentOrder(1);
     const listed = await h.adapter.listPurchaseOrders({ status: 'sent', vendorId: po.vendorId }, 10, 0);
     expect(listed.purchaseOrders.map((p) => p.id)).toEqual([po.id]);
