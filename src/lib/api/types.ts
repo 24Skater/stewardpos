@@ -92,10 +92,19 @@ export interface Category {
   icon?: string;
 }
 
+/** One named choice on a variant, e.g. { type: 'Flavor', value: 'Mint' }. */
+export interface VariantOption {
+  type: string;
+  value: string;
+  sortOrder?: number;
+}
+
 export interface ProductVariant {
   id: string;
   size?: string;
   color?: string;
+  /** Generic option set; older servers omit it, so read through {@link variantOptions}. */
+  options?: VariantOption[];
   priceOverride?: number;
   priceDelta?: number;
   sku?: string;
@@ -168,6 +177,35 @@ export function calculateVariantPrice(basePrice: number, variant: ProductVariant
     return variant.priceOverride;
   }
   return basePrice + (variant.priceDelta || 0);
+}
+
+/** A variant's options, falling back to its legacy size/color when the server sent none. */
+export function variantOptions(variant: ProductVariant): VariantOption[] {
+  if (variant.options && variant.options.length > 0) return variant.options;
+  const legacy: VariantOption[] = [];
+  if (variant.size) legacy.push({ type: 'Size', value: variant.size, sortOrder: 0 });
+  if (variant.color) legacy.push({ type: 'Color', value: variant.color, sortOrder: 1 });
+  return legacy;
+}
+
+export interface OptionTypeChoices {
+  name: string;
+  sortOrder: number;
+  values: string[];
+}
+
+/** The option types a product offers across its enabled variants, in sort order, with their values. */
+export function optionTypes(variants: ProductVariant[]): OptionTypeChoices[] {
+  const byName = new Map<string, OptionTypeChoices>();
+  for (const v of variants.filter((x) => x.enabled)) {
+    for (const o of variantOptions(v)) {
+      const entry = byName.get(o.type) ?? { name: o.type, sortOrder: o.sortOrder ?? 0, values: [] };
+      entry.sortOrder = Math.min(entry.sortOrder, o.sortOrder ?? 0);
+      if (!entry.values.includes(o.value)) entry.values.push(o.value);
+      byName.set(o.type, entry);
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
 }
 
 // ===== Cart (client-only) =====

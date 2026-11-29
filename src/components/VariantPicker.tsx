@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { calculateVariantPrice, type Product, type ProductVariant } from "@/lib/api";
+import { calculateVariantPrice, optionTypes, variantOptions, type Product, type ProductVariant } from "@/lib/api";
 import { Badge } from "@/components/ui/badge";
 import { ShoppingCart } from "lucide-react";
 
@@ -12,26 +12,27 @@ interface VariantPickerProps {
   onAddToCart: (productId: string, variantId: string) => void;
 }
 
+type Selection = Record<string, string>;
+
+const selectionOf = (v: ProductVariant): Selection =>
+  Object.fromEntries(variantOptions(v).map((o) => [o.type, o.value]));
+
+const agreement = (v: ProductVariant, sel: Selection) =>
+  variantOptions(v).filter((o) => sel[o.type] === o.value).length;
+
 export default function VariantPicker({ product, open, onClose, onAddToCart }: VariantPickerProps) {
-  const [selectedSize, setSelectedSize] = useState<string | undefined>();
-  const [selectedColor, setSelectedColor] = useState<string | undefined>();
+  const [selected, setSelected] = useState<Selection>({});
 
-  const sizes = [...new Set(product.variants.filter(v => v.enabled && v.size).map(v => v.size as string))];
-  const colors = [...new Set(product.variants.filter(v => v.enabled && v.color).map(v => v.color as string))];
-
-  // Auto-select defaults when only one option exists
-  useEffect(() => {
-    if (sizes.length === 1 && !selectedSize) setSelectedSize(sizes[0]);
-    if (colors.length === 1 && !selectedColor) setSelectedColor(colors[0]);
-  }, [product.id, open, sizes.length, colors.length]);
+  const types = optionTypes(product.variants);
+  const enabled = product.variants.filter((v) => v.enabled);
 
   // Auto-add and close when there's no real choice or only one enabled in-stock variant
   useEffect(() => {
     if (!open) return;
-    const enabledInStock = product.variants.filter(v => v.enabled && v.stock > 0);
-    const noChoice = sizes.length <= 1 && colors.length <= 1;
+    const enabledInStock = enabled.filter((v) => v.stock > 0);
+    const noChoice = types.every((t) => t.values.length <= 1);
     if (enabledInStock.length === 1 || noChoice) {
-      const first = (enabledInStock[0] ?? product.variants.find(v => v.enabled));
+      const first = enabledInStock[0] ?? enabled[0];
       if (first) {
         onAddToCart(product.id, first.id);
         onClose();
@@ -39,34 +40,33 @@ export default function VariantPicker({ product, open, onClose, onAddToCart }: V
     }
   }, [open, product.id]);
 
-  // When there are multiple options, default to the first valid enabled variant so the Add button works
+  // Default to the first in-stock variant so the Add button works straight away
   useEffect(() => {
     if (!open) return;
-    // If we already have a valid combination, do nothing
-    const alreadyValid = product.variants.some(v => v.enabled &&
-      (sizes.length === 0 || v.size === selectedSize) &&
-      (colors.length === 0 || v.color === selectedColor)
-    );
-    if (alreadyValid) return;
-
-    const first = product.variants.find(v => v.enabled && v.stock > 0) || product.variants.find(v => v.enabled);
-    if (first) {
-      if (first.size) setSelectedSize(first.size);
-      if (first.color) setSelectedColor(first.color);
-    }
+    const first = enabled.find((v) => v.stock > 0) ?? enabled[0];
+    if (first) setSelected(selectionOf(first));
   }, [open, product.id]);
 
-  // Find matching variant based on current selections
-  const matchingVariant = product.variants.find(v => {
-    if (!v.enabled) return false;
-    if (sizes.length > 1 && !selectedSize) return false; // require size when multiple
-    if (colors.length > 1 && !selectedColor) return false; // require color when multiple
-    if (sizes.length > 0 && selectedSize && v.size !== selectedSize) return false;
-    if (colors.length > 0 && selectedColor && v.color !== selectedColor) return false;
-    return true;
+  const matchingVariant = enabled.find((v) => {
+    const own = selectionOf(v);
+    return types.every((t) => own[t.name] !== undefined && own[t.name] === selected[t.name]);
   });
 
-  const displayPrice = matchingVariant 
+  // Picking a value that no variant offers alongside the other current picks moves the
+  // others to the closest variant that does have it.
+  const choose = (type: string, value: string) => {
+    const next = { ...selected, [type]: value };
+    const exact = enabled.some((v) => types.every((t) => selectionOf(v)[t.name] === next[t.name]));
+    if (exact) return setSelected(next);
+    const candidates = enabled.filter((v) => selectionOf(v)[type] === value);
+    const best = candidates.reduce<ProductVariant | undefined>(
+      (a, b) => (!a || agreement(b, next) > agreement(a, next) ? b : a),
+      undefined
+    );
+    setSelected(best ? selectionOf(best) : next);
+  };
+
+  const displayPrice = matchingVariant
     ? calculateVariantPrice(product.basePrice, matchingVariant)
     : product.basePrice;
 
@@ -94,65 +94,24 @@ export default function VariantPicker({ product, open, onClose, onAddToCart }: V
             <p className="text-3xl font-bold text-primary">${displayPrice.toFixed(2)}</p>
           </div>
 
-          {/* Size Selection */}
-          {sizes.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-foreground">Size</p>
-              <div className="flex flex-wrap gap-2">
-                {sizes.map(size => (
+          {/* One group per option type, in sort order */}
+          {types.map((type) => (
+            <div key={type.name} className="space-y-2">
+              <p className="text-sm font-medium text-foreground">{type.name}</p>
+              <div className="flex flex-wrap gap-2" role="group" aria-label={type.name}>
+                {type.values.map((value) => (
                   <Button
-                    key={size}
-                    variant={selectedSize === size ? "default" : "outline"}
-                    onClick={() => {
-                      setSelectedSize(size);
-                      // Ensure a valid color for this size if needed
-                      if (colors.length > 0) {
-                        const validForSize = product.variants.filter(v => v.enabled && v.size === size);
-                        const stillValid = selectedColor && validForSize.some(v => v.color === selectedColor);
-                        if (!stillValid) {
-                          const fallback = validForSize.find(v => v.color)?.color as string | undefined;
-                          if (fallback) setSelectedColor(fallback);
-                        }
-                      }
-                    }}
+                    key={value}
+                    variant={selected[type.name] === value ? "default" : "outline"}
+                    onClick={() => choose(type.name, value)}
                     className="min-w-[60px]"
                   >
-                    {size}
+                    {value}
                   </Button>
                 ))}
               </div>
             </div>
-          )}
-
-          {/* Color Selection */}
-          {colors.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-foreground">Color</p>
-              <div className="flex flex-wrap gap-2">
-                {colors.map(color => (
-                  <Button
-                    key={color}
-                    variant={selectedColor === color ? "default" : "outline"}
-                    onClick={() => {
-                      setSelectedColor(color);
-                      // Ensure a valid size for this color if needed
-                      if (sizes.length > 0) {
-                        const validForColor = product.variants.filter(v => v.enabled && v.color === color);
-                        const stillValid = selectedSize && validForColor.some(v => v.size === selectedSize);
-                        if (!stillValid) {
-                          const fallback = validForColor.find(v => v.size)?.size as string | undefined;
-                          if (fallback) setSelectedSize(fallback);
-                        }
-                      }
-                    }}
-                    className="min-w-[80px]"
-                  >
-                    {color}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
+          ))}
 
           {/* Stock Info */}
           {matchingVariant && (
