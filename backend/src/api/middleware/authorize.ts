@@ -35,6 +35,9 @@ export const PERMISSION_RESOURCES = [
   // and tax rates — a store manager who should be able to rename Register 2 has
   // no business reading the Square secret to do it.
   'registers',
+  // Hours worked. Reading is everyone's hours (anyone can read their own without it);
+  // write is supervised edits of punches.
+  'timeclock',
 ] as const;
 
 export type PermissionResource = (typeof PERMISSION_RESOURCES)[number];
@@ -44,6 +47,11 @@ export type PermissionAction = 'read' | 'write' | 'delete';
 /** True when the user holds a role flagged as the admin archetype. */
 function isAdmin(roles: AuthRole[]): boolean {
   return roles.some((role) => role.systemRole === 'admin');
+}
+
+/** Whether any of the roles carries the permission (admins included, unlike the raw grant check). */
+export function hasPermission(roles: AuthRole[], resource: PermissionResource, action: PermissionAction): boolean {
+  return isAdmin(roles) || grants(roles, resource, action);
 }
 
 function grants(roles: AuthRole[], resource: PermissionResource, action: PermissionAction): boolean {

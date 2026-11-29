@@ -12,3 +12,10 @@ Tier: sonnet. Review: Y (permissions, privacy). Branch: feat/T-28-time-clock. De
 
 ## Tests
 Double clock-in refused; edit without reason refused; Standard user sees only own hours; overtime flag.
+
+## Implementation notes
+
+- Pre-step: the task file asks for none.
+- Migration is 051 (not 043); the time clock runs behind `features.timeClock`.
+- Punch routes authenticate with the register token plus the PIN (no user session), like signing on to a till. Reading own hours needs only a session; everyone's hours need `timeclock:read`; edits need `timeclock:write`, a reason and a supervisor PIN (an override grant of action `time_edit`, minted and spent in the same request). A person cannot approve their own hours.
+- Added `auto_closed` to `time_entries` and a stale-punch job; a user with hours cannot be deleted (no CASCADE: hours are payroll records), deactivate instead.

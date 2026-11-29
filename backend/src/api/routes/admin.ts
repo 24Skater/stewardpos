@@ -1,5 +1,6 @@
 import { tipConfigSchema } from '../../services/tips';
 import { openPriceConfigSchema } from '../../services/openPrice';
+import { timeClockConfigSchema } from '../../services/timeClock';
 import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
 import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
@@ -587,6 +588,9 @@ const updateSettingsSchema = z.object({
     .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
       message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
     })
+    .refine((config) => timeClockConfigSchema.safeParse(config ?? {}).success, {
+      message: 'overtimeHoursPerWeek must be a positive number of hours (or null) and timeClockMaxShiftHours a whole number from 1 to 48',
+    })
     .refine((config) => openPriceConfigSchema.safeParse(config ?? {}).success, {
       message: 'openPriceMinCents and openPriceMaxCents must be whole cents of at least 1, with the minimum no higher than the maximum',
     }),
@@ -1095,6 +1099,7 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
       const pool = (adapter as any).pool;
       // Invoices first: TRUNCATE orders CASCADE would otherwise empty invoice_payments alone and leave
       // invoices claiming payments they no longer have.
+      await pool.query('TRUNCATE TABLE time_entry_edits, time_breaks, time_entries CASCADE');
       await pool.query('TRUNCATE TABLE invoice_payments, invoice_lines, invoices, invoice_counters CASCADE');
       // Cards go with the orders: a card left without its ledger would read as a zero balance.
       await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
@@ -1110,6 +1115,9 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     } else if (adapterType === 'sqlite') {
       const sqliteDb = (adapter as any).db;
       sqliteDb.exec(`
+        DELETE FROM time_entry_edits;
+        DELETE FROM time_breaks;
+        DELETE FROM time_entries;
         DELETE FROM invoice_payments;
         DELETE FROM invoice_lines;
         DELETE FROM invoices;

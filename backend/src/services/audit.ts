@@ -37,6 +37,7 @@ export type AuditEntity =
   | 'register_credential'
   | 'register_shift'
   | 'register_override'
+  | 'time_entry'
   // A card payment that took money without becoming a sale. Refunding or
   // dismissing one is money moving on somebody's authority, so it is attributed
   // like every other such action.

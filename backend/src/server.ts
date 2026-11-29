@@ -9,6 +9,7 @@ import { startJob } from './services/jobs';
 import { runDeliveries } from './services/webhookDelivery';
 import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
 import { expireLoyaltyPoints, LOYALTY_EXPIRY_SWEEP_MS } from './loyalty';
+import { sweepStaleEntries, TIME_CLOCK_SWEEP_MS } from './services/timeClock';
 import { markOverdue, INVOICE_OVERDUE_SWEEP_MS } from './services/invoices';
 
 const WEBHOOK_JOB_INTERVAL_MS = 15_000;
@@ -60,6 +61,10 @@ const startServer = async () => {
     });
     startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, async () => {
       await markOverdue();
+    });
+
+    startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, async () => {
+      await sweepStaleEntries();
     });
 
     app.listen(PORT, HOST, () => {

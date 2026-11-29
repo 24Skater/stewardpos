@@ -46,6 +46,7 @@ const MODULE_HINTS: Partial<Record<keyof RolePermissions, string>> = {
   orders: 'Ringing sales, receipts, and the card terminal',
   returns: 'Refunds and restocking',
   discounts: 'Discount types, promo codes, and employee entitlements',
+  timeclock: 'Everyone\'s hours and edits to clock-in times (anyone can see their own)',
   exports: 'Downloading data extracts',
   users: 'Staff accounts and roles',
   settings: 'Store configuration and audit log',
