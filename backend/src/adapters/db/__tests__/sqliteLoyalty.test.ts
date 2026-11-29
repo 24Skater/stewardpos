@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { describeSqlite, seedUser, useFreshSqlite } from './sqliteHarness';
-import { ConflictError, ValidationError } from '../../../utils/errors';
+import { ConflictError } from '../../../utils/errors';
 
 const PROGRAM = {
   name: 'Points',
