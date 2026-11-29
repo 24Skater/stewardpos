@@ -26,8 +26,18 @@ router.use(authenticate);
  */
 
 // Validation schemas
+// Generic option set, e.g. [{ type: 'Flavor', value: 'Mint' }]. size/color stay accepted as shorthand for Size/Color.
+const optionsSchema = z
+  .array(z.object({ type: z.string().trim().min(1).max(50), value: z.string().trim().min(1).max(50) }))
+  .max(10)
+  .refine((o) => new Set(o.map((x) => x.type.toLowerCase())).size === o.length, {
+    message: 'Option types must be unique',
+  })
+  .optional();
+
 const variantSchema = z.object({
   size: z.string().optional(),
+  options: optionsSchema,
   color: z.string().optional(),
   priceOverride: z.number().optional(),
   priceDelta: z.number().optional(),
@@ -342,6 +352,7 @@ router.delete('/:id', requirePermission('inventory', 'delete'), async (req: Auth
 
 const createVariantSchema = z.object({
   size: z.string().optional(),
+  options: optionsSchema,
   color: z.string().optional(),
   priceOverride: z.number().min(0).optional(),
   priceDelta: z.number().optional(),

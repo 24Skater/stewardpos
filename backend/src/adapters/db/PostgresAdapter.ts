@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
+import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import { DatabaseError, ValidationError } from '../../utils/errors';
 import {
   DbRow,
@@ -224,13 +225,46 @@ export function mapPaymentRow(row: DbRow): DbRow {
 }
 
 
+/** Upsert each option's type (per product) and the variant's value for it. */
+async function writeVariantOptions(
+  q: { query: Pool['query'] },
+  productId: string,
+  variantId: string,
+  options: VariantOptionInput[]
+): Promise<void> {
+  for (const option of options) {
+    const type = await q.query(
+      `INSERT INTO variant_option_types (product_id, name, sort_order)
+       VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM variant_option_types WHERE product_id = $1))
+       ON CONFLICT (product_id, name) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+      [productId, option.type]
+    );
+    await q.query(
+      `INSERT INTO variant_option_values (variant_id, type_id, value) VALUES ($1, $2, $3)
+       ON CONFLICT (variant_id, type_id) DO UPDATE SET value = EXCLUDED.value`,
+      [variantId, type.rows[0].id, option.value]
+    );
+  }
+}
+
+async function readVariantOptions(q: { query: Pool['query'] }, variantId: string): Promise<VariantOptionRow[]> {
+  const result = await q.query(
+    `SELECT t.name AS type, ov.value, t.sort_order AS "sortOrder"
+     FROM variant_option_values ov JOIN variant_option_types t ON t.id = ov.type_id
+     WHERE ov.variant_id = $1 ORDER BY t.sort_order, t.name`,
+    [variantId]
+  );
+  return result.rows as VariantOptionRow[];
+}
 
 /** Turn a `product_variants` row into the camelCase DTO the API publishes. */
-export function mapVariantRow(row: DbRow): DbRow {
+export function mapVariantRow(row: DbRow, options: VariantOptionRow[] = []): DbRow {
   return {
     id: row.id,
     size: row.size,
     color: row.color,
+    options,
     priceOverride: centsToDollarsOrNull(row.price_override_cents),
     priceDelta: centsToDollarsOrNull(row.price_delta_cents),
     sku: row.sku,
@@ -743,7 +777,15 @@ export class PostgresAdapter {
                     'barcode', pv.barcode,
                     'stock', pv.stock,
                     'enabled', pv.enabled,
-                    'lowStockThreshold', pv.low_stock_threshold
+                    'lowStockThreshold', pv.low_stock_threshold,
+                    'options', (
+                      SELECT COALESCE(json_agg(json_build_object(
+                               'type', t.name, 'value', ov.value, 'sortOrder', t.sort_order)
+                             ORDER BY t.sort_order, t.name), '[]'::json)
+                      FROM variant_option_values ov
+                      JOIN variant_option_types t ON t.id = ov.type_id
+                      WHERE ov.variant_id = pv.id
+                    )
                   )
                   -- Deterministic, because json_agg has no inherent order and
                   -- an UPDATE moves a row in the heap: without this a product's
@@ -799,7 +841,15 @@ export class PostgresAdapter {
                     'barcode', pv.barcode,
                     'stock', pv.stock,
                     'enabled', pv.enabled,
-                    'lowStockThreshold', pv.low_stock_threshold
+                    'lowStockThreshold', pv.low_stock_threshold,
+                    'options', (
+                      SELECT COALESCE(json_agg(json_build_object(
+                               'type', t.name, 'value', ov.value, 'sortOrder', t.sort_order)
+                             ORDER BY t.sort_order, t.name), '[]'::json)
+                      FROM variant_option_values ov
+                      JOIN variant_option_types t ON t.id = ov.type_id
+                      WHERE ov.variant_id = pv.id
+                    )
                   )
                   -- Deterministic, because json_agg has no inherent order and
                   -- an UPDATE moves a row in the heap: without this a product's
@@ -875,6 +925,7 @@ export class PostgresAdapter {
       const variants = [];
       if (Array.isArray(product.variants) && product.variants.length > 0) {
         for (const variant of product.variants) {
+          const normalized = normalizeVariantOptions(variant);
           const variantResult = await client.query(
             `INSERT INTO product_variants 
              (product_id, size, color, price_override_cents, price_delta_cents, sku, barcode, stock, enabled)
@@ -882,8 +933,8 @@ export class PostgresAdapter {
              RETURNING *`,
             [
               newProduct.id,
-              variant.size,
-              variant.color,
+              normalized.size,
+              normalized.color,
               toCentsOrNull(variant.priceOverride),
               toCentsOrNull(variant.priceDelta),
               variant.sku,
@@ -892,7 +943,9 @@ export class PostgresAdapter {
               variant.enabled !== false,
             ]
           );
-          variants.push(mapVariantRow(variantResult.rows[0]));
+          const created = variantResult.rows[0];
+          await writeVariantOptions(client, newProduct.id, created.id, normalized.options);
+          variants.push(mapVariantRow(created, await readVariantOptions(client, created.id)));
         }
       }
 
@@ -5948,7 +6001,6 @@ export class PostgresAdapter {
     }
   }
 
-
   // ===== Product variants =====
 
   /**
@@ -5964,6 +6016,7 @@ export class PostgresAdapter {
       const product = await this.pool.query('SELECT id FROM products WHERE id = $1', [productId]);
       if (product.rows.length === 0) return null;
 
+      const normalized = normalizeVariantOptions(variant);
       const result = await this.pool.query(
         `INSERT INTO product_variants
          (product_id, size, color, price_override_cents, price_delta_cents, sku, barcode, stock, enabled,
@@ -5972,8 +6025,8 @@ export class PostgresAdapter {
          RETURNING *`,
         [
           productId,
-          variant.size ?? null,
-          variant.color ?? null,
+          normalized.size,
+          normalized.color,
           toCentsOrNull(variant.priceOverride),
           toCentsOrNull(variant.priceDelta),
           variant.sku ?? null,
@@ -5983,7 +6036,8 @@ export class PostgresAdapter {
           variant.lowStockThreshold ?? null,
         ]
       );
-      return mapVariantRow(result.rows[0]);
+      await writeVariantOptions(this.pool, productId, result.rows[0].id, normalized.options);
+      return mapVariantRow(result.rows[0], await readVariantOptions(this.pool, result.rows[0].id));
     } catch (error) {
       logger.error('Error creating variant:', error);
       throw new DatabaseError('Failed to create variant');
@@ -6004,6 +6058,7 @@ export class PostgresAdapter {
     variant: Record<string, unknown>
   ): Promise<DbRow | null> {
     try {
+      const normalized = normalizeVariantOptions(variant);
       const result = await this.pool.query(
         `UPDATE product_variants
          SET size = COALESCE($3, size),
@@ -6026,8 +6081,8 @@ export class PostgresAdapter {
         [
           variantId,
           productId,
-          variant.size ?? null,
-          variant.color ?? null,
+          normalized.size,
+          normalized.color,
           toCentsOrNull(variant.priceOverride),
           toCentsOrNull(variant.priceDelta),
           variant.sku ?? null,
@@ -6038,7 +6093,9 @@ export class PostgresAdapter {
           'lowStockThreshold' in variant && variant.lowStockThreshold === null,
         ]
       );
-      return result.rows[0] ? mapVariantRow(result.rows[0]) : null;
+      if (!result.rows[0]) return null;
+      await writeVariantOptions(this.pool, productId, variantId, normalized.options);
+      return mapVariantRow(result.rows[0], await readVariantOptions(this.pool, variantId));
     } catch (error) {
       logger.error('Error updating variant:', error);
       throw new DatabaseError('Failed to update variant');

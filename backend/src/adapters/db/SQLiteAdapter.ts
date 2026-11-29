@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import logger from '../../utils/logger';
 import { DatabaseError, ValidationError } from '../../utils/errors';
 import { escapeLike } from './like';
+import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
   DeliveryMark,
   DueDelivery,
@@ -272,11 +273,12 @@ export function mapPaymentRow(row: DbRow): DbRow {
 
 
 /** Turn a `product_variants` row into the camelCase DTO the API publishes. */
-export function mapVariantRow(row: DbRow): DbRow {
+export function mapVariantRow(row: DbRow, options: VariantOptionRow[] = []): DbRow {
   return {
     id: row.id,
     size: row.size,
     color: row.color,
+    options,
     priceOverride: centsToDollarsOrNull(row.price_override_cents),
     priceDelta: centsToDollarsOrNull(row.price_delta_cents),
     sku: row.sku,
@@ -674,7 +676,7 @@ export class SQLiteAdapter {
           taxClassId: product.tax_class_id ?? null,
           soldOut: product.sold_out === 1,
           ...openPriceFields(product),
-          variants: variants.map(mapVariantRow),
+          variants: variants.map((v) => mapVariantRow(v, this.readVariantOptions(String(v.id)))),
           createdAt: product.created_at,
           updatedAt: product.updated_at,
         };
@@ -718,7 +720,7 @@ export class SQLiteAdapter {
         soldOut: product.sold_out === 1,
         modifierGroups: await this.listProductModifierGroups(id),
         ...openPriceFields(product),
-        variants: variants.map(mapVariantRow),
+        variants: variants.map((v) => mapVariantRow(v, this.readVariantOptions(String(v.id)))),
         createdAt: product.created_at,
         updatedAt: product.updated_at,
       };
@@ -765,6 +767,7 @@ export class SQLiteAdapter {
       const variants = [];
       if (Array.isArray(product.variants) && product.variants.length > 0) {
         for (const variant of product.variants) {
+          const normalized = normalizeVariantOptions(variant);
           const variantResult = this.db
             .prepare(
               `INSERT INTO product_variants 
@@ -773,8 +776,8 @@ export class SQLiteAdapter {
             )
             .run(
               createdProduct.id,
-              variant.size,
-              variant.color,
+              normalized.size,
+              normalized.color,
               toCentsOrNull(variant.priceOverride),
               toCentsOrNull(variant.priceDelta),
               variant.sku,
@@ -787,7 +790,8 @@ export class SQLiteAdapter {
             .prepare('SELECT * FROM product_variants WHERE rowid = ?')
             .get(variantResult.lastInsertRowid) as any;
 
-          variants.push(mapVariantRow(createdVariant));
+          this.writeVariantOptions(createdProduct.id, createdVariant.id, normalized.options);
+          variants.push(mapVariantRow(createdVariant, this.readVariantOptions(createdVariant.id)));
         }
       }
 
@@ -5747,6 +5751,36 @@ export class SQLiteAdapter {
 
   // ===== Product variants =====
 
+  /** See the Postgres adapter: upsert each option's type (per product) and the variant's value. */
+  private writeVariantOptions(productId: string, variantId: string, options: VariantOptionInput[]): void {
+    for (const option of options) {
+      const type = this.db
+        .prepare(
+          `INSERT INTO variant_option_types (product_id, name, sort_order)
+           VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM variant_option_types WHERE product_id = ?))
+           ON CONFLICT (product_id, name) DO UPDATE SET name = excluded.name
+           RETURNING id`
+        )
+        .get(productId, option.type, productId) as { id: string };
+      this.db
+        .prepare(
+          `INSERT INTO variant_option_values (variant_id, type_id, value) VALUES (?, ?, ?)
+           ON CONFLICT (variant_id, type_id) DO UPDATE SET value = excluded.value`
+        )
+        .run(variantId, type.id, option.value);
+    }
+  }
+
+  private readVariantOptions(variantId: string): VariantOptionRow[] {
+    return this.db
+      .prepare(
+        `SELECT t.name AS type, ov.value, t.sort_order AS sortOrder
+         FROM variant_option_values ov JOIN variant_option_types t ON t.id = ov.type_id
+         WHERE ov.variant_id = ? ORDER BY t.sort_order, t.name`
+      )
+      .all(variantId) as VariantOptionRow[];
+  }
+
   /** See the Postgres adapter for why these exist. */
   async createVariant(productId: string, variant: Record<string, unknown>): Promise<DbRow | null> {
     try {
@@ -5754,6 +5788,7 @@ export class SQLiteAdapter {
       if (!product) return null;
 
       const id = crypto.randomUUID();
+      const normalized = normalizeVariantOptions(variant);
       this.db
         .prepare(
           `INSERT INTO product_variants
@@ -5762,15 +5797,17 @@ export class SQLiteAdapter {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
-          id, productId, variant.size ?? null, variant.color ?? null,
+          id, productId, normalized.size, normalized.color,
           toCentsOrNull(variant.priceOverride), toCentsOrNull(variant.priceDelta),
           variant.sku ?? null, variant.barcode ?? null,
           variant.stock ?? 0, variant.enabled !== false ? 1 : 0,
           variant.lowStockThreshold ?? null
         );
 
+      this.writeVariantOptions(productId, id, normalized.options);
       return mapVariantRow(
-        this.db.prepare('SELECT * FROM product_variants WHERE id = ?').get(id) as DbRow
+        this.db.prepare('SELECT * FROM product_variants WHERE id = ?').get(id) as DbRow,
+        this.readVariantOptions(id)
       );
     } catch (error) {
       logger.error('Error creating variant:', error);
@@ -5784,6 +5821,7 @@ export class SQLiteAdapter {
     variant: Record<string, unknown>
   ): Promise<DbRow | null> {
     try {
+      const normalized = normalizeVariantOptions(variant);
       const result = this.db
         .prepare(
           `UPDATE product_variants
@@ -5803,7 +5841,7 @@ export class SQLiteAdapter {
            WHERE id = ? AND product_id = ?`
         )
         .run(
-          variant.size ?? null, variant.color ?? null,
+          normalized.size, normalized.color,
           toCentsOrNull(variant.priceOverride), toCentsOrNull(variant.priceDelta),
           variant.sku ?? null, variant.barcode ?? null,
           variant.stock ?? null,
@@ -5814,8 +5852,10 @@ export class SQLiteAdapter {
         );
 
       if (result.changes === 0) return null;
+      this.writeVariantOptions(productId, variantId, normalized.options);
       return mapVariantRow(
-        this.db.prepare('SELECT * FROM product_variants WHERE id = ?').get(variantId) as DbRow
+        this.db.prepare('SELECT * FROM product_variants WHERE id = ?').get(variantId) as DbRow,
+        this.readVariantOptions(variantId)
       );
     } catch (error) {
       logger.error('Error updating variant:', error);

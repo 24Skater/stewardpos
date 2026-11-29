@@ -83,6 +83,7 @@ export default defineConfig({
         'src/services/tender.ts': { statements: 100, branches: 93, functions: 100, lines: 100 },
         'src/services/returnPricing.ts': { statements: 96, branches: 86, functions: 100, lines: 98 },
         'src/services/reports.ts': { statements: 97, branches: 95, functions: 100, lines: 97 },
+        'src/adapters/db/variantOptions.ts': { statements: 100, branches: 90, functions: 100, lines: 100 },
         'src/services/pins.ts': { statements: 94, branches: 84, functions: 100, lines: 96 },
       },
     },
