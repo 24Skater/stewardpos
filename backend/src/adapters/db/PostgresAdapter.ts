@@ -1,8 +1,19 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
-import { DatabaseError, ValidationError } from '../../utils/errors';
+import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
+import {
+  assertCovers,
+  assertPositiveCents,
+  assertSpendable,
+  giftCardEventPayload,
+  type GiftCard,
+  type GiftCardLedgerKind,
+  type GiftCardRedemption,
+  type GiftCardRef,
+  type NewGiftCard,
+} from './giftCardLedger';
 import {
   DbRow,
   asRows,
@@ -575,6 +586,57 @@ async function insertOutboxEvent(
      WHERE active AND org_id = $2 AND events ? $3`,
     [ev.rows[0].id, ev.rows[0].org_id, type]
   );
+}
+
+const GIFT_CARD_SELECT = `SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
+  COALESCE((SELECT SUM(amount_cents) FROM gift_card_ledger WHERE gift_card_id = c.id), 0) AS balance_cents
+  FROM gift_cards c`;
+
+function toGiftCardRef(r: DbRow): GiftCardRef {
+  return {
+    id: r.id,
+    last4: r.last4,
+    status: r.status,
+    expiresAt: r.expires_at === null ? null : new Date(r.expires_at).getTime(),
+  };
+}
+
+function toGiftCard(r: DbRow): GiftCard {
+  // SUM of a BIGINT comes back from node-pg as a string.
+  return { ...toGiftCardRef(r), balanceCents: Number(r.balance_cents), createdAt: new Date(r.created_at).getTime() };
+}
+
+// The helpers below run on the caller's client, inside its transaction.
+
+/** Takes the row lock; a concurrent writer on the same card waits here until we commit. */
+async function lockGiftCard(client: PoolClient, id: string): Promise<GiftCardRef> {
+  const r = await client.query('SELECT id, last4, status, expires_at FROM gift_cards WHERE id = $1 FOR UPDATE', [id]);
+  if (r.rows.length === 0) throw new NotFoundError('Gift card');
+  return toGiftCardRef(r.rows[0]);
+}
+
+/** Read after the lock, as its own statement, so it sees everything committed before the lock was granted. */
+async function giftCardLedgerSum(client: PoolClient, id: string): Promise<number> {
+  const r = await client.query('SELECT COALESCE(SUM(amount_cents), 0) AS balance FROM gift_card_ledger WHERE gift_card_id = $1', [id]);
+  return Number(r.rows[0].balance);
+}
+
+async function insertGiftCardLedger(
+  client: PoolClient,
+  id: string,
+  kind: GiftCardLedgerKind,
+  amountCents: number,
+  orderId: string | null,
+  actorId: string | null
+): Promise<void> {
+  await client.query(
+    'INSERT INTO gift_card_ledger (gift_card_id, kind, amount_cents, order_id, actor_id) VALUES ($1, $2, $3, $4, $5)',
+    [id, kind, amountCents, orderId, actorId]
+  );
+}
+
+async function readGiftCard(client: PoolClient, id: string): Promise<GiftCard> {
+  return toGiftCard((await client.query(`${GIFT_CARD_SELECT} WHERE c.id = $1`, [id])).rows[0]);
 }
 
 export class PostgresAdapter {
@@ -2290,6 +2352,131 @@ export class PostgresAdapter {
   async close(): Promise<void> {
     await this.pool.end();
     logger.info('PostgreSQL connection pool closed');
+  }
+
+  // ===== Gift cards =====
+  // The balance is always the ledger sum. Every write locks the card row (FOR UPDATE) and only then
+  // reads the sum, so two concurrent redemptions queue on the lock and the second sees the first's row.
+
+  private async inTransaction<T>(what: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof AppError) throw error;
+      logger.error(`Error in ${what}:`, error);
+      throw new DatabaseError(`Failed to ${what}`);
+    } finally {
+      client.release();
+    }
+  }
+
+  async getGiftCard(id: string): Promise<GiftCard | null> {
+    try {
+      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.id = $1`, [id]);
+      return r.rows[0] ? toGiftCard(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading gift card:', error);
+      throw new DatabaseError('Failed to read gift card');
+    }
+  }
+
+  async findGiftCardByHash(codeHash: string): Promise<GiftCard | null> {
+    try {
+      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.code_hash = $1`, [codeHash]);
+      return r.rows[0] ? toGiftCard(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error finding gift card:', error);
+      throw new DatabaseError('Failed to find gift card');
+    }
+  }
+
+  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+    assertPositiveCents(input.amountCents);
+    return this.inTransaction('issue gift card', async (client) => {
+      const ins = await client.query(
+        'INSERT INTO gift_cards (code_hash, last4, expires_at) VALUES ($1, $2, $3) RETURNING id',
+        [input.codeHash, input.last4, input.expiresAt === null ? null : new Date(input.expiresAt)]
+      );
+      const id = ins.rows[0].id as string;
+      await insertGiftCardLedger(client, id, 'issue', input.amountCents, null, input.actorId);
+      const card = await readGiftCard(client, id);
+      await insertOutboxEvent(client, 'gift_card.issued', giftCardEventPayload(card, { amountCents: input.amountCents }));
+      return card;
+    });
+  }
+
+  async reloadGiftCard(id: string, amountCents: number, actorId: string | null, nowMs: number): Promise<GiftCard> {
+    assertPositiveCents(amountCents);
+    return this.inTransaction('reload gift card', async (client) => {
+      assertSpendable(await lockGiftCard(client, id), nowMs);
+      await insertGiftCardLedger(client, id, 'reload', amountCents, null, actorId);
+      return readGiftCard(client, id);
+    });
+  }
+
+  /**
+   * Redeem on the caller's client, so checkout can do it inside the order transaction (T-20): the
+   * redemption then commits or rolls back with the sale. Locks the card row, re-reads the balance
+   * and refuses to go below zero.
+   */
+  async redeemGiftCardTx(client: PoolClient, input: GiftCardRedemption): Promise<GiftCard> {
+    assertPositiveCents(input.amountCents);
+    assertSpendable(await lockGiftCard(client, input.cardId), input.nowMs);
+    assertCovers(await giftCardLedgerSum(client, input.cardId), input.amountCents);
+    await insertGiftCardLedger(client, input.cardId, 'redeem', -input.amountCents, input.orderId, input.actorId);
+    const card = await readGiftCard(client, input.cardId);
+    await insertOutboxEvent(
+      client,
+      'gift_card.redeemed',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId })
+    );
+    return card;
+  }
+
+  async redeemGiftCard(input: GiftCardRedemption): Promise<GiftCard> {
+    return this.inTransaction('redeem gift card', (client) => this.redeemGiftCardTx(client, input));
+  }
+
+  /** Only a card nobody has redeemed against; writes a `void` row for what is left. */
+  async voidGiftCard(id: string, actorId: string | null): Promise<GiftCard> {
+    return this.inTransaction('void gift card', async (client) => {
+      const ref = await lockGiftCard(client, id);
+      if (ref.status !== 'active') throw new ConflictError(`This gift card is ${ref.status}`, 'GIFT_CARD_NOT_ACTIVE');
+      const redeemed = await client.query(
+        "SELECT 1 FROM gift_card_ledger WHERE gift_card_id = $1 AND kind = 'redeem' LIMIT 1",
+        [id]
+      );
+      if (redeemed.rows.length > 0) {
+        throw new ConflictError('A gift card that has been redeemed cannot be voided', 'GIFT_CARD_REDEEMED');
+      }
+      const balance = await giftCardLedgerSum(client, id);
+      if (balance > 0) await insertGiftCardLedger(client, id, 'void', -balance, null, actorId);
+      await client.query("UPDATE gift_cards SET status = 'void' WHERE id = $1", [id]);
+      const card = await readGiftCard(client, id);
+      await insertOutboxEvent(client, 'gift_card.voided', giftCardEventPayload(card, { voidedCents: balance }));
+      return card;
+    });
+  }
+
+  /** Writes an `expire` row for the remaining balance of every active card past its date. */
+  async expireGiftCards(nowMs: number): Promise<number> {
+    return this.inTransaction('expire gift cards', async (client) => {
+      const due = await client.query(
+        "SELECT id FROM gift_cards WHERE status = 'active' AND expires_at <= $1 FOR UPDATE SKIP LOCKED",
+        [new Date(nowMs)]
+      );
+      for (const row of due.rows) {
+        const balance = await giftCardLedgerSum(client, row.id);
+        if (balance > 0) await insertGiftCardLedger(client, row.id, 'expire', -balance, null, null);
+        await client.query("UPDATE gift_cards SET status = 'expired' WHERE id = $1", [row.id]);
+      }
+      return due.rows.length;
+    });
   }
 
   // ===== Service Operations =====

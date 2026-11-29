@@ -246,3 +246,15 @@ describe('PUT /api/admin/settings open-price bounds', () => {
     expect((await put({ openPriceMinCents: 500, openPriceMaxCents: 100 })).status).toBe(400);
   });
 });
+
+describe('PUT /api/admin/settings gift card expiry', () => {
+  const put = (config: Record<string, unknown>) =>
+    request(app).put('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`).send({ config });
+
+  it('accepts whole months or null, and rejects anything else', async () => {
+    expect((await put({ giftCardExpiryMonths: 24 })).status).toBe(200);
+    expect((await put({ giftCardExpiryMonths: null })).status).toBe(200);
+    expect((await put({ giftCardExpiryMonths: 0 })).status).toBe(400);
+    expect((await put({ giftCardExpiryMonths: '12' })).status).toBe(400);
+  });
+});
