@@ -14,6 +14,8 @@ export interface CallerRegister {
   acceptsCash: boolean;
   /** Whether this register may process a refund. */
   canRefund: boolean;
+  /** Whether this register may ring an open-price item at a cashier-entered amount (T-17). */
+  allowOpenPrice: boolean;
   status: string;
   /** Whether a cashier must have an open PIN shift before this register can ring a sale or a return. */
   requireSignIn: boolean;
@@ -42,6 +44,7 @@ function toCallerRegister(register: Record<string, unknown>): CallerRegister {
     hasCashDrawer: Boolean(register.hasCashDrawer),
     acceptsCash: Boolean(register.acceptsCash),
     canRefund: Boolean(register.canRefund),
+    allowOpenPrice: Boolean(register.allowOpenPrice),
     status: String(register.status),
     requireSignIn: Boolean(register.requireSignIn),
     canOpenDrawerNoSale: Boolean(register.canOpenDrawerNoSale),

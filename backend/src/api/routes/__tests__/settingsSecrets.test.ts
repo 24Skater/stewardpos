@@ -231,3 +231,18 @@ describe('protecting stored payment credentials', () => {
     expect(response.body.data.config.terminalCredentialsEncrypted).toBe(false);
   });
 });
+
+describe('PUT /api/admin/settings open-price bounds', () => {
+  const put = (config: Record<string, unknown>) =>
+    request(app).put('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`).send({ config });
+
+  it('accepts whole-cent store bounds', async () => {
+    expect((await put({ openPriceMinCents: 5, openPriceMaxCents: 20000 })).status).toBe(200);
+  });
+
+  it('rejects bounds that are fractional, below one cent, or out of order', async () => {
+    expect((await put({ openPriceMinCents: 0 })).status).toBe(400);
+    expect((await put({ openPriceMaxCents: 12.5 })).status).toBe(400);
+    expect((await put({ openPriceMinCents: 500, openPriceMaxCents: 100 })).status).toBe(400);
+  });
+});

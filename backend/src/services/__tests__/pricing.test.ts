@@ -210,3 +210,11 @@ describe('calculateChange', () => {
     expect(calculateChange(1.25, 100)).toBe(98.75);
   });
 });
+
+describe('repriceOrder unit price override', () => {
+  it('uses the resolved unit price instead of the catalog price', () => {
+    const priced = repriceOrder([{ productId: 'p-tea', quantity: 3, unitPriceCents: 125 }], catalog, noTax);
+    expect(priced.items[0].unitPrice).toBe(1.25);
+    expect(priced.subtotal).toBe(3.75);
+  });
+});

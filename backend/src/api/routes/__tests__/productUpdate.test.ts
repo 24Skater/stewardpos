@@ -122,3 +122,23 @@ describe('PUT /api/products/:id tax class', () => {
     expect(updateProduct).not.toHaveBeenCalled();
   });
 });
+
+describe('PUT /api/products/:id open price', () => {
+  const put = (body: Record<string, unknown>) =>
+    request(app).put('/api/products/p1').set('Authorization', `Bearer ${adminToken()}`).send(body);
+
+  it('passes the flag and bounds through, and lets a bound be cleared', async () => {
+    expect((await put({ openPrice: true, openPriceMinCents: 50, openPriceMaxCents: 900 })).status).toBe(200);
+    expect(updateProduct.mock.calls[0][1]).toEqual({ openPrice: true, openPriceMinCents: 50, openPriceMaxCents: 900 });
+
+    expect((await put({ openPriceMinCents: null })).status).toBe(200);
+    expect(updateProduct.mock.calls[1][1]).toEqual({ openPriceMinCents: null });
+  });
+
+  it('rejects a bound below one cent, a fraction, or a minimum above the maximum', async () => {
+    expect((await put({ openPriceMinCents: 0 })).status).toBe(400);
+    expect((await put({ openPriceMaxCents: 1.5 })).status).toBe(400);
+    expect((await put({ openPriceMinCents: 900, openPriceMaxCents: 100 })).status).toBe(400);
+    expect(updateProduct).not.toHaveBeenCalled();
+  });
+});

@@ -145,6 +145,27 @@ export function toCentsOrNull(dollars: unknown): number | null {
   return dollars == null ? null : toCents(Number(dollars));
 }
 
+/** The open-price columns of a `products` row, in cents; null bounds mean "store default". */
+export function openPriceFields(row: DbRow): {
+  openPrice: boolean;
+  openPriceMinCents: number | null;
+  openPriceMaxCents: number | null;
+} {
+  return {
+    openPrice: Boolean(row.open_price),
+    openPriceMinCents: row.open_price_min_cents == null ? null : Number(row.open_price_min_cents),
+    openPriceMaxCents: row.open_price_max_cents == null ? null : Number(row.open_price_max_cents),
+  };
+}
+
+/** One tile of the favorites grid; `registerId` null is the store-wide grid. */
+export interface QuickKey {
+  id: string;
+  registerId: string | null;
+  productId: string;
+  position: number;
+}
+
 export interface MessageLogEntry {
   channel: 'email' | 'sms';
   template: string;

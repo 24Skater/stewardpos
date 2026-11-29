@@ -69,6 +69,8 @@ const orderItemSchema = z.object({
     z.string().optional()
   ),
   quantity: z.number().int().min(1),
+  // The one price a client may send; openPrice.ts decides whether it is honored.
+  openPriceCents: z.number().int().min(1).optional(),
   // Accepted and discarded - the server prices the line. Optional because
   // requiring a figure that is then ignored forces every caller to compute
   // something it is not trusted on.
@@ -120,6 +122,7 @@ const quoteSchema = z.object({
         quantity: z.number().int().min(1),
         notes: z.string().max(NOTES_MAX).optional(),
         modifierOptionIds: modifierOptionIds.optional(),
+        openPriceCents: z.number().int().min(1).optional(),
       })
     )
     .min(1),
@@ -271,14 +274,15 @@ function priceCart(
   req: AuthRequest,
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
-  tip?: TipRequest,
-  taxExemption?: z.infer<typeof taxExemptionSchema>
+  tip: TipRequest | undefined,
+  taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
+  registerAllowsOpenPrice: boolean
 ) {
   return priceCartService(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice }
   );
 }
 
@@ -289,7 +293,11 @@ function priceCart(
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { items, appliedDiscounts, tip, taxExemption } = quoteSchema.parse(req.body);
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption);
+    // Only a cart carrying a manual price needs to know which register is asking.
+    const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
+      ? (await resolveCallerRegister(req)).allowOpenPrice
+      : false;
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -381,7 +389,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       );
     }
 
-    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption);
+    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption, register.allowOpenPrice);
 
     // A discount whose catalog entry demands approval, or whose amount blew
     // past `approval_threshold` (migration 004, unenforced until now), needs
@@ -541,6 +549,14 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     logger.info(`Created order: ${order.id} - Total: $${order.total}`);
     // Orders are immutable, so one create row is the whole story for a sale.
     await audit(req, { action: 'create', entity: 'order', entityId: String(order.id), after: order });
+    if (priced.openPriceLines.length > 0) {
+      await audit(req, {
+        action: 'create',
+        entity: 'open_price_sale',
+        entityId: String(order.id),
+        after: { registerId: register.id, lines: priced.openPriceLines },
+      });
+    }
 
     res.status(201).json({
       success: true,

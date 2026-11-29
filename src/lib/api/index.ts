@@ -21,6 +21,8 @@ export { productsApi } from './products';
 export { categoriesApi } from './categories';
 export { registersApi, locationsApi } from './registers';
 export { quotesApi } from './quotes';
+export { quickKeysApi } from './quickKeys';
+export type { QuickKey } from './quickKeys';
 export { receiptsApi } from './receipts';
 export { reconciliationApi } from './reconciliation';
 export { reportsApi } from './reports';

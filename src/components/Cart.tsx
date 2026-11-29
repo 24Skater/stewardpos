@@ -7,8 +7,9 @@ import { Separator } from "@/components/ui/separator";
 
 interface CartProps {
   items: (CartItem & { product: Product })[];
-  onUpdateQuantity: (productId: string, variantId: string, change: number) => void;
-  onRemoveItem: (productId: string, variantId: string) => void;
+  // `openPriceCents` tells apart two lines of one open-price product rung at different prices.
+  onUpdateQuantity: (productId: string, variantId: string, change: number, openPriceCents?: number) => void;
+  onRemoveItem: (productId: string, variantId: string, openPriceCents?: number) => void;
   onCheckout: () => void;
 }
 
@@ -42,7 +43,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
             {items.map((item) => {
               const variant = item.product.variants.find(v => v.id === item.variantId);
               return (
-                <Card key={`${item.productId}-${item.variantId}`} className="p-3 bg-secondary/30 border-border">
+                <Card key={`${item.productId}-${item.variantId}-${item.openPriceCents ?? ''}`} className="p-3 bg-secondary/30 border-border">
                   <div className="flex items-start gap-3">
                     <div className="flex-1 min-w-0">
                       <h4 className="font-medium text-sm text-foreground truncate">
@@ -63,7 +64,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive shrink-0"
-                      onClick={() => onRemoveItem(item.productId, item.variantId)}
+                      onClick={() => onRemoveItem(item.productId, item.variantId, item.openPriceCents)}
                       aria-label={`Remove ${item.nameSnapshot ?? item.product?.name ?? 'item'} from the order`}
                     >
                       <Trash2 className="w-4 h-4" aria-hidden="true" />
@@ -74,7 +75,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="outline"
                       size="icon"
                       className="h-8 w-8 border-border"
-                      onClick={() => onUpdateQuantity(item.productId, item.variantId, -1)}
+                      onClick={() => onUpdateQuantity(item.productId, item.variantId, -1, item.openPriceCents)}
                       aria-label={`Decrease quantity of ${item.nameSnapshot ?? item.product?.name ?? 'item'}`}
                     >
                       <Minus className="w-3 h-3" aria-hidden="true" />
@@ -86,7 +87,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
                       variant="outline"
                       size="icon"
                       className="h-8 w-8 border-border"
-                      onClick={() => onUpdateQuantity(item.productId, item.variantId, 1)}
+                      onClick={() => onUpdateQuantity(item.productId, item.variantId, 1, item.openPriceCents)}
                       aria-label={`Increase quantity of ${item.nameSnapshot ?? item.product?.name ?? 'item'}`}
                     >
                       <Plus className="w-3 h-3" aria-hidden="true" />

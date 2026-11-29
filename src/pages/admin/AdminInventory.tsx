@@ -36,6 +36,16 @@ const blankVariant = (): ProductVariant => ({
   enabled: true,
 });
 
+/** Open-price fields to send, or none for a product that never touched them. */
+function openPriceFields(product: Pick<Product, 'openPrice' | 'openPriceMinCents' | 'openPriceMaxCents'>) {
+  if (product.openPrice === undefined) return {};
+  return {
+    openPrice: product.openPrice,
+    openPriceMinCents: product.openPriceMinCents ?? null,
+    openPriceMaxCents: product.openPriceMaxCents ?? null,
+  };
+}
+
 export default function AdminInventory() {
   const [products, setProducts] = useState<Product[]>([]);
   /** Products the server considers low, by its threshold rather than this screen's. */
@@ -294,6 +304,7 @@ export default function AdminInventory() {
           basePrice: editingProduct.basePrice || 0,
           barcode: editingProduct.barcode,
           ...(editingProduct.taxClassId !== undefined ? { taxClassId: editingProduct.taxClassId } : {}),
+          ...openPriceFields(editingProduct),
           image: uploadedImage || editingProduct.image,
           variants: editingProduct.variants.map(({ id: _id, ...v }) => v),
         };
@@ -309,6 +320,7 @@ export default function AdminInventory() {
           basePrice: editingProduct.basePrice || 0,
           barcode: editingProduct.barcode,
           ...(editingProduct.taxClassId !== undefined ? { taxClassId: editingProduct.taxClassId } : {}),
+          ...openPriceFields(editingProduct),
           image: uploadedImage || editingProduct.image,
         };
         await productsApi.update(editingProduct.id, updateData);
@@ -626,6 +638,42 @@ export default function AdminInventory() {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id="inventory-open-price"
+                      checked={editingProduct.openPrice === true}
+                      onCheckedChange={(v) => setEditingProduct({ ...editingProduct, openPrice: v === true })}
+                    />
+                    <Label htmlFor="inventory-open-price">Open price: the cashier keys the price</Label>
+                  </div>
+                  {editingProduct.openPrice === true && (
+                    <div className="grid grid-cols-2 gap-3">
+                      {([['openPriceMinCents', 'Lowest price'], ['openPriceMaxCents', 'Highest price']] as const).map(([field, label]) => (
+                        <div key={field}>
+                          <Label htmlFor={`inventory-${field}`}>{label}</Label>
+                          <Input
+                            id={`inventory-${field}`}
+                            type="number"
+                            min="0.01"
+                            step="0.01"
+                            placeholder="Store default"
+                            value={editingProduct[field] == null ? '' : editingProduct[field] / 100}
+                            onChange={(e) =>
+                              setEditingProduct({
+                                ...editingProduct,
+                                [field]: e.target.value === '' ? null : Math.round(parseFloat(e.target.value) * 100),
+                              })
+                            }
+                          />
+                        </div>
+                      ))}
+                      <p className="col-span-2 text-xs text-muted-foreground">
+                        Only registers marked for manual prices sell this item. Give it a variant with plenty of stock.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">

@@ -41,6 +41,16 @@ const variantSchema = z.object({
   lowStockThreshold: z.number().int().min(0).nullable().optional(),
 });
 
+/** Open-price flag and per-product bounds in cents; a null bound defers to the store default. */
+const openPriceShape = {
+  openPrice: z.boolean().optional(),
+  openPriceMinCents: z.number().int().min(1).nullable().optional(),
+  openPriceMaxCents: z.number().int().min(1).nullable().optional(),
+};
+const boundsInOrder = (p: { openPriceMinCents?: number | null; openPriceMaxCents?: number | null }) =>
+  p.openPriceMinCents == null || p.openPriceMaxCents == null || p.openPriceMinCents <= p.openPriceMaxCents;
+const BOUNDS_MESSAGE = { message: 'openPriceMinCents cannot exceed openPriceMaxCents' };
+
 const createProductSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
@@ -58,8 +68,9 @@ const createProductSchema = z.object({
   image: z.string().optional(),
   barcode: z.string().optional(),
   taxClassId: z.string().min(1).nullable().optional(),
+  ...openPriceShape,
   variants: z.array(variantSchema).optional(),
-});
+}).refine(boundsInOrder, BOUNDS_MESSAGE);
 
 const updateProductSchema = z.object({
   name: z.string().min(1).optional(),
@@ -69,7 +80,8 @@ const updateProductSchema = z.object({
   image: z.string().optional(),
   barcode: z.string().optional(),
   taxClassId: z.string().min(1).nullable().optional(),
-});
+  ...openPriceShape,
+}).refine(boundsInOrder, BOUNDS_MESSAGE);
 
 /** A tax class id that matches nothing would surface as a database error; say so as a 400. */
 async function assertTaxClassExists(adapter: ReturnType<typeof db.getAdapter>, id: string | null | undefined): Promise<void> {

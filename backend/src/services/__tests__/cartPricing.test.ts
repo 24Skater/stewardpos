@@ -103,3 +103,48 @@ describe('priceCart tax exemption', () => {
     ).rejects.toThrow('Tax exemption is not enabled');
   });
 });
+
+describe('priceCart open price', () => {
+  const ITEM = { id: 'p-item', name: 'Item', basePrice: 0, openPrice: true, variants: [] };
+  const on = { taxRateDefault: 0.08, features: { openPrice: true } };
+  const cart = (openPriceCents?: number) => [{ productId: 'p-item', quantity: 2, openPriceCents }];
+
+  beforeEach(() => {
+    getProductById.mockResolvedValue(ITEM);
+  });
+
+  it('prices the line at the entered amount, then taxes it like a catalog price', async () => {
+    getSettings.mockResolvedValue(on);
+    const priced = await priceCart(cart(250), [], actor, { registerAllowsOpenPrice: true });
+    expect(priced).toMatchObject({ subtotal: 5, taxTotal: 0.4, total: 5.4 });
+    expect(priced.openPriceLines).toEqual([
+      { index: 0, productId: 'p-item', name: 'Item', quantity: 2, unitPriceCents: 250 },
+    ]);
+  });
+
+  it('runs a percentage discount against the entered amount', async () => {
+    getSettings.mockResolvedValue({ ...on, taxRateDefault: 0 });
+    const priced = await priceCart(
+      cart(1000),
+      [{ source: 'manual', type: 'percentage', value: 10, reason: 'x' }],
+      { mayGrantManualDiscount: true },
+      { registerAllowsOpenPrice: true }
+    );
+    expect(priced).toMatchObject({ subtotal: 20, discountTotal: 2, total: 18 });
+  });
+
+  it('refuses on a register without the flag, with the feature off, or out of bounds', async () => {
+    getSettings.mockResolvedValue(on);
+    await expect(priceCart(cart(250), [], actor)).rejects.toThrow('not set up');
+    await expect(priceCart(cart(100_001), [], actor, { registerAllowsOpenPrice: true })).rejects.toThrow('whole number');
+    getSettings.mockResolvedValue({ taxRateDefault: 0 });
+    await expect(priceCart(cart(250), [], actor, { registerAllowsOpenPrice: true })).rejects.toThrow('not enabled');
+  });
+
+  it('reports no open-price lines for a catalog sale', async () => {
+    getSettings.mockResolvedValue(on);
+    getProductById.mockResolvedValue(TEA);
+    const priced = await priceCart([{ productId: 'p-tea', quantity: 1 }], [], actor);
+    expect(priced.openPriceLines).toEqual([]);
+  });
+});

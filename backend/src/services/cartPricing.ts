@@ -15,6 +15,7 @@ import {
   type ValidatedDiscount,
 } from './discountPricing';
 import { resolveTipCents, type TipRequest } from './tips';
+import { resolveOpenPrices, type OpenPriceLine } from './openPrice';
 
 /**
  * Pricing a cart authoritatively, for every caller that needs a total.
@@ -43,6 +44,8 @@ export interface CartLine {
   /** At most NOTES_MAX characters; enforced by the request schemas. */
   notes?: string;
   modifierOptionIds?: string[];
+  /** Cashier-entered unit price; honored only under the rules in `openPrice.ts`. */
+  openPriceCents?: number;
 }
 
 /**
@@ -69,6 +72,8 @@ export interface PricedCart {
   total: number;
   tip: number;
   appliedDiscounts: ValidatedDiscount[];
+  /** Lines sold at a cashier-entered price, for the sale's audit entry. */
+  openPriceLines: OpenPriceLine[];
 }
 
 interface TaxSettings {
@@ -88,7 +93,7 @@ export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  options: { tip?: TipRequest; taxExempt?: boolean } = {}
+  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -115,12 +120,21 @@ export async function priceCart(
     exempt: options.taxExempt === true,
   };
 
-  const lines = items.map((item) => ({
+  const openPriceLines = resolveOpenPrices(
+    items,
+    catalog,
+    settings as Parameters<typeof resolveOpenPrices>[2],
+    options.registerAllowsOpenPrice === true
+  );
+  const openPrices = new Map(openPriceLines.map((line) => [line.index, line.unitPriceCents]));
+
+  const lines = items.map((item, index) => ({
     productId: item.productId,
     variantId: item.variantId,
     quantity: item.quantity,
     notes: item.notes,
     modifierOptionIds: item.modifierOptionIds,
+    unitPriceCents: openPrices.get(index),
   }));
 
   // Priced once without discounts first: a percentage discount needs a subtotal
@@ -150,6 +164,7 @@ export async function priceCart(
     tip: toDollars(tipCents),
     total: toDollars(toCents(repriced.total) + tipCents),
     appliedDiscounts: validated.discounts,
+    openPriceLines,
   };
 }
 

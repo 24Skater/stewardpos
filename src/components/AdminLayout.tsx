@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent} from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid} from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -44,6 +44,7 @@ interface AdminLayoutProps {
 const navItems = [
   { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/admin/inventory', label: 'Inventory', icon: Package },
+  { path: '/admin/quick-keys', label: 'Quick Keys', icon: LayoutGrid },
   { path: '/admin/receipts', label: 'Receipts', icon: Receipt },
   { path: '/admin/returns', label: 'Returns & Refunds', icon: RotateCcw },
   { path: '/admin/reconciliation', label: 'Unreconciled Charges', icon: AlertTriangle },

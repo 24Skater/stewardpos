@@ -47,6 +47,7 @@ export interface CreateChargeRequest {
     variantId?: string;
     quantity: number;
     notes?: string;
+    openPriceCents?: number;
   }>;
   appliedDiscounts?: Array<Record<string, unknown>>;
   tip?: TipRequest;

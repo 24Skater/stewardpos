@@ -124,6 +124,7 @@ interface RegisterFormState {
   canRefund: boolean;
   canOpenDrawerNoSale: boolean;
   requireSignIn: boolean;
+  allowOpenPrice: boolean;
   idleLockSeconds: number;
 }
 
@@ -138,6 +139,7 @@ function emptyRegisterForm(locationId = ''): RegisterFormState {
     canRefund: true,
     canOpenDrawerNoSale: false,
     requireSignIn: false,
+    allowOpenPrice: false,
     idleLockSeconds: 300,
   };
 }
@@ -187,6 +189,7 @@ function RegisterCapabilities({ register }: { register: Register }) {
     register.canRefund && 'Can refund',
     register.canOpenDrawerNoSale && 'No-sale open',
     register.requireSignIn && 'Sign-in required',
+    register.allowOpenPrice && 'Manual prices',
   ].filter(Boolean) as string[];
 
   return (
@@ -287,6 +290,7 @@ export default function AdminRegisters() {
       canRefund: register.canRefund,
       canOpenDrawerNoSale: register.canOpenDrawerNoSale,
       requireSignIn: register.requireSignIn,
+      allowOpenPrice: register.allowOpenPrice ?? false,
       idleLockSeconds: register.idleLockSeconds,
     });
     setRegisterDialogOpen(true);
@@ -343,7 +347,16 @@ export default function AdminRegisters() {
 
     try {
       if (editingRegister) {
-        await updateRegister.mutateAsync({ id: editingRegister.id, body });
+        // Only an edit can set this: it is audited and needs the registers permission server-side.
+        await updateRegister.mutateAsync({
+          id: editingRegister.id,
+          body: {
+            ...body,
+            ...(registerForm.allowOpenPrice !== (editingRegister.allowOpenPrice ?? false)
+              ? { allowOpenPrice: registerForm.allowOpenPrice }
+              : {}),
+          },
+        });
         toast({ title: 'Register updated' });
       } else {
         await createRegister.mutateAsync({ locationId: registerForm.locationId, ...body });
@@ -979,6 +992,21 @@ export default function AdminRegisters() {
                     onCheckedChange={(v) => setRegisterForm({ ...registerForm, requireSignIn: v })}
                   />
                 </div>
+                {editingRegister && (
+                  <div className="flex items-center justify-between">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="allow-open-price">Yard sale: allow manual prices</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Lets this register key in the price of open-price items. Needs the Open-price items feature. Changes are audited.
+                      </p>
+                    </div>
+                    <Switch
+                      id="allow-open-price"
+                      checked={registerForm.allowOpenPrice}
+                      onCheckedChange={(v) => setRegisterForm({ ...registerForm, allowOpenPrice: v })}
+                    />
+                  </div>
+                )}
               </div>
             </div>
             <DialogFooter>

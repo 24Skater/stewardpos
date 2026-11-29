@@ -120,6 +120,10 @@ export interface Product {
   image?: string;
   barcode?: string;
   taxClassId?: string | null;
+  /** Sold at a cashier-entered amount, on registers marked for it. Bounds are cents; null defers to the store default. */
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
   variants: ProductVariant[];
   createdAt: number;
   updatedAt: number;
@@ -133,6 +137,9 @@ export interface CreateProductRequest {
   image?: string;
   barcode?: string;
   taxClassId?: string | null;
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
   variants?: Omit<ProductVariant, 'id'>[];
 }
 
@@ -144,6 +151,9 @@ export interface UpdateProductRequest {
   image?: string;
   barcode?: string;
   taxClassId?: string | null;
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
 }
 
 /**
@@ -178,6 +188,8 @@ export interface CartItem {
   color?: string;
   notes?: string;
   lineDiscount?: number;
+  /** Set when the cashier keyed this line's unit price (cents). Never merged with another line. */
+  openPriceCents?: number;
 }
 
 // ===== Orders =====
@@ -271,6 +283,7 @@ export interface QuoteCartLine {
   variantId?: string;
   quantity: number;
   notes?: string;
+  openPriceCents?: number;
 }
 
 export interface QuoteCartRequest {
@@ -338,6 +351,8 @@ export interface CreateOrderRequest {
     lineDiscount?: number;
     lineTotal: number;
     notes?: string;
+    /** The one price the server will take from a till; see the open-price rules. */
+    openPriceCents?: number;
   }>;
   subtotal: number;
   /**
@@ -565,6 +580,9 @@ export interface StoreConfig {
   /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */
   tipPresetsBps?: number[];
   tipAllowCustom?: boolean;
+  /** Store-wide bounds for open prices, in cents, when a product sets none. */
+  openPriceMinCents?: number;
+  openPriceMaxCents?: number;
 }
 
 export interface Settings {

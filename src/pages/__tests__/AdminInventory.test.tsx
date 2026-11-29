@@ -220,6 +220,22 @@ describe('AdminInventory create', () => {
     await waitFor(() => expect(lastToast()?.title).toBe('Product added successfully'));
   });
 
+  it('sends the open-price flag and bounds in cents', async () => {
+    const dialog = await openAdd();
+
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Item' } });
+    expect(screen.queryByLabelText('Lowest price')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('switch', { name: /open price/i }));
+    fireEvent.change(screen.getByLabelText('Lowest price'), { target: { value: '0.50' } });
+    fireEvent.change(screen.getByLabelText('Highest price'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Product' }));
+
+    await waitFor(() => expect(m.products.create).toHaveBeenCalled());
+    expect(m.products.create).toHaveBeenCalledWith(
+      expect.objectContaining({ openPrice: true, openPriceMinCents: 50, openPriceMaxCents: 2500 })
+    );
+  });
+
   it('adds and removes variant rows but never below one', async () => {
     const dialog = await openAdd();
     expect(within(dialog).getByRole('button', { name: 'Remove variant 1' })).toBeDisabled();
