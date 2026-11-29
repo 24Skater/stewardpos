@@ -442,6 +442,7 @@ const updateSchema = z.object({
   hasCashDrawer: z.boolean().optional(),
   acceptsCash: z.boolean().optional(),
   canRefund: z.boolean().optional(),
+  allowOpenPrice: z.boolean().optional(),
   canOpenDrawerNoSale: z.boolean().optional(),
   requireSignIn: z.boolean().optional(),
   idleLockSeconds: z.number().int().positive().optional(),
@@ -708,6 +709,7 @@ router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRe
     if (has('hasCashDrawer')) payload.has_cash_drawer = body.hasCashDrawer;
     if (has('acceptsCash')) payload.accepts_cash = body.acceptsCash;
     if (has('canRefund')) payload.can_refund = body.canRefund;
+    if (has('allowOpenPrice')) payload.allow_open_price = body.allowOpenPrice;
     if (has('canOpenDrawerNoSale')) payload.can_open_drawer_no_sale = body.canOpenDrawerNoSale;
     if (has('requireSignIn')) payload.require_sign_in = body.requireSignIn;
     if (has('idleLockSeconds')) payload.idle_lock_seconds = body.idleLockSeconds;

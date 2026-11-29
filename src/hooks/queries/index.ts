@@ -6,6 +6,7 @@ export {
   useProducts,
   useUpdateProduct,
 } from './useProducts';
+export { useEffectiveQuickKeys, useQuickKeyGrid, useSaveQuickKeys } from './useQuickKeys';
 export { useCreateOrder, useOrder, useOrders } from './useOrders';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {

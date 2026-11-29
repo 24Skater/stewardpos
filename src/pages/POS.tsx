@@ -4,6 +4,8 @@ import { Input } from "@/components/ui/input";
 import ProductCard from "@/components/ProductCard";
 import Cart from "@/components/Cart";
 import VariantPicker from "@/components/VariantPicker";
+import AmountPad from "@/components/AmountPad";
+import QuickKeyPanel from "@/components/QuickKeyPanel";
 import CustomerPicker from "@/components/CustomerPicker";
 import ReceiptDialog from "@/components/ReceiptDialog";
 import { discountsApi, ordersApi, storeCreditsApi, terminalApi } from "@/lib/api";
@@ -21,6 +23,7 @@ import type {
   ValidatedPromo,
 } from "@/lib/api";
 import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
+import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
 import { useIdleLock } from "@/hooks/useIdleLock";
 import LockScreen from "@/components/register/LockScreen";
@@ -62,6 +65,9 @@ import { getErrorMessage } from '@/lib/errors';
 import { authStore, readAssumedSession } from '@/lib/auth-store';
 import { useSession } from '@/hooks/queries/useSession';
 import { hasPermission } from '@/lib/auth';
+
+/** Stands in for a category name: shows the favorites grid instead of the catalog. */
+const QUICK_KEYS_TAB = "__quick_keys__";
 
 const CARD_PROVIDER_LABELS: Record<string, string> = {
   square: 'Square',
@@ -264,6 +270,8 @@ export default function POS() {
   const [searchQuery, setSearchQuery] = useState("");
   const [barcodeInput, setBarcodeInput] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  // The product awaiting a keyed price in the amount pad.
+  const [openPriceProduct, setOpenPriceProduct] = useState<Product | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [tip, setTip] = useState<TipRequest | null>(null);
   const [customerEmail, setCustomerEmail] = useState("");
@@ -330,6 +338,8 @@ export default function POS() {
   const storeName = settings?.storeName || "Steward · Register";
   const storeLogo = settings?.logoUrl || null;
   const taxRate = settings?.taxRateDefault ?? 0;
+  // Manual prices need the store switch AND this register marked for it; the server enforces both.
+  const openPriceActive = settings?.features?.openPrice === true && currentRegister?.allowOpenPrice === true;
 
   const paymentMethods: PaymentMethodsConfig = useMemo(() => {
     const configured = settings?.config?.paymentMethods;
@@ -450,7 +460,7 @@ export default function POS() {
   // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
   // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
   const quoteKey = JSON.stringify({
-    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null]),
+    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null, i.openPriceCents ?? null]),
     discounts: toDiscountRequests(appliedDiscounts),
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
@@ -475,6 +485,7 @@ export default function POS() {
               ...(i.variantId ? { variantId: i.variantId } : {}),
               quantity: i.quantity,
               ...(i.notes ? { notes: i.notes } : {}),
+              ...(i.openPriceCents !== undefined ? { openPriceCents: i.openPriceCents } : {}),
             })),
             appliedDiscounts: toDiscountRequests(appliedDiscounts),
             ...(taxExemption ? { taxExemption } : {}),
@@ -700,10 +711,14 @@ export default function POS() {
     setAppliedDiscounts([]);
   };
 
+  // The generic open-price key: the product named "Item" if there is one, else any open-price product.
+  const genericItem = products.find((p) => p.openPrice && p.name === "Item") ?? products.find((p) => p.openPrice);
+
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
     return products.filter(product => {
+      if (product.openPrice && !openPriceActive) return false;
       if (selectedCategory !== "All" && product.category !== selectedCategory) return false;
       if (!query) return true;
 
@@ -712,7 +727,7 @@ export default function POS() {
         Boolean(product.barcode?.toLowerCase().includes(query))
       );
     });
-  }, [products, searchQuery, selectedCategory]);
+  }, [products, searchQuery, selectedCategory, openPriceActive]);
 
   const handleBarcodeSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -724,7 +739,10 @@ export default function POS() {
       p.variants.some(v => v.barcode === barcodeInput.trim())
     );
     
-    if (product) {
+    if (product?.openPrice) {
+      handleProductClick(product);
+      setBarcodeInput("");
+    } else if (product) {
       // Find variant with matching barcode
       const variant = product.variants.find(v => v.barcode === barcodeInput.trim()) || product.variants[0];
       if (variant) {
@@ -740,6 +758,12 @@ export default function POS() {
   };
 
   const handleProductClick = (product: Product) => {
+    if (product.openPrice) {
+      if (openPriceActive) setOpenPriceProduct(product);
+      else toast({ title: "Not available here", description: "This register is not set up for manual prices.", variant: "destructive" });
+      return;
+    }
+
     // Consider only in-stock variants when deciding if a picker is needed
     const inStockVariants = product.variants.filter((v) => v.stock > 0);
     const uniqueSizes = new Set(inStockVariants.map((v) => v.size).filter(Boolean));
@@ -761,7 +785,7 @@ export default function POS() {
     setVariantPickerOpen(true);
   };
 
-  const handleAddToCart = async (productId: string, variantId: string) => {
+  const handleAddToCart = async (productId: string, variantId: string, openPriceCents?: number) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
 
@@ -776,11 +800,14 @@ export default function POS() {
     }
 
     const existingItem = cart.find(
-      item => item.productId === productId && item.variantId === variantId
+      item => item.productId === productId && item.variantId === variantId && item.openPriceCents === openPriceCents
     );
 
     // Calculate price (use variant priceOverride or priceDelta, or basePrice)
-    const price = variant.priceOverride ?? (product.basePrice + (variant.priceDelta || 0));
+    // The keyed price is only a preview here; the server prices the line from `openPriceCents`.
+    const price = openPriceCents !== undefined
+      ? openPriceCents / 100
+      : variant.priceOverride ?? (product.basePrice + (variant.priceDelta || 0));
 
     if (existingItem) {
       if (existingItem.quantity >= variant.stock) {
@@ -792,12 +819,12 @@ export default function POS() {
         return;
       }
       setCart(cart.map(item =>
-        item.productId === productId && item.variantId === variantId
+        item === existingItem
           ? { ...item, quantity: item.quantity + 1 }
           : item
       ));
     } else {
-      setCart([...cart, { productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color }]);
+      setCart([...cart, { productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color, ...(openPriceCents !== undefined ? { openPriceCents } : {}) }]);
     }
 
     // ARIA live region announcement
@@ -808,20 +835,20 @@ export default function POS() {
 
   };
 
-  const handleUpdateQuantity = async (productId: string, variantId: string, change: number) => {
+  const handleUpdateQuantity = async (productId: string, variantId: string, change: number, openPriceCents?: number) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
 
     const variant = product.variants.find(v => v.id === variantId);
     if (!variant) return;
 
-    const item = cart.find(i => i.productId === productId && i.variantId === variantId);
+    const item = cart.find(i => i.productId === productId && i.variantId === variantId && i.openPriceCents === openPriceCents);
     if (!item) return;
 
     const newQuantity = item.quantity + change;
 
     if (newQuantity === 0) {
-      handleRemoveItem(productId, variantId);
+      handleRemoveItem(productId, variantId, openPriceCents);
       return;
     }
 
@@ -834,15 +861,11 @@ export default function POS() {
       return;
     }
 
-    setCart(cart.map(i =>
-      i.productId === productId && i.variantId === variantId
-        ? { ...i, quantity: newQuantity }
-        : i
-    ));
+    setCart(cart.map(i => (i === item ? { ...i, quantity: newQuantity } : i)));
   };
 
-  const handleRemoveItem = (productId: string, variantId: string) => {
-    setCart(cart.filter(i => !(i.productId === productId && i.variantId === variantId)));
+  const handleRemoveItem = (productId: string, variantId: string, openPriceCents?: number) => {
+    setCart(cart.filter(i => !(i.productId === productId && i.variantId === variantId && i.openPriceCents === openPriceCents)));
   };
 
   const handleCheckout = () => {
@@ -870,6 +893,7 @@ export default function POS() {
           if (item.size) orderItem.size = item.size;
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
+          if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
           
           return orderItem;
         }),
@@ -1004,6 +1028,7 @@ export default function POS() {
           variantId: item.variantId || undefined,
           quantity: item.quantity,
           notes: item.notes,
+          openPriceCents: item.openPriceCents,
         })),
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
         ...(tip ? { tip } : {}),
@@ -1092,6 +1117,7 @@ export default function POS() {
           if (item.size) orderItem.size = item.size;
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
+          if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
 
           return orderItem;
         }),
@@ -1365,6 +1391,24 @@ export default function POS() {
               </Button>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
+              {openPriceActive && genericItem && (
+                <Badge variant="secondary" className="cursor-pointer whitespace-nowrap" role="button" tabIndex={0}
+                  onClick={() => handleProductClick(genericItem)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleProductClick(genericItem); } }}>
+                  + Item
+                </Badge>
+              )}
+              <Badge
+                variant={selectedCategory === QUICK_KEYS_TAB ? "default" : "outline"}
+                className="cursor-pointer whitespace-nowrap"
+                role="button"
+                tabIndex={0}
+                aria-pressed={selectedCategory === QUICK_KEYS_TAB}
+                onClick={() => setSelectedCategory(QUICK_KEYS_TAB)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedCategory(QUICK_KEYS_TAB); } }}
+              >
+                Quick keys
+              </Badge>
               {categories.map(category => (
                 <Badge
                   key={category}
@@ -1402,6 +1446,8 @@ export default function POS() {
                   Try again
                 </Button>
               </div>
+            ) : selectedCategory === QUICK_KEYS_TAB ? (
+              <QuickKeyPanel products={products} openPriceAllowed={openPriceActive} onSelect={handleProductClick} />
             ) : filteredProducts.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center">
                 <Package className="w-16 h-16 text-muted-foreground/30 mb-4" />
@@ -1449,6 +1495,22 @@ export default function POS() {
           Cart ({cart.length})
         </Button>
       </div>
+
+      {/* Amount pad for an open-price item */}
+      {openPriceProduct && (
+        <AmountPad
+          open
+          title={openPriceProduct.name}
+          {...openPriceBounds(openPriceProduct, settings?.config)}
+          onCancel={() => setOpenPriceProduct(null)}
+          onConfirm={(cents) => {
+            const variant = openPriceProduct.variants.find((v) => v.enabled && v.stock > 0);
+            if (variant) void handleAddToCart(openPriceProduct.id, variant.id, cents);
+            else toast({ title: "Out of stock", description: "Give this item a variant with stock.", variant: "destructive" });
+            setOpenPriceProduct(null);
+          }}
+        />
+      )}
 
       {/* Variant Picker */}
       {selectedProduct && (

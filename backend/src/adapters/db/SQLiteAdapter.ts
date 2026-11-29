@@ -27,6 +27,13 @@ const toTaxRate = (r: DbRow): TaxRate => ({
   active: r.active === 1,
 });
 
+const toQuickKey = (r: DbRow): QuickKey => ({
+  id: r.id,
+  registerId: r.register_id ?? null,
+  productId: r.product_id,
+  position: Number(r.position),
+});
+
 const toTaxClass = (r: DbRow, links: DbRow[]): TaxClass => ({
   id: r.id,
   name: r.name,
@@ -79,6 +86,8 @@ import {
   centsToDollarsOrNull,
   mapRefundTransactionRow,
   toCentsOrNull,
+  openPriceFields,
+  type QuickKey,
   mapMessageLogRow,
   mapMessageTemplateRow,
   type MessageTemplateRow,
@@ -318,6 +327,7 @@ function mapRegister(row: DbRow): DbRow {
     hasCashDrawer: Boolean(row.has_cash_drawer),
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
+    allowOpenPrice: Boolean(row.allow_open_price),
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -663,6 +673,7 @@ export class SQLiteAdapter {
           barcode: product.barcode,
           taxClassId: product.tax_class_id ?? null,
           soldOut: product.sold_out === 1,
+          ...openPriceFields(product),
           variants: variants.map(mapVariantRow),
           createdAt: product.created_at,
           updatedAt: product.updated_at,
@@ -706,6 +717,7 @@ export class SQLiteAdapter {
         taxClassId: product.tax_class_id ?? null,
         soldOut: product.sold_out === 1,
         modifierGroups: await this.listProductModifierGroups(id),
+        ...openPriceFields(product),
         variants: variants.map(mapVariantRow),
         createdAt: product.created_at,
         updatedAt: product.updated_at,
@@ -723,8 +735,9 @@ export class SQLiteAdapter {
       const now = Date.now();
       const productResult = this.db
         .prepare(
-          `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id,
+                                 open_price, open_price_min_cents, open_price_max_cents, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           product.name ?? null,
@@ -734,6 +747,9 @@ export class SQLiteAdapter {
           product.image ?? null,
           product.barcode ?? null,
           product.taxClassId ?? null,
+          product.openPrice === true ? 1 : 0,
+          product.openPriceMinCents ?? null,
+          product.openPriceMaxCents ?? null,
           now,
           now
         );
@@ -784,6 +800,7 @@ export class SQLiteAdapter {
         image: createdProduct.image,
         barcode: createdProduct.barcode,
         taxClassId: createdProduct.tax_class_id ?? null,
+        ...openPriceFields(createdProduct),
         variants,
         createdAt: createdProduct.created_at,
         updatedAt: createdProduct.updated_at,
@@ -814,6 +831,9 @@ export class SQLiteAdapter {
                image = COALESCE(?, image),
                barcode = COALESCE(?, barcode),
                tax_class_id = CASE WHEN ? THEN ? ELSE tax_class_id END,
+               open_price = COALESCE(?, open_price),
+               open_price_min_cents = CASE WHEN ? THEN ? ELSE open_price_min_cents END,
+               open_price_max_cents = CASE WHEN ? THEN ? ELSE open_price_max_cents END,
                updated_at = ?
            WHERE id = ?`
         )
@@ -826,6 +846,11 @@ export class SQLiteAdapter {
           product.barcode,
           'taxClassId' in product ? 1 : 0,
           product.taxClassId ?? null,
+          product.openPrice === undefined ? null : product.openPrice ? 1 : 0,
+          'openPriceMinCents' in product ? 1 : 0,
+          product.openPriceMinCents ?? null,
+          'openPriceMaxCents' in product ? 1 : 0,
+          product.openPriceMaxCents ?? null,
           now,
           id
         );
@@ -847,6 +872,7 @@ export class SQLiteAdapter {
         image: updated.image,
         barcode: updated.barcode,
         taxClassId: updated.tax_class_id ?? null,
+        ...openPriceFields(updated),
         createdAt: updated.created_at,
         updatedAt: updated.updated_at,
       };
@@ -1291,6 +1317,37 @@ export class SQLiteAdapter {
       logger.error('Error setting product sold out:', error);
       throw new DatabaseError('Failed to update product');
     }
+  }
+
+  // Quick keys (favorites grid)
+  async listQuickKeys(registerId: string | null): Promise<QuickKey[]> {
+    try {
+      const rows = this.db
+        .prepare('SELECT id, register_id, product_id, position FROM quick_keys WHERE register_id IS ? ORDER BY position')
+        .all(registerId) as DbRow[];
+      return rows.map(toQuickKey);
+    } catch (error) {
+      logger.error('Error listing quick keys:', error);
+      throw new DatabaseError('Failed to list quick keys');
+    }
+  }
+
+  /** Replaces one grid wholesale; array order becomes `position`. */
+  async replaceQuickKeys(registerId: string | null, productIds: string[]): Promise<QuickKey[]> {
+    try {
+      this.db.transaction(() => {
+        this.db.prepare('DELETE FROM quick_keys WHERE register_id IS ?').run(registerId);
+        const insert = this.db.prepare('INSERT INTO quick_keys (id, register_id, product_id, position) VALUES (?, ?, ?, ?)');
+        productIds.forEach((productId, position) => insert.run(crypto.randomUUID(), registerId, productId, position));
+      })();
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
+        throw new ValidationError('Unknown product or register');
+      }
+      logger.error('Error saving quick keys:', error);
+      throw new DatabaseError('Failed to save quick keys');
+    }
+    return this.listQuickKeys(registerId);
   }
 
   // Webhook subscriptions (admin)
@@ -6281,6 +6338,9 @@ export class SQLiteAdapter {
       }
       if (has('can_refund') && payload.can_refund != null) {
         assign('can_refund', payload.can_refund ? 1 : 0);
+      }
+      if (has('allow_open_price') && payload.allow_open_price != null) {
+        assign('allow_open_price', payload.allow_open_price ? 1 : 0);
       }
       if (has('can_open_drawer_no_sale') && payload.can_open_drawer_no_sale != null) {
         assign('can_open_drawer_no_sale', payload.can_open_drawer_no_sale ? 1 : 0);

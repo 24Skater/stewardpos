@@ -292,6 +292,31 @@ describe('AdminRegisters', () => {
     expect(genericFailure).toBe(false);
   }, TIMEOUT);
 
+  it('sends the yard-sale switch with an edit, and offers it only when editing', async () => {
+    const { registersApi } = await import('@/lib/api');
+    const { default: Page } = await import('../admin/AdminRegisters');
+    renderPage(Page);
+
+    await screen.findByRole('heading', { level: 2, name: 'Main Location' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Register' }));
+    await screen.findByLabelText(/^name \*/i);
+    expect(screen.queryByLabelText('Yard sale: allow manual prices')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit MAIN-01' }));
+    const toggle = await screen.findByLabelText('Yard sale: allow manual prices');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() =>
+      expect(vi.mocked(registersApi.update)).toHaveBeenCalledWith(
+        'r1',
+        expect.objectContaining({ allowOpenPrice: true })
+      )
+    );
+  }, TIMEOUT);
+
   it('shows a pairing code once it is generated, large and copyable, with its expiry', async () => {
     const { default: Page } = await import('../admin/AdminRegisters');
     renderPage(Page);

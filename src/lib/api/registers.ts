@@ -37,6 +37,8 @@ export interface Register {
   hasCashDrawer: boolean;
   acceptsCash: boolean;
   canRefund: boolean;
+  /** Yard sale mode: this till may ring open-price items at a keyed amount. */
+  allowOpenPrice?: boolean;
   canOpenDrawerNoSale: boolean;
   requireSignIn: boolean;
   idleLockSeconds: number;
@@ -104,7 +106,10 @@ export interface CreateRegisterRequest {
 }
 
 /** Everything but the location a register is created at, which never moves once set. */
-export type UpdateRegisterRequest = Partial<Omit<CreateRegisterRequest, 'locationId'>>;
+export type UpdateRegisterRequest = Partial<Omit<CreateRegisterRequest, 'locationId'>> & {
+  /** Needs the `registers` write permission; the change is audited. */
+  allowOpenPrice?: boolean;
+};
 
 export interface CreateLocationRequest {
   name: string;

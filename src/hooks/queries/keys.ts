@@ -37,6 +37,11 @@ export const queryKeys = {
     detail: (id: string) => ['orders', id] as const,
     byCustomerEmail: (email: string) => ['orders', 'customer', email] as const,
   },
+  quickKeys: {
+    all: ['quickKeys'] as const,
+    effective: ['quickKeys', 'effective'] as const,
+    grid: (registerId: string | null) => ['quickKeys', 'grid', registerId ?? 'all'] as const,
+  },
   customers: {
     all: ['customers'] as const,
     detail: (id: string) => ['customers', id] as const,

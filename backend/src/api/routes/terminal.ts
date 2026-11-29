@@ -62,6 +62,7 @@ const chargeSchema = z.object({
         quantity: z.number().int().min(1),
         notes: z.string().max(NOTES_MAX).optional(),
         modifierOptionIds: modifierOptionIds.optional(),
+        openPriceCents: z.number().int().min(1).optional(),
       })
     )
     .min(1, 'A card payment needs something to sell'),
@@ -91,6 +92,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
     const priced = await priceCart(items, appliedDiscounts as never, pricingActor(req.user), {
       tip,
       taxExempt: taxExemption !== undefined,
+      registerAllowsOpenPrice: register.allowOpenPrice,
     });
 
     // A store credit is settled out of band, so it reduces what the card is

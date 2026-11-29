@@ -1,4 +1,5 @@
 import { tipConfigSchema } from '../../services/tips';
+import { openPriceConfigSchema } from '../../services/openPrice';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
@@ -574,7 +575,10 @@ const updateSettingsSchema = z.object({
     .refine((config) => tipConfigSchema.safeParse(config ?? {}).success, {
       message: 'tipPresetsBps must be up to 6 whole numbers from 0 to 10000 and tipAllowCustom a boolean',
     }
-    ),
+    )
+    .refine((config) => openPriceConfigSchema.safeParse(config ?? {}).success, {
+      message: 'openPriceMinCents and openPriceMaxCents must be whole cents of at least 1, with the minimum no higher than the maximum',
+    }),
   // Receipt branding
   storeAddress: z.string().optional().nullable(),
   storeCity: z.string().optional().nullable(),

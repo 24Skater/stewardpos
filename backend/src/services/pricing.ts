@@ -58,6 +58,9 @@ export interface PriceableProduct {
   soldOut?: boolean;
   /** Groups bound to the product, overrides applied. Absent means none. */
   modifierGroups?: ProductModifierGroup[];
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
   variants?: PriceableVariant[];
 }
 
@@ -69,6 +72,8 @@ export interface RequestedLine {
   notes?: string;
   /** Option ids only: names and deltas come from the catalog. */
   modifierOptionIds?: string[];
+  /** Set only by `resolveOpenPrices` after its checks; replaces the catalog price. */
+  unitPriceCents?: number;
 }
 
 export interface PricedLine {
@@ -247,7 +252,7 @@ export function repriceOrder(
     // Deltas join the unit price here, ahead of discounts and tax, so both see them.
     const modifiers = resolveModifiers(product, line.modifierOptionIds);
     const unitCents =
-      variantPriceCents(product, variant) + modifiers.reduce((sum, m) => sum + toCents(m.priceDelta), 0);
+      (line.unitPriceCents ?? variantPriceCents(product, variant)) + modifiers.reduce((sum, m) => sum + toCents(m.priceDelta), 0);
     if (unitCents < 0) {
       throw new ValidationError(`The chosen options make "${product.name}" cost less than nothing`);
     }

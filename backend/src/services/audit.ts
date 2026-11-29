@@ -12,6 +12,8 @@ export type AuditEntity =
   | 'product'
   | 'category'
   | 'order'
+  | 'open_price_sale'
+  | 'quick_keys'
   | 'return'
   | 'customer'
   | 'service'

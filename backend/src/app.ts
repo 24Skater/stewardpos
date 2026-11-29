@@ -29,6 +29,7 @@ import apiKeysRoutes from './api/routes/apikeys';
 import webhookSubscriptionRoutes from './api/routes/webhookSubscriptions';
 import taxRoutes from './api/routes/tax';
 import modifierRoutes from './api/routes/modifiers';
+import quickKeysRoutes from './api/routes/quickKeys';
 import adminRoutes from './api/routes/admin';
 import healthRoutes from './api/routes/health';
 import setupRoutes from './api/routes/setup';
@@ -242,6 +243,7 @@ app.use('/api/admin', adminRoutes);
 app.use('/api/terminal', terminalRoutes);
 app.use('/api/locations', locationsRoutes);
 app.use('/api/registers', registersRoutes);
+app.use('/api/quick-keys', quickKeysRoutes);
 
 // 404 handler
 app.use('*', (_req, res) => {

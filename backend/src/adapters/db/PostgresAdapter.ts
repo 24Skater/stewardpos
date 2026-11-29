@@ -25,6 +25,8 @@ import {
   centsToDollarsOrNull,
   mapRefundTransactionRow,
   toCentsOrNull,
+  openPriceFields,
+  type QuickKey,
   mapMessageLogRow,
   mapMessageTemplateRow,
   type MessageTemplateRow,
@@ -280,6 +282,7 @@ function mapRegister(row: DbRow): DbRow {
     hasCashDrawer: Boolean(row.has_cash_drawer),
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
+    allowOpenPrice: Boolean(row.allow_open_price),
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -472,6 +475,13 @@ const toTaxRate = (r: DbRow): TaxRate => ({
   name: r.name,
   rateBps: Number(r.rate_bps),
   active: r.active,
+});
+
+const toQuickKey = (r: DbRow): QuickKey => ({
+  id: r.id,
+  registerId: r.register_id ?? null,
+  productId: r.product_id,
+  position: Number(r.position),
 });
 
 const toTaxClass = (r: DbRow): TaxClass => ({ id: r.id, name: r.name, kind: r.kind, rateIds: r.rate_ids });
@@ -761,6 +771,7 @@ export class PostgresAdapter {
         barcode: row.barcode,
         taxClassId: row.tax_class_id ?? null,
         soldOut: row.sold_out === true,
+        ...openPriceFields(row),
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -821,6 +832,7 @@ export class PostgresAdapter {
         taxClassId: row.tax_class_id ?? null,
         soldOut: row.sold_out === true,
         modifierGroups: await this.listProductModifierGroups(id),
+        ...openPriceFields(row),
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -839,8 +851,9 @@ export class PostgresAdapter {
 
       // Insert product
       const productResult = await client.query(
-        `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id,
+                               open_price, open_price_min_cents, open_price_max_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
           product.name,
@@ -850,6 +863,9 @@ export class PostgresAdapter {
           product.image,
           product.barcode,
           product.taxClassId ?? null,
+          product.openPrice === true,
+          product.openPriceMinCents ?? null,
+          product.openPriceMaxCents ?? null,
         ]
       );
 
@@ -891,6 +907,7 @@ export class PostgresAdapter {
         image: newProduct.image,
         barcode: newProduct.barcode,
         taxClassId: newProduct.tax_class_id ?? null,
+        ...openPriceFields(newProduct),
         variants,
         createdAt: new Date(newProduct.created_at).getTime(),
         updatedAt: new Date(newProduct.updated_at).getTime(),
@@ -920,8 +937,11 @@ export class PostgresAdapter {
              image = COALESCE($5, image),
              barcode = COALESCE($6, barcode),
              tax_class_id = CASE WHEN $7::boolean THEN $8::uuid ELSE tax_class_id END,
+             open_price = COALESCE($9::boolean, open_price),
+             open_price_min_cents = CASE WHEN $10::boolean THEN $11::bigint ELSE open_price_min_cents END,
+             open_price_max_cents = CASE WHEN $12::boolean THEN $13::bigint ELSE open_price_max_cents END,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $9
+         WHERE id = $14
          RETURNING *`,
         [
           product.name ?? null,
@@ -932,6 +952,11 @@ export class PostgresAdapter {
           product.barcode ?? null,
           'taxClassId' in product,
           product.taxClassId ?? null,
+          product.openPrice ?? null,
+          'openPriceMinCents' in product,
+          product.openPriceMinCents ?? null,
+          'openPriceMaxCents' in product,
+          product.openPriceMaxCents ?? null,
           id,
         ]
       );
@@ -950,6 +975,7 @@ export class PostgresAdapter {
         image: row.image,
         barcode: row.barcode,
         taxClassId: row.tax_class_id ?? null,
+        ...openPriceFields(row),
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
       };
@@ -1383,6 +1409,46 @@ export class PostgresAdapter {
       logger.error('Error setting product sold out:', error);
       throw new DatabaseError('Failed to update product');
     }
+  }
+
+  // Quick keys (favorites grid)
+  async listQuickKeys(registerId: string | null): Promise<QuickKey[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT id, register_id, product_id, position FROM quick_keys
+         WHERE register_id IS NOT DISTINCT FROM $1::uuid ORDER BY position`,
+        [registerId]
+      );
+      return result.rows.map(toQuickKey);
+    } catch (error) {
+      logger.error('Error listing quick keys:', error);
+      throw new DatabaseError('Failed to list quick keys');
+    }
+  }
+
+  /** Replaces one grid wholesale; array order becomes `position`. */
+  async replaceQuickKeys(registerId: string | null, productIds: string[]): Promise<QuickKey[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM quick_keys WHERE register_id IS NOT DISTINCT FROM $1::uuid', [registerId]);
+      await client.query(
+        `INSERT INTO quick_keys (register_id, product_id, position)
+         SELECT $1::uuid, t.product_id, t.ord - 1 FROM unnest($2::uuid[]) WITH ORDINALITY AS t(product_id, ord)`,
+        [registerId, productIds]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+        throw new ValidationError('Unknown product or register');
+      }
+      logger.error('Error saving quick keys:', error);
+      throw new DatabaseError('Failed to save quick keys');
+    } finally {
+      client.release();
+    }
+    return this.listQuickKeys(registerId);
   }
 
   // Webhook subscriptions (admin)
@@ -6567,6 +6633,9 @@ export class PostgresAdapter {
       }
       if (has('can_refund') && payload.can_refund != null) {
         assign('can_refund', Boolean(payload.can_refund));
+      }
+      if (has('allow_open_price') && payload.allow_open_price != null) {
+        assign('allow_open_price', Boolean(payload.allow_open_price));
       }
       if (has('can_open_drawer_no_sale') && payload.can_open_drawer_no_sale != null) {
         assign('can_open_drawer_no_sale', Boolean(payload.can_open_drawer_no_sale));
