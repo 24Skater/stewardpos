@@ -16,7 +16,9 @@ vi.mock('@/lib/api', () => ({ invoicesApi, quotesApi: { send: vi.fn(), downloadP
 
 const { default: QuoteFlowActions } = await import('../QuoteFlowActions');
 
-const productQuote = { id: 'q1', status: 'accepted', items: [{ productId: 'p1' }] };
+type TestQuote = { id: string; status: string; items: Array<{ productId?: string; serviceId?: string }> };
+
+const productQuote: TestQuote = { id: 'q1', status: 'accepted', items: [{ productId: 'p1' }] };
 
 function renderActions(quote = productQuote, onChanged = vi.fn()) {
   render(
