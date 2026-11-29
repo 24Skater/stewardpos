@@ -1086,6 +1086,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     
     if (adapterType === 'postgres') {
       const pool = (adapter as any).pool;
+      // Cards go with the orders: a card left without its ledger would read as a zero balance.
+      await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
       await pool.query('TRUNCATE TABLE order_items CASCADE');
       await pool.query('TRUNCATE TABLE orders CASCADE');
       await pool.query('TRUNCATE TABLE product_variants CASCADE');
@@ -1096,6 +1098,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     } else if (adapterType === 'sqlite') {
       const sqliteDb = (adapter as any).db;
       sqliteDb.exec(`
+        DELETE FROM gift_card_ledger;
+        DELETE FROM gift_cards;
         DELETE FROM order_items;
         DELETE FROM orders;
         DELETE FROM product_variants;

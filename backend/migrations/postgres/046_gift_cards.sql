@@ -21,8 +21,8 @@ CREATE TABLE IF NOT EXISTS gift_card_ledger (
   gift_card_id UUID NOT NULL REFERENCES gift_cards(id),
   kind VARCHAR(10) NOT NULL CHECK (kind IN ('issue', 'reload', 'redeem', 'void', 'expire', 'adjust')),
   amount_cents BIGINT NOT NULL,
-  order_id UUID REFERENCES orders(id),
-  actor_id UUID REFERENCES users(id),
+  order_id UUID REFERENCES orders(id) ON DELETE SET NULL, -- the ledger outlives a deleted order or user
+  actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT gift_card_ledger_sign CHECK (
     (kind IN ('issue', 'reload') AND amount_cents > 0)
