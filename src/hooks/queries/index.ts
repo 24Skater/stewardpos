@@ -39,3 +39,4 @@ export {
 } from './useRegisters';
 export { useCurrentShift, useEndShift, useRegisterShiftLog, useStartShift } from './useShifts';
 export { useRegisterOverrides, useRequestOverride } from './useOverrides';
+export { useEditTimeEntry, usePunch, useTimeEntries } from './useTimeClock';

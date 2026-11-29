@@ -48,6 +48,7 @@ const AdminTax = lazy(() => import("./pages/admin/AdminTax"));
 const AdminGiftCards = lazy(() => import("./pages/admin/AdminGiftCards"));
 const AdminQuickKeys = lazy(() => import("./pages/admin/AdminQuickKeys"));
 const AdminModifiers = lazy(() => import("./pages/admin/AdminModifiers"));
+const AdminTimeClock = lazy(() => import("./pages/admin/AdminTimeClock"));
 const AdminReturns = lazy(() => import("./pages/admin/AdminReturns"));
 const AdminReceipts = lazy(() => import("./pages/admin/AdminReceipts"));
 const AdminDiscounts = lazy(() => import("./pages/admin/AdminDiscounts"));
@@ -117,6 +118,7 @@ const App = () => (
               <Route path="/admin/discounts" element={<RequireAuth permission={{ domain: "discounts", action: "read" }}><AdminDiscounts /></RequireAuth>} />
               <Route path="/admin/registers" element={<RequireAuth permission={{ domain: "registers", action: "read" }}><AdminRegisters /></RequireAuth>} />
               <Route path="/admin/overrides" element={<RequireAuth permission={{ domain: "registers", action: "read" }}><AdminOverrides /></RequireAuth>} />
+              <Route path="/admin/time-clock" element={<RequireAuth permission={{ domain: "timeclock", action: "read" }}><AdminTimeClock /></RequireAuth>} />
               <Route path="/admin/shifts" element={<RequireAuth permission={{ domain: "registers", action: "read" }}><AdminShifts /></RequireAuth>} />
               <Route path="/admin/reconciliation" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><AdminReconciliation /></RequireAuth>} />
                 <Route path="*" element={<NotFound />} />

@@ -53,6 +53,7 @@ const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?
   { path: '/admin/discounts', label: 'Discounts & Promos', icon: Tag },
   { path: '/admin/registers', label: 'Registers', icon: Store },
   { path: '/admin/shifts', label: 'Shifts', icon: Clock },
+  { path: '/admin/time-clock', label: 'Time Clock', icon: Clock, feature: 'timeClock' },
   { path: '/admin/overrides', label: 'Manager Overrides', icon: ShieldCheck },
   { path: '/admin/reports', label: 'Reports', icon: BarChart3 },
   { path: '/admin/exports', label: 'Exports', icon: Download },

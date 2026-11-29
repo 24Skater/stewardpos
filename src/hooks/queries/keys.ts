@@ -59,6 +59,11 @@ export const queryKeys = {
   settings: {
     all: ['settings'] as const,
   },
+  timeClock: {
+    all: ['timeClock'] as const,
+    entries: (query?: { userId?: string; from?: string; to?: string }) =>
+      ['timeClock', 'entries', query?.userId ?? '', query?.from ?? '', query?.to ?? ''] as const,
+  },
   reports: {
     all: ['reports'] as const,
     /**
