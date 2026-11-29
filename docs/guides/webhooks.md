@@ -10,6 +10,8 @@ StewardPOS records an event in the same database transaction as the change that 
 |------|------|
 | `order.created` | A sale is completed |
 | `order.refunded` | A return or refund is recorded |
+| `purchase_order.sent` | A purchase order is sent to its vendor |
+| `purchase_order.received` | A purchase order is received in full |
 | `gift_card.issued` | A gift card is issued (never includes the code) |
 | `gift_card.redeemed` | Part or all of a gift card balance is spent |
 | `gift_card.voided` | A gift card is voided |

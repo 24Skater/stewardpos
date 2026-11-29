@@ -133,6 +133,7 @@ describe('enqueueEvent', () => {
       expect.arrayContaining(['invoice.created', 'invoice.paid', 'invoice.voided', 'quote.accepted'])
     );
     expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['loyalty.earned', 'loyalty.redeemed', 'timeclock.clocked_in', 'timeclock.clocked_out']));
-    expect(Object.keys(EVENT_CATALOG)).toHaveLength(14);
+    expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['purchase_order.sent', 'purchase_order.received']));
+    expect(Object.keys(EVENT_CATALOG)).toHaveLength(16);
   });
 });

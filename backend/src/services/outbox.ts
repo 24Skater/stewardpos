@@ -15,6 +15,8 @@ export const EVENT_CATALOG = {
   'quote.accepted': 'A quote was accepted and converted to an invoice.',
   'timeclock.clocked_in': 'A staff member or volunteer clocked in.',
   'timeclock.clocked_out': 'A staff member or volunteer clocked out, or a forgotten punch was closed by the system.',
+  'purchase_order.sent': 'A purchase order was sent to its vendor.',
+  'purchase_order.received': 'A purchase order was received in full.',
 } as const;
 
 export type EventType = keyof typeof EVENT_CATALOG;

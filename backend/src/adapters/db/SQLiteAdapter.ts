@@ -20,6 +20,29 @@ import {
   type RecordedInvoicePayment,
 } from './invoices';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
+import {
+  PO_ORG_ID,
+  assertAction,
+  assertEditable,
+  planReceive,
+  purchaseOrderEventPayload,
+  purchaseOrderFromRow,
+  purchaseOrderLineFromRow,
+  resolveLineVariant,
+  vendorFromRow,
+  withLines,
+  type NewPurchaseOrder,
+  type NewPurchaseOrderLine,
+  type NewVendor,
+  type PoAction,
+  type PurchaseOrder,
+  type PurchaseOrderDetail,
+  type PurchaseOrderFilter,
+  type PurchaseOrderPatch,
+  type ReceiveLine,
+  type ReceivedPurchaseOrder,
+  type Vendor,
+} from './purchaseOrders';
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
@@ -66,6 +89,9 @@ import type {
   WebhookDeliveryRow,
   WebhookSubscription,
 } from '../../services/webhookDelivery';
+
+const PO_SELECT = `SELECT p.id, p.number, p.vendor_id, v.name AS vendor_name, p.status, p.expected_at, p.notes, p.created_at
+  FROM purchase_orders p JOIN vendors v ON v.id = p.vendor_id`;
 
 const INVOICE_SELECT = `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.quote_id, i.status,
   i.issue_date, i.due_date, i.subtotal_cents, i.tax_cents, i.total_cents, i.paid_cents, i.notes, i.created_at
@@ -2840,6 +2866,199 @@ export class SQLiteAdapter {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
     }
+  }
+
+  // ===== Vendors, purchase orders and receiving =====
+  // Same contract as the Postgres adapter. Writes run in a BEGIN IMMEDIATE transaction, so the
+  // counter bump, the qty_received read and the stock add cannot interleave with another writer.
+  // Ids are generated here (a UUID, not the column's hex default) so route validation accepts them.
+
+  private readPo(id: string): PurchaseOrder | null {
+    const r = this.db.prepare(`${PO_SELECT} WHERE p.id = ?`).get(id) as DbRow | undefined;
+    return r ? purchaseOrderFromRow(r) : null;
+  }
+
+  private readPoDetail(po: PurchaseOrder): PurchaseOrderDetail {
+    const lines = this.db.prepare('SELECT * FROM purchase_order_lines WHERE po_id = ? ORDER BY position').all(po.id) as DbRow[];
+    return withLines(po, lines.map(purchaseOrderLineFromRow));
+  }
+
+  private requireVendor(id: string): void {
+    if (!this.db.prepare('SELECT 1 FROM vendors WHERE id = ?').get(id)) throw new NotFoundError('Vendor');
+  }
+
+  private insertPoLines(poId: string, lines: NewPurchaseOrderLine[]): void {
+    for (const [position, line] of lines.entries()) {
+      const variants = this.db.prepare('SELECT id FROM product_variants WHERE product_id = ?').all(line.productId) as DbRow[];
+      const variantId = resolveLineVariant(variants.map((v) => v.id), line.variantId);
+      this.db
+        .prepare(
+          `INSERT INTO purchase_order_lines (id, org_id, po_id, position, product_id, variant_id, qty_ordered,
+                                             unit_cost_cents, external_source, external_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          crypto.randomUUID(), PO_ORG_ID, poId, position + 1, line.productId, variantId, line.qtyOrdered,
+          line.unitCostCents, line.externalSource ?? null, line.externalId ?? null
+        );
+    }
+  }
+
+  async createVendor(input: NewVendor): Promise<Vendor> {
+    return this.giftCardTransaction('create vendor', () => {
+      const r = this.db
+        .prepare(
+          `INSERT INTO vendors (id, org_id, name, email, phone, external_source, external_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+        )
+        .get(
+          crypto.randomUUID(), PO_ORG_ID, input.name, input.email ?? null, input.phone ?? null,
+          input.externalSource ?? null, input.externalId ?? null, Date.now()
+        ) as DbRow;
+      return vendorFromRow(r);
+    });
+  }
+
+  async updateVendor(id: string, patch: Partial<NewVendor>): Promise<Vendor | null> {
+    return this.giftCardTransaction('update vendor', () => {
+      const current = this.db.prepare('SELECT * FROM vendors WHERE id = ?').get(id) as DbRow | undefined;
+      if (!current) return null;
+      const merged = { ...vendorFromRow(current), ...patch };
+      const r = this.db
+        .prepare('UPDATE vendors SET name = ?, email = ?, phone = ?, external_source = ?, external_id = ? WHERE id = ? RETURNING *')
+        .get(merged.name, merged.email ?? null, merged.phone ?? null, merged.externalSource ?? null, merged.externalId ?? null, id) as DbRow;
+      return vendorFromRow(r);
+    });
+  }
+
+  async getVendor(id: string): Promise<Vendor | null> {
+    try {
+      const r = this.db.prepare('SELECT * FROM vendors WHERE id = ?').get(id) as DbRow | undefined;
+      return r ? vendorFromRow(r) : null;
+    } catch (error) {
+      logger.error('Error reading vendor:', error);
+      throw new DatabaseError('Failed to read vendor');
+    }
+  }
+
+  async listVendors(): Promise<Vendor[]> {
+    try {
+      return (this.db.prepare('SELECT * FROM vendors ORDER BY name, id').all() as DbRow[]).map(vendorFromRow);
+    } catch (error) {
+      logger.error('Error listing vendors:', error);
+      throw new DatabaseError('Failed to list vendors');
+    }
+  }
+
+  async createPurchaseOrder(input: NewPurchaseOrder): Promise<PurchaseOrderDetail> {
+    return this.giftCardTransaction('create purchase order', () => {
+      this.requireVendor(input.vendorId);
+      const counter = this.db
+        .prepare(
+          `INSERT INTO po_counters (org_id, next_number) VALUES (?, 2)
+           ON CONFLICT (org_id) DO UPDATE SET next_number = next_number + 1
+           RETURNING next_number - 1 AS number`
+        )
+        .get(PO_ORG_ID) as DbRow;
+      const id = crypto.randomUUID();
+      this.db
+        .prepare(
+          `INSERT INTO purchase_orders (id, org_id, number, vendor_id, expected_at, notes, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(id, PO_ORG_ID, counter.number, input.vendorId, input.expectedAt, input.notes, input.actorId, input.nowMs);
+      this.insertPoLines(id, input.lines);
+      return this.readPoDetail(this.readPo(id) as PurchaseOrder);
+    });
+  }
+
+  async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
+    try {
+      const po = this.readPo(id);
+      return po ? this.readPoDetail(po) : null;
+    } catch (error) {
+      logger.error('Error reading purchase order:', error);
+      throw new DatabaseError('Failed to read purchase order');
+    }
+  }
+
+  async listPurchaseOrders(
+    filter: PurchaseOrderFilter,
+    limit: number,
+    offset: number
+  ): Promise<{ purchaseOrders: PurchaseOrder[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) { where.push('p.status = ?'); params.push(filter.status); }
+      if (filter.vendorId) { where.push('p.vendor_id = ?'); params.push(filter.vendorId); }
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = this.db.prepare(`${PO_SELECT}${clause} ORDER BY p.number DESC LIMIT ? OFFSET ?`).all(...params, limit, offset) as DbRow[];
+      const total = this.db.prepare(`SELECT COUNT(*) AS n FROM purchase_orders p${clause}`).get(...params) as DbRow;
+      return { purchaseOrders: rows.map(purchaseOrderFromRow), total: Number(total.n) };
+    } catch (error) {
+      logger.error('Error listing purchase orders:', error);
+      throw new DatabaseError('Failed to list purchase orders');
+    }
+  }
+
+  async updatePurchaseOrder(id: string, patch: PurchaseOrderPatch): Promise<PurchaseOrderDetail> {
+    return this.giftCardTransaction('update purchase order', () => {
+      const before = this.readPo(id);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertEditable(before);
+      if (patch.vendorId !== undefined) this.requireVendor(patch.vendorId);
+      this.db
+        .prepare('UPDATE purchase_orders SET vendor_id = ?, expected_at = ?, notes = ? WHERE id = ?')
+        .run(
+          patch.vendorId ?? before.vendorId,
+          patch.expectedAt === undefined ? before.expectedAt : patch.expectedAt,
+          patch.notes === undefined ? before.notes : patch.notes,
+          id
+        );
+      if (patch.lines) {
+        this.db.prepare('DELETE FROM purchase_order_lines WHERE po_id = ?').run(id);
+        this.insertPoLines(id, patch.lines);
+      }
+      return this.readPoDetail(this.readPo(id) as PurchaseOrder);
+    });
+  }
+
+  /** Send, cancel or close. Only sending emits an event (`purchase_order.sent`). */
+  async transitionPurchaseOrder(id: string, action: PoAction): Promise<PurchaseOrderDetail> {
+    return this.giftCardTransaction('change purchase order status', () => {
+      const before = this.readPo(id);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertAction(before, action);
+      this.db.prepare('UPDATE purchase_orders SET status = ? WHERE id = ?').run(action, id);
+      const po = this.readPoDetail(this.readPo(id) as PurchaseOrder);
+      if (action === 'sent') this.insertOutboxEvent('purchase_order.sent', purchaseOrderEventPayload(po));
+      return po;
+    });
+  }
+
+  /** Adds stock and records the cost for each line, then moves the status; all or nothing. */
+  async receivePurchaseOrder(id: string, requested: ReceiveLine[]): Promise<ReceivedPurchaseOrder> {
+    return this.giftCardTransaction('receive purchase order', () => {
+      const before = this.readPo(id);
+      if (!before) throw new NotFoundError('Purchase order');
+      const plan = planReceive(before, this.readPoDetail(before).lines, requested);
+      for (const { line, qty, unitCostCents } of plan.items) {
+        const moved = this.db
+          .prepare('UPDATE purchase_order_lines SET qty_received = qty_received + ? WHERE id = ? AND qty_received + ? <= qty_ordered')
+          .run(qty, line.id, qty);
+        const stocked = this.db
+          .prepare('UPDATE product_variants SET stock = stock + ?, unit_cost_cents = ? WHERE id = ?')
+          .run(qty, unitCostCents, line.variantId);
+        if (moved.changes === 0) throw new ConflictError('Cannot receive more than was ordered', 'PO_OVER_RECEIVE');
+        if (stocked.changes === 0) throw new ValidationError('A received product no longer exists');
+      }
+      this.db.prepare('UPDATE purchase_orders SET status = ? WHERE id = ?').run(plan.status, id);
+      const po = this.readPoDetail(this.readPo(id) as PurchaseOrder);
+      const receivedInFull = plan.status === 'received';
+      if (receivedInFull) this.insertOutboxEvent('purchase_order.received', purchaseOrderEventPayload(po));
+      return { purchaseOrder: po, receivedInFull };
+    });
   }
 
   // ===== Service Operations =====

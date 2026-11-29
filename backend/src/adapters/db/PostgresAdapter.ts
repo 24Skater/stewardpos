@@ -20,6 +20,29 @@ import {
   type RecordedInvoicePayment,
 } from './invoices';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
+import {
+  PO_ORG_ID,
+  assertAction,
+  assertEditable,
+  planReceive,
+  purchaseOrderEventPayload,
+  purchaseOrderFromRow,
+  purchaseOrderLineFromRow,
+  resolveLineVariant,
+  vendorFromRow,
+  withLines,
+  type NewPurchaseOrder,
+  type NewPurchaseOrderLine,
+  type NewVendor,
+  type PoAction,
+  type PurchaseOrder,
+  type PurchaseOrderDetail,
+  type PurchaseOrderFilter,
+  type PurchaseOrderPatch,
+  type ReceiveLine,
+  type ReceivedPurchaseOrder,
+  type Vendor,
+} from './purchaseOrders';
 import { Pool, type PoolClient } from 'pg';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
@@ -630,6 +653,41 @@ async function insertOutboxEvent(
      WHERE active AND org_id = $2 AND events ? $3`,
     [ev.rows[0].id, ev.rows[0].org_id, type]
   );
+}
+
+const PO_SELECT = `SELECT p.id, p.number, p.vendor_id, v.name AS vendor_name, p.status,
+  p.expected_at::text AS expected_at, p.notes, p.created_at
+  FROM purchase_orders p JOIN vendors v ON v.id = p.vendor_id`;
+
+type PgQuery = Pick<PoolClient, 'query'>;
+
+async function readPo(q: PgQuery, id: string, lock = false): Promise<PurchaseOrder | null> {
+  const r = await q.query(`${PO_SELECT} WHERE p.id = $1${lock ? ' FOR UPDATE OF p' : ''}`, [id]);
+  return r.rows[0] ? purchaseOrderFromRow(r.rows[0]) : null;
+}
+
+async function readPoDetail(q: PgQuery, po: PurchaseOrder): Promise<PurchaseOrderDetail> {
+  const lines = await q.query('SELECT * FROM purchase_order_lines WHERE po_id = $1 ORDER BY position', [po.id]);
+  return withLines(po, lines.rows.map(purchaseOrderLineFromRow));
+}
+
+async function requireVendor(q: PgQuery, id: string): Promise<void> {
+  const r = await q.query('SELECT 1 FROM vendors WHERE id = $1', [id]);
+  if (r.rows.length === 0) throw new NotFoundError('Vendor');
+}
+
+async function insertPoLines(q: PgQuery, poId: string, lines: NewPurchaseOrderLine[]): Promise<void> {
+  for (const [position, line] of lines.entries()) {
+    const variants = await q.query('SELECT id FROM product_variants WHERE product_id = $1', [line.productId]);
+    const variantId = resolveLineVariant(variants.rows.map((v) => v.id), line.variantId);
+    await q.query(
+      `INSERT INTO purchase_order_lines (org_id, po_id, position, product_id, variant_id, qty_ordered,
+                                         unit_cost_cents, external_source, external_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [PO_ORG_ID, poId, position + 1, line.productId, variantId, line.qtyOrdered, line.unitCostCents,
+        line.externalSource ?? null, line.externalId ?? null]
+    );
+  }
 }
 
 /** Dates are cast to text: node-pg would otherwise turn a DATE into a local-midnight JS Date. */
@@ -3022,6 +3080,172 @@ export class PostgresAdapter {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
     }
+  }
+
+  // ===== Vendors, purchase orders and receiving =====
+  // PO numbers come from po_counters (the invoice_counters upsert). Every change after creation
+  // locks the PO row (FOR UPDATE) first, so two receives of the same PO queue: the second reads the
+  // first's qty_received and cannot over-receive. The stock add rides in the same transaction.
+
+  async createVendor(input: NewVendor): Promise<Vendor> {
+    return this.inTransaction('create vendor', async (client) => {
+      const r = await client.query(
+        `INSERT INTO vendors (org_id, name, email, phone, external_source, external_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [PO_ORG_ID, input.name, input.email ?? null, input.phone ?? null, input.externalSource ?? null, input.externalId ?? null]
+      );
+      return vendorFromRow(r.rows[0]);
+    });
+  }
+
+  async updateVendor(id: string, patch: Partial<NewVendor>): Promise<Vendor | null> {
+    return this.inTransaction('update vendor', async (client) => {
+      const current = await client.query('SELECT * FROM vendors WHERE id = $1 FOR UPDATE', [id]);
+      if (!current.rows[0]) return null;
+      const merged = { ...vendorFromRow(current.rows[0]), ...patch };
+      const r = await client.query(
+        `UPDATE vendors SET name = $2, email = $3, phone = $4, external_source = $5, external_id = $6
+         WHERE id = $1 RETURNING *`,
+        [id, merged.name, merged.email ?? null, merged.phone ?? null, merged.externalSource ?? null, merged.externalId ?? null]
+      );
+      return vendorFromRow(r.rows[0]);
+    });
+  }
+
+  async getVendor(id: string): Promise<Vendor | null> {
+    try {
+      const r = await this.pool.query('SELECT * FROM vendors WHERE id = $1', [id]);
+      return r.rows[0] ? vendorFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading vendor:', error);
+      throw new DatabaseError('Failed to read vendor');
+    }
+  }
+
+  async listVendors(): Promise<Vendor[]> {
+    try {
+      const r = await this.pool.query('SELECT * FROM vendors ORDER BY name, id');
+      return r.rows.map(vendorFromRow);
+    } catch (error) {
+      logger.error('Error listing vendors:', error);
+      throw new DatabaseError('Failed to list vendors');
+    }
+  }
+
+  async createPurchaseOrder(input: NewPurchaseOrder): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('create purchase order', async (client) => {
+      await requireVendor(client, input.vendorId);
+      const counter = await client.query(
+        `INSERT INTO po_counters (org_id, next_number) VALUES ($1, 2)
+         ON CONFLICT (org_id) DO UPDATE SET next_number = po_counters.next_number + 1
+         RETURNING next_number - 1 AS number`,
+        [PO_ORG_ID]
+      );
+      const created = await client.query(
+        `INSERT INTO purchase_orders (org_id, number, vendor_id, expected_at, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [PO_ORG_ID, counter.rows[0].number, input.vendorId, input.expectedAt, input.notes, input.actorId]
+      );
+      await insertPoLines(client, created.rows[0].id, input.lines);
+      return readPoDetail(client, (await readPo(client, created.rows[0].id)) as PurchaseOrder);
+    });
+  }
+
+  async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
+    try {
+      const po = await readPo(this.pool, id);
+      return po ? await readPoDetail(this.pool, po) : null;
+    } catch (error) {
+      logger.error('Error reading purchase order:', error);
+      throw new DatabaseError('Failed to read purchase order');
+    }
+  }
+
+  async listPurchaseOrders(
+    filter: PurchaseOrderFilter,
+    limit: number,
+    offset: number
+  ): Promise<{ purchaseOrders: PurchaseOrder[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) where.push(`p.status = $${params.push(filter.status)}`);
+      if (filter.vendorId) where.push(`p.vendor_id = $${params.push(filter.vendorId)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = await this.pool.query(
+        `${PO_SELECT}${clause} ORDER BY p.number DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      );
+      const total = await this.pool.query(`SELECT COUNT(*) AS n FROM purchase_orders p${clause}`, params);
+      return { purchaseOrders: rows.rows.map(purchaseOrderFromRow), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing purchase orders:', error);
+      throw new DatabaseError('Failed to list purchase orders');
+    }
+  }
+
+  async updatePurchaseOrder(id: string, patch: PurchaseOrderPatch): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('update purchase order', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertEditable(before);
+      if (patch.vendorId !== undefined) await requireVendor(client, patch.vendorId);
+      await client.query(
+        'UPDATE purchase_orders SET vendor_id = $2, expected_at = $3, notes = $4 WHERE id = $1',
+        [
+          id,
+          patch.vendorId ?? before.vendorId,
+          patch.expectedAt === undefined ? before.expectedAt : patch.expectedAt,
+          patch.notes === undefined ? before.notes : patch.notes,
+        ]
+      );
+      if (patch.lines) {
+        await client.query('DELETE FROM purchase_order_lines WHERE po_id = $1', [id]);
+        await insertPoLines(client, id, patch.lines);
+      }
+      return readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+    });
+  }
+
+  /** Send, cancel or close. Only sending emits an event (`purchase_order.sent`). */
+  async transitionPurchaseOrder(id: string, action: PoAction): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('change purchase order status', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertAction(before, action);
+      await client.query('UPDATE purchase_orders SET status = $2 WHERE id = $1', [id, action]);
+      const po = await readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+      if (action === 'sent') await insertOutboxEvent(client, 'purchase_order.sent', purchaseOrderEventPayload(po));
+      return po;
+    });
+  }
+
+  /** Adds stock and records the cost for each line, then moves the status; all or nothing. */
+  async receivePurchaseOrder(id: string, requested: ReceiveLine[]): Promise<ReceivedPurchaseOrder> {
+    return this.inTransaction('receive purchase order', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      const current = await readPoDetail(client, before);
+      const plan = planReceive(before, current.lines, requested);
+      for (const { line, qty, unitCostCents } of plan.items) {
+        const moved = await client.query(
+          `UPDATE purchase_order_lines SET qty_received = qty_received + $2
+           WHERE id = $1 AND qty_received + $2 <= qty_ordered`,
+          [line.id, qty]
+        );
+        const stocked = await client.query(
+          'UPDATE product_variants SET stock = stock + $2, unit_cost_cents = $3 WHERE id = $1',
+          [line.variantId, qty, unitCostCents]
+        );
+        if (moved.rowCount === 0) throw new ConflictError('Cannot receive more than was ordered', 'PO_OVER_RECEIVE');
+        if (stocked.rowCount === 0) throw new ValidationError('A received product no longer exists');
+      }
+      await client.query('UPDATE purchase_orders SET status = $2 WHERE id = $1', [id, plan.status]);
+      const po = await readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+      const receivedInFull = plan.status === 'received';
+      if (receivedInFull) await insertOutboxEvent(client, 'purchase_order.received', purchaseOrderEventPayload(po));
+      return { purchaseOrder: po, receivedInFull };
+    });
   }
 
   // ===== Service Operations =====
