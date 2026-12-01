@@ -17,6 +17,7 @@ export const EVENT_CATALOG = {
   'timeclock.clocked_out': 'A staff member or volunteer clocked out, or a forgotten punch was closed by the system.',
   'purchase_order.sent': 'A purchase order was sent to its vendor.',
   'purchase_order.received': 'A purchase order was received in full.',
+  'order.status_changed': 'A pickup order moved to a new fulfillment status.',
 } as const;
 
 export type EventType = keyof typeof EVENT_CATALOG;

@@ -1475,6 +1475,12 @@ export default function POS() {
               <Briefcase className="w-4 h-4 mr-1" />
               Services
             </Button>
+            {settings?.features?.pickup === true && (
+              <Button variant="outline" onClick={() => navigate('/pickup')} className="border-border" size="sm">
+                <Package className="w-4 h-4 mr-1" />
+                Pickup
+              </Button>
+            )}
             {giftCardsOn && (
               <>
                 <Button variant="outline" onClick={() => setGiftSellOpen(true)} className="border-border" size="sm">

@@ -48,6 +48,8 @@ const NOT_QUERIES = new Set([
   'loadInvoiceDetail',
   // Reads through the caller's client or pool; covered via the public time clock methods.
   'readTimeEntries',
+  // Runs on the caller's client; covered via createOrder and payPickupOrder.
+  'applyPaymentsTx',
 ]);
 
 const ID = '00000000-0000-0000-0000-000000000001';

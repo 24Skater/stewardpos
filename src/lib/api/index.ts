@@ -47,6 +47,8 @@ export type {
 export { modifiersApi } from './modifiers';
 export type { ModifierGroup, ModifierGroupInput, ModifierOptionInput, ProductModifierBinding } from './modifiers';
 export { ordersApi } from './orders';
+export { pickupApi } from './pickup';
+export type { PickupMove, PickupPayment } from './pickup';
 export { productsApi } from './products';
 export { categoriesApi } from './categories';
 export { registersApi, locationsApi } from './registers';

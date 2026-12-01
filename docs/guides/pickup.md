@@ -1,0 +1,55 @@
+# Pickup at the counter
+
+Orders that arrive through the [inbound endpoint](./inbound-orders.md) are handled at the register on the **Pickup** screen (the Pickup button on the register, or `/pickup`). It needs **Settings, Features, Pickup**; while that is off the screen's data calls answer 404 and the button is hidden.
+
+## Finding an order
+
+Type in the search box and press Find. The box matches:
+
+- the six character **pickup code** (exact, any case);
+- part of the customer's **name**;
+- a run of at least four **phone digits**, however the number is typed.
+
+With nothing typed the screen lists what is waiting: orders that are Ready, Awaiting pickup, or Picked up but not yet Completed. A search covers every open order, including new and confirmed ones.
+
+**Pickup codes are not unique.** Two orders can share one. A search therefore always shows every match, never just the first, and says how many there are. Check the name and the items before handing one over. Lists show at most 50 orders.
+
+## Status steps
+
+| From | Can move to |
+|------|-------------|
+| New (`SUBMITTED`) | Confirmed, Ready |
+| Confirmed | Ready |
+| Ready | Awaiting pickup, Picked up |
+| Awaiting pickup | Picked up |
+| Picked up | Completed |
+
+The server checks every move: a move not in the table is refused with 409, and so is a move on an order someone else already changed. Moves need the `orders` write permission and each one is written to the audit log. Canceling and refunding are not available here, because they have to put stock and money right; handle those through returns.
+
+**Mark picked up** moves the order to Picked up and then Completed. Handing over an unpaid order is refused (`PAYMENT_REQUIRED`).
+
+## Customers are told when it is ready
+
+Moving an order to Ready sends the `pickup_ready` template (edit it under Admin, Templates) by email when the order has an email address, and by text when SMS is switched on, the order has a phone number and the customer has opted in. A failed message is logged and never blocks the move.
+
+## Unpaid orders
+
+An order the customer pays for at pickup shows **Unpaid** and has no Mark picked up button. Press **Take payment**, choose how the customer is paying and confirm.
+
+- The amount is the order's own total, set by the server when the order arrived. The screen cannot change a price, and the server refuses a tender that does not add up to its figure.
+- Cash asks for the amount handed over and works out change. Cash is counted in this register's open drawer, and the sale is attributed to this register and cashier.
+- Zelle, other, store credit and gift card need the confirmation or code. Store credit and gift card balances are spent in the same step.
+- **Card is not offered here.** The card reader flow prices a cart, so nothing would tie a charge to this order. Take a card payment on a separate terminal and record it as Other with its reference.
+- Once paid, the order shows Paid and can be handed over. Paying twice is refused.
+
+An order flagged *sender charged a different amount* was paid outside with a different total than ours; have a manager look at it before handing it over.
+
+## Reports
+
+Receipts (Admin, Receipts) has a **Source** column and a **Source** filter. Type `instore` for register sales only, or the sender's name (for example `shop`) for orders from that sender. The filter applies when you press Search.
+
+## Webhooks
+
+Each move emits `order.status_changed` with the order id, source, external id, pickup code, `from`, `to` and `paid`. No customer details are included. See [webhooks.md](./webhooks.md).
+
+Check your local rules on what you must tell a customer about their order and what you keep.

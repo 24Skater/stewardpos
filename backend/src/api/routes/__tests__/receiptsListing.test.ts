@@ -252,6 +252,12 @@ describe('GET /api/receipts/search', () => {
 
     expect(searchOrders.mock.calls[0][0].limit).toBe(50);
   });
+
+  it('passes the source filter through, lower-cased', async () => {
+    await request(app).get('/api/receipts/search?source=Shop').set(auth());
+
+    expect(searchOrders.mock.calls[0][0].source).toBe('shop');
+  });
 });
 
 describe('POST /api/receipts/:id/start-return', () => {

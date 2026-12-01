@@ -338,6 +338,15 @@ export interface Order {
   items?: OrderItem[];
   /** One row per tender. `paymentMethod` is the summary: a name, or 'Split'. */
   payments?: Payment[];
+  /** Set on orders that arrived from outside the store; all null / defaults on a register sale. */
+  externalSource?: string | null;
+  externalId?: string | null;
+  customerName?: string | null;
+  fulfillmentStatus?: FulfillmentStatus | null;
+  pickupCode?: string | null;
+  /** False for an inbound order the customer pays for at pickup. */
+  paid?: boolean;
+  priceMismatch?: boolean;
   /**
    * Cards sold in this sale. `code` is present only on the create response and only once: show it,
    * never store it.
@@ -416,6 +425,17 @@ export interface QuotedCart {
 }
 
 export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
+
+/** Where an inbound pickup order is in its life; null on a register sale. */
+export type FulfillmentStatus =
+  | 'SUBMITTED'
+  | 'CONFIRMED'
+  | 'READY'
+  | 'AWAITING_PICKUP'
+  | 'PICKED_UP'
+  | 'COMPLETED'
+  | 'CANCELED'
+  | 'REFUNDED';
 
 /** One tender against a sale. Amounts must add up to the server's total. */
 export interface PaymentRequest {

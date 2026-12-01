@@ -323,6 +323,30 @@ export function mapInboundOrderFields(r: DbRow): DbRow {
   };
 }
 
+/** The `order.status_changed` webhook payload: ids and states only, no customer details. */
+export function statusChangedPayload(row: DbRow, from: string, to: string): DbRow {
+  return { orderId: row.id, externalSource: row.external_source ?? null, externalId: row.external_id ?? null, pickupCode: row.pickup_code ?? null, from, to, paid: Boolean(row.paid) };
+}
+
+/** What a pickup lookup matches on; each pattern is null when the typed text cannot be that kind of key. */
+export interface PickupSearch {
+  code: string | null;
+  namePattern: string | null;
+  phonePattern: string | null;
+}
+
+/** What the counter records when it takes payment for an order that arrived unpaid. */
+export interface PickupPaymentInput {
+  payments: Array<{ method: string; amount: number; reference?: string }>;
+  paymentMethod: string;
+  amountTendered?: number;
+  changeGiven?: number;
+  registerId: string;
+  cashierUserId?: string;
+  drawerSessionId: string | null;
+  giftCardActorId: string | null;
+}
+
 export function mapOrderItemModifierRow(r: DbRow): OrderItemModifier {
   return { optionId: r.option_id ?? null, name: r.name, priceDelta: centsToDollars(r.price_delta_cents) };
 }
