@@ -37,7 +37,8 @@ You are looking for `Running database migrations`, then either
 Older installs connected to Postgres as one all-powerful user. The backend now
 connects as an **app role** that owns nothing and cannot change the schema, and
 runs migrations as the **owner** (your existing `POSTGRES_USER`). A third
-**system role** is created for later use. The backend refuses to start if the
+**system role** is used for sign-in and device lookups that happen before an
+organization is known, so the backend needs its credentials too. The backend refuses to start if the
 owner and app users are the same.
 
 Before step 3, add two passwords to `.env`, each different from

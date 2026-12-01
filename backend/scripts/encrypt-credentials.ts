@@ -12,7 +12,9 @@
  *   npm run encrypt-credentials
  */
 
-import db from '../src/services/database';
+import db, { type DatabaseAdapter } from '../src/services/database';
+import { runWithOrg } from '../src/services/orgContext';
+import { listOrgIds } from '../src/services/systemDb';
 import logger from '../src/utils/logger';
 import { encryptSecret, isEncrypted, encryptionAvailable } from '../src/services/credentialCrypto';
 
@@ -33,16 +35,27 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Settings are per organization (the system path lists them), and each is rewritten in its own org.
   const adapter = db.getAdapter();
+  let changed = 0;
+  for (const orgId of await listOrgIds(adapter)) {
+    changed += await runWithOrg(orgId, () => encryptOrgCredentials(adapter));
+  }
+
+  if (changed === 0) {
+    logger.info('Every stored credential is already encrypted, or none are stored.');
+  } else {
+    logger.info(`Encrypted ${changed} credential(s). Keep CREDENTIALS_KEY safe — without it these cannot be read back.`);
+  }
+  await db.close();
+}
+
+/** Encrypts the current org's plaintext credentials and returns how many it changed. */
+async function encryptOrgCredentials(adapter: DatabaseAdapter): Promise<number> {
   const settings = (await adapter.getSettings()) as Record<string, unknown> | null;
   const config = (settings?.config as Record<string, unknown>) ?? {};
   const credentials = config.terminalCredentials as Record<string, unknown> | null | undefined;
-
-  if (!credentials || Object.keys(credentials).length === 0) {
-    logger.info('No payment credentials are stored; nothing to do.');
-    await db.close();
-    return;
-  }
+  if (!credentials || Object.keys(credentials).length === 0) return 0;
 
   const updated: Record<string, unknown> = {};
   let changed = 0;
@@ -59,19 +72,13 @@ async function main(): Promise<void> {
     }
   }
 
-  if (changed === 0) {
-    logger.info('Every stored credential is already encrypted.');
-    await db.close();
-    return;
+  if (changed > 0) {
+    await adapter.updateSettings({
+      ...(settings ?? {}),
+      config: { ...config, terminalCredentials: updated },
+    });
   }
-
-  await adapter.updateSettings({
-    ...(settings ?? {}),
-    config: { ...config, terminalCredentials: updated },
-  });
-
-  logger.info(`Encrypted ${changed} credential(s). Keep CREDENTIALS_KEY safe — without it these cannot be read back.`);
-  await db.close();
+  return changed;
 }
 
 main().catch(async (error) => {

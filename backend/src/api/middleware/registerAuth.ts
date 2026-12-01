@@ -4,6 +4,7 @@ import { AuthenticationError, ForbiddenError } from '../../utils/errors';
 import db from '../../services/database';
 import { verifyDeviceToken } from '../../services/registerEnrolment';
 import { REGISTER_TOKEN_INVALID } from './registerErrorCodes';
+import { runWithOrg } from '../../services/orgContext';
 
 /**
  * Device-credential authentication.
@@ -56,7 +57,8 @@ export async function requireRegisterToken(
     }
 
     req.tokenRegister = result.register;
-    next();
+    // No session here: the device's own register decides the org the rest of the request runs in.
+    runWithOrg(String(result.register.orgId), next);
   } catch (error) {
     next(error);
   }

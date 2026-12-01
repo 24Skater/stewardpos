@@ -4,6 +4,8 @@ import type { DbRow } from '../adapters/db/types';
 import type { DatabaseAdapter } from './database';
 import { getOpenShift, endShift } from './registerShifts';
 import { BCRYPT_ROUNDS } from './hashing';
+import { runWithOrg } from './orgContext';
+import { findRegisterCredentialsByPrefix } from './systemDb';
 
 /**
  * Device enrolment: turning a register from a name any browser can claim
@@ -182,8 +184,9 @@ export async function redeemPairingCode(
 ): Promise<RedeemPairingCodeResult> {
   const code = normalizePairingCode(rawCode);
   const prefix = code.slice(0, PAIRING_CODE_GROUP_SIZE);
+  // The system path: which org the code belongs to is what this lookup finds out.
   const candidates =
-    code.length === PAIRING_CODE_LENGTH ? await adapter.getPairingCredentialsByPrefix(prefix) : [];
+    code.length === PAIRING_CODE_LENGTH ? await findRegisterCredentialsByPrefix(adapter, 'pairing', prefix) : [];
 
   let matched: DbRow | null = null;
   for (const candidate of candidates) {
@@ -204,6 +207,11 @@ export async function redeemPairingCode(
   if (matched.enrolledAt != null) return 'already_redeemed';
   if (Number(matched.pairingExpiresAt) <= Date.now()) return 'expired';
 
+  return runWithOrg(String(matched.orgId), () => enrol(adapter, matched));
+}
+
+/** The rest of {@link redeemPairingCode}, in the org of the code it matched. */
+async function enrol(adapter: DatabaseAdapter, matched: DbRow): Promise<RedeemPairingCodeResult> {
   const register = await adapter.getRegisterById(String(matched.registerId));
   if (!register) return 'unknown';
   if (register.status === 'retired') return 'retired';
@@ -250,7 +258,7 @@ export async function verifyDeviceToken(
   rawToken: string
 ): Promise<VerifyDeviceTokenResult> {
   const prefix = rawToken.split('_').slice(0, 2).join('_');
-  const candidates = await adapter.getRegisterCredentialsByTokenPrefix(prefix);
+  const candidates = await findRegisterCredentialsByPrefix(adapter, 'token', prefix);
 
   let matched: DbRow | null = null;
   for (const candidate of candidates) {
@@ -266,14 +274,17 @@ export async function verifyDeviceToken(
 
   if (matched.revokedAt != null) return 'revoked';
 
-  const register = await adapter.getRegisterById(String(matched.registerId));
-  if (!register) return 'invalid';
+  const credential = matched;
+  return runWithOrg(String(credential.orgId), async (): Promise<VerifyDeviceTokenResult> => {
+    const register = await adapter.getRegisterById(String(credential.registerId));
+    if (!register) return 'invalid';
 
-  // Best-effort: a failure to stamp last-used must not fail the request that
-  // is, itself, evidence the credential works.
-  await adapter.touchRegisterCredentialLastUsed(String(matched.id));
+    // Best-effort: a failure to stamp last-used must not fail the request
+    // that is, itself, evidence the credential works.
+    await adapter.touchRegisterCredentialLastUsed(String(credential.id));
 
-  return { register, credentialId: String(matched.id) };
+    return { register, credentialId: String(credential.id) };
+  });
 }
 
 export type RevokeCredentialResult = { register: DbRow; credentials: DbRow[] } | 'not_found';

@@ -17,10 +17,19 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  */
 const query = vi.fn();
 
+// The seeder's pool is org-scoped, so each statement arrives on a checked-out client between the
+// wrapper's own BEGIN (which sets the org) and COMMIT; only the statements themselves reach `query`.
+const isTransactionControl = (sql: string) => /^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(sql);
+
 vi.mock('pg', () => ({
   Pool: class {
     query = query;
     end = vi.fn();
+    connect = async () => ({
+      query: async (sql: string, values?: unknown[]) =>
+        isTransactionControl(sql) ? { rows: [] } : query(sql, values),
+      release: vi.fn(),
+    });
   },
 }));
 

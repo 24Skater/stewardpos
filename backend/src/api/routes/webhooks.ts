@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import db from '../../services/database';
 import logger from '../../utils/logger';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
 import { getHandler, registerHandler } from '../../webhooks/registry';
 import type { InboundEvent } from '../../webhooks/registry';
 import { stripeHandler } from '../../webhooks/stripeHandler';
@@ -25,7 +26,13 @@ const router = Router();
 registerHandler(stripeHandler);
 registerHandler(twilioHandler);
 
-router.post('/:provider', async (req: Request, res: Response) => {
+/**
+ * The default org for now: one webhook URL per install. Per-org URLs, which know the org before the
+ * signature check, are T-51.
+ */
+router.post('/:provider', (req: Request, res: Response) => runWithOrg(DEFAULT_ORG_ID, () => receive(req, res)));
+
+async function receive(req: Request, res: Response) {
   const provider = String(req.params.provider);
   const handler = getHandler(provider);
   if (!handler) return res.status(404).json({ error: 'Unknown provider' });
@@ -87,6 +94,6 @@ router.post('/:provider', async (req: Request, res: Response) => {
   // Always 200 once the signature checked out. A non-2xx tells the provider to
   // retry, and retrying an event we have already claimed cannot achieve anything.
   return res.status(200).json({ received: true });
-});
+}
 
 export default router;

@@ -7,6 +7,8 @@ import db from '../../services/database';
 import { AuthenticationError } from '../../utils/errors';
 import { getOpenShift, touchShift } from '../../services/registerShifts';
 import { SHIFT_ENDED, REGISTER_INACTIVE } from './registerErrorCodes';
+import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
+import { findApiKeyByPrefix, findLoginUser } from '../../services/systemDb';
 
 /**
  * How long a shift's idle clock is left untouched before `authenticate`
@@ -43,14 +45,7 @@ export interface AuthenticatedApiKey {
  */
 export type ApiKeyScope = 'read' | 'write' | 'delete' | 'admin' | 'orders:inbound';
 
-/**
- * The organization every existing row implicitly belongs to.
- *
- * A fixed id, matching migration 014, so the fallback needs no lookup on the
- * request path and a token minted before orgs existed still resolves to a real
- * organization rather than to `undefined`.
- */
-export const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
+export { DEFAULT_ORG_ID };
 
 export interface AuthRequest extends Request {
   apiKey?: AuthenticatedApiKey;
@@ -58,9 +53,9 @@ export interface AuthRequest extends Request {
    * The tenant this request belongs to.
    *
    * Always set on an authenticated request — the default org when the user has
-   * none — so a consumer never has to decide what a missing value means. It is
-   * not yet used to scope queries; see docs/guides/multi-tenant.md for why the
-   * column and the filtering land separately.
+   * none — so a consumer never has to decide what a missing value means. The
+   * rest of the request runs inside `runWithOrg(orgId)`, which is what every
+   * database statement is scoped by; see docs/guides/multi-tenant.md.
    */
   orgId?: string;
   user?: {
@@ -168,7 +163,8 @@ async function authenticateApiKey(req: AuthRequest): Promise<boolean> {
 
   // `spk_<8 hex>_<64 hex>` — the prefix is indexed, the secret is not stored.
   const prefix = key.split('_').slice(0, 2).join('_');
-  const record = await db.getAdapter().getApiKeyByPrefix(prefix);
+  // The system path: the key's org is not known until the key is found.
+  const record = await findApiKeyByPrefix(db.getAdapter(), prefix);
 
   if (!record || record.isActive === false) {
     throw new AuthenticationError('Not authenticated');
@@ -182,21 +178,36 @@ async function authenticateApiKey(req: AuthRequest): Promise<boolean> {
 
   const scopes = (record.scopes as ApiKeyScope[]) ?? ['read'];
   req.apiKey = { id: String(record.id), name: String(record.name), scopes };
-  // Keys are not org-scoped yet; they belong to the install, which is one org.
-  req.orgId = (record.orgId as string) ?? DEFAULT_ORG_ID;
+  req.orgId = String(record.orgId);
   req.user = {
     id: `api-key:${record.id}`,
     email: `api-key:${record.name}`,
     roleIds: [],
     roles: [roleForScopes(scopes)],
   };
-
-  // Best-effort: a failure to stamp last-used must not fail the request.
-  db.getAdapter()
-    .updateApiKeyLastUsed(String(record.id))
-    .catch((error: unknown) => logger.warn('Could not record API key usage', error));
-
   return true;
+}
+
+/** Best-effort, inside the request's org: a failure to stamp last-used must not fail the request. */
+function recordApiKeyUse(keyId: string): void {
+  db.getAdapter()
+    .updateApiKeyLastUsed(keyId)
+    .catch((error: unknown) => logger.warn('Could not record API key usage', error));
+}
+
+/**
+ * Which org a session token acts for, decided before anything is read in it. Tokens carry the claim;
+ * only one minted before orgs existed falls back to the system lookup of its user.
+ */
+async function orgForClaims(claims: TokenClaims): Promise<string> {
+  if (claims.orgId) {
+    if (!isOrgId(claims.orgId)) throw new AuthenticationError('Not authenticated');
+    return claims.orgId;
+  }
+  if (claims.registerPrincipal) return DEFAULT_ORG_ID;
+  const user = await findLoginUser(db.getAdapter(), claims.email);
+  if (!user) throw new AuthenticationError('Not authenticated');
+  return user.orgId;
 }
 
 function readBearerToken(req: Request): string | null {
@@ -224,7 +235,11 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
     // An API key is an alternative credential, not a lesser one: it produces the
     // same `req.user` shape so every downstream permission check is unchanged.
     if (await authenticateApiKey(req)) {
-      return next();
+      const keyId = req.apiKey!.id;
+      return runWithOrg(req.orgId!, () => {
+        recordApiKeyUse(keyId);
+        next();
+      });
     }
 
     const token = readBearerToken(req);
@@ -247,85 +262,97 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
       throw error;
     }
 
-    if (claims.registerPrincipal) {
-      // A no-PIN till session's identity is the register, not a row in
-      // `users` — its email is the synthetic `register:<id>` minted by
-      // `routes/till.ts`, which `getUserByEmail` can never resolve. Build
-      // `req.user` straight from the token instead, the same way
-      // `authenticateApiKey` above builds one for a non-human caller,
-      // rather than weakening the lookup for every other session.
-      req.orgId = claims.orgId ?? DEFAULT_ORG_ID;
-      req.user = {
-        id: claims.id,
-        email: claims.email,
-        roleIds: [],
-        roles: [],
-      };
-    } else {
-      const user = await db.getAdapter().getUserByEmail(claims.email);
-      if (!user || user.status !== 'active') {
-        throw new AuthenticationError('Not authenticated');
-      }
-
-      // The stored value wins over the token's, for the same reason roles are
-      // reloaded here: a token outlives a change, and moving a user between orgs
-      // should not wait for it to expire.
-      req.orgId = (user.orgId as string) ?? claims.orgId ?? DEFAULT_ORG_ID;
-      req.user = {
-        id: String(user.id),
-        email: String(user.email),
-        roleIds: (user.roleIds as string[]) || [],
-        roles: (user.roles as AuthRole[]) || [],
-      };
-    }
-
-    // A till session is only as alive as the thing that opened it. Checked
-    // after `req.user` is built so the failure path is identical for every
-    // caller, and skipped entirely for a password session, which carries
-    // none of these claims.
-    if (claims.shiftId || claims.registerId || claims.assumed) {
-      req.tillSession = { shiftId: claims.shiftId, registerId: claims.registerId, assumed: claims.assumed };
-    }
-
-    // Both claims are validated, not one. A PIN session carries both, and the
-    // register half is what makes a revoked till stop working: ending the
-    // shift on revoke/retire/disable (services/registers.ts,
-    // registerEnrolment.ts) is the primary defence, but a shift that somehow
-    // outlives its register — a race, a manual DB edit — must not keep
-    // authorizing either. An `else if` here previously let a revoked
-    // register's PIN sessions keep working until the shift merely went idle.
-    if (claims.shiftId) {
-      const shift = await db.getAdapter().getRegisterShiftById(claims.shiftId);
-      // `getOpenShift` rather than reading `endedAt` here: it is the single
-      // place idle expiry is decided, so a session and its shift can never
-      // disagree about whether the cashier has walked away.
-      const open = shift ? await getOpenShift(db.getAdapter(), String(shift.registerId)) : null;
-      if (!open || String(open.id) !== claims.shiftId) {
-        throw new AuthenticationError('That shift has ended', SHIFT_ENDED);
-      }
-      // The token's register must be the shift's own. Nothing else asserts
-      // this, and `/refresh` copies `registerId` forward into every future
-      // token, so a mismatch here would otherwise ride along indefinitely.
-      if (claims.registerId && String(open.registerId) !== claims.registerId) {
-        throw new AuthenticationError('That shift has ended', SHIFT_ENDED);
-      }
-
-      const sinceActivity = Date.now() - Number(open.lastActivityAt);
-      if (sinceActivity > ACTIVITY_BUMP_THROTTLE_MS) {
-        await touchShift(db.getAdapter(), claims.shiftId);
-      }
-    }
-
-    if (claims.registerId) {
-      const register = await db.getAdapter().getRegisterById(claims.registerId);
-      if (!register || register.status !== 'active') {
-        throw new AuthenticationError('That register is no longer active', REGISTER_INACTIVE);
-      }
-    }
-
-    next();
+    const orgId = await orgForClaims(claims);
+    await runWithOrg(orgId, async () => {
+      await loadSession(req, claims, orgId);
+      next();
+    });
   } catch (error) {
     next(error);
+  }
+}
+
+/**
+ * Everything `authenticate` reads about a session, run inside its org: the user (or the register, for
+ * a no-PIN till session), then the shift and register the token is bound to. Throws to refuse.
+ */
+async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string): Promise<void> {
+  if (claims.registerPrincipal) {
+    // A no-PIN till session's identity is the register, not a row in
+    // `users` — its email is the synthetic `register:<id>` minted by
+    // `routes/till.ts`, which `getUserByEmail` can never resolve. Build
+    // `req.user` straight from the token instead, the same way
+    // `authenticateApiKey` above builds one for a non-human caller,
+    // rather than weakening the lookup for every other session.
+    req.orgId = orgId;
+    req.user = {
+      id: claims.id,
+      email: claims.email,
+      roleIds: [],
+      roles: [],
+    };
+  } else {
+    const user = await db.getAdapter().getUserByEmail(claims.email);
+    if (!user || user.status !== 'active') {
+      throw new AuthenticationError('Not authenticated');
+    }
+
+    // A token outlives a change, so a user moved to another org since it was
+    // minted is refused here (and signs in again) rather than acting in the old one.
+    if (String(user.orgId ?? DEFAULT_ORG_ID) !== orgId) {
+      throw new AuthenticationError('Not authenticated');
+    }
+    req.orgId = orgId;
+    req.user = {
+      id: String(user.id),
+      email: String(user.email),
+      roleIds: (user.roleIds as string[]) || [],
+      roles: (user.roles as AuthRole[]) || [],
+    };
+  }
+
+  // A till session is only as alive as the thing that opened it. Checked
+  // after `req.user` is built so the failure path is identical for every
+  // caller, and skipped entirely for a password session, which carries
+  // none of these claims.
+  if (claims.shiftId || claims.registerId || claims.assumed) {
+    req.tillSession = { shiftId: claims.shiftId, registerId: claims.registerId, assumed: claims.assumed };
+  }
+
+  // Both claims are validated, not one. A PIN session carries both, and the
+  // register half is what makes a revoked till stop working: ending the
+  // shift on revoke/retire/disable (services/registers.ts,
+  // registerEnrolment.ts) is the primary defence, but a shift that somehow
+  // outlives its register — a race, a manual DB edit — must not keep
+  // authorizing either. An `else if` here previously let a revoked
+  // register's PIN sessions keep working until the shift merely went idle.
+  if (claims.shiftId) {
+    const shift = await db.getAdapter().getRegisterShiftById(claims.shiftId);
+    // `getOpenShift` rather than reading `endedAt` here: it is the single
+    // place idle expiry is decided, so a session and its shift can never
+    // disagree about whether the cashier has walked away.
+    const open = shift ? await getOpenShift(db.getAdapter(), String(shift.registerId)) : null;
+    if (!open || String(open.id) !== claims.shiftId) {
+      throw new AuthenticationError('That shift has ended', SHIFT_ENDED);
+    }
+    // The token's register must be the shift's own. Nothing else asserts
+    // this, and `/refresh` copies `registerId` forward into every future
+    // token, so a mismatch here would otherwise ride along indefinitely.
+    if (claims.registerId && String(open.registerId) !== claims.registerId) {
+      throw new AuthenticationError('That shift has ended', SHIFT_ENDED);
+    }
+
+    const sinceActivity = Date.now() - Number(open.lastActivityAt);
+    if (sinceActivity > ACTIVITY_BUMP_THROTTLE_MS) {
+      await touchShift(db.getAdapter(), claims.shiftId);
+    }
+  }
+
+  if (claims.registerId) {
+    const register = await db.getAdapter().getRegisterById(claims.registerId);
+    if (!register || register.status !== 'active') {
+      throw new AuthenticationError('That register is no longer active', REGISTER_INACTIVE);
+    }
   }
 }
 
@@ -342,10 +369,11 @@ export async function optionalAuth(req: AuthRequest, _res: Response, next: NextF
     if (!token) return next();
 
     const claims = jwt.verify(token, config.jwt.secret) as TokenClaims;
-    const user = await db.getAdapter().getUserByEmail(claims.email);
+    const orgId = await orgForClaims(claims);
+    const user = await runWithOrg(orgId, () => db.getAdapter().getUserByEmail(claims.email));
 
-    if (user && user.status === 'active') {
-      req.orgId = (user.orgId as string) ?? claims.orgId ?? DEFAULT_ORG_ID;
+    if (user && user.status === 'active' && String(user.orgId ?? DEFAULT_ORG_ID) === orgId) {
+      req.orgId = orgId;
       req.user = {
         id: String(user.id),
         email: String(user.email),
@@ -357,5 +385,7 @@ export async function optionalAuth(req: AuthRequest, _res: Response, next: NextF
     // Anonymous is a valid outcome here; never fail the request.
   }
 
+  // Anonymous callers carry no org, so anything they reach that reads the database fails loudly.
+  if (req.orgId) return runWithOrg(req.orgId, next);
   next();
 }

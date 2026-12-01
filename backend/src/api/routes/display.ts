@@ -10,6 +10,7 @@ import { ConflictError, ForbiddenError, UnprocessableEntityError, Authentication
 import { asValidationError } from '../../utils/zod';
 import db from '../../services/database';
 import logger from '../../utils/logger';
+import { runWithOrg } from '../../services/orgContext';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
@@ -61,12 +62,15 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
     if (result === 'retired') throw new UnprocessableEntityError('That register has been retired');
 
     logger.info(`Customer display ${result.display.id} paired to register ${result.display.registerId}`);
-    await audit(req, {
-      action: 'create',
-      entity: 'customer_display',
-      entityId: String(result.display.id),
-      after: { registerId: result.display.registerId, isTouch: result.display.isTouch, enrolled: true },
-    });
+    // No session: the paired display's org is the one this audit row belongs to.
+    await runWithOrg(String(result.display.orgId), () =>
+      audit(req, {
+        action: 'create',
+        entity: 'customer_display',
+        entityId: String(result.display.id),
+        after: { registerId: result.display.registerId, isTouch: result.display.isTouch, enrolled: true },
+      })
+    );
     res.status(201).json({
       success: true,
       data: { token: result.token, isTouch: result.display.isTouch },

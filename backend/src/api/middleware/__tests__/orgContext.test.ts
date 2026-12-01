@@ -97,18 +97,22 @@ describe('req.orgId', () => {
     expect(await resolvedOrgId(token())).toBe(DEFAULT_ORG_ID);
   });
 
-  it('prefers the stored org over the token claim', async () => {
-    // Same reason roles are reloaded per request: a token outlives a change,
-    // and moving a user between orgs should not wait for it to expire.
+  it('uses the token claim, which the stored org must match', async () => {
     getUserByEmail.mockResolvedValue(user({ orgId: OTHER_ORG }));
 
-    expect(await resolvedOrgId(token({ orgId: DEFAULT_ORG_ID }))).toBe(OTHER_ORG);
+    expect(await resolvedOrgId(token({ orgId: OTHER_ORG }))).toBe(OTHER_ORG);
   });
 
-  it('uses the token claim when the user record carries none', async () => {
-    getUserByEmail.mockResolvedValue(user({ orgId: null }));
+  it('refuses a token whose org the user has since left', async () => {
+    // The org is chosen from the token before the user is read in it, so a user
+    // moved between orgs signs in again rather than acting in the old one.
+    getUserByEmail.mockResolvedValue(user({ orgId: OTHER_ORG }));
 
-    expect(await resolvedOrgId(token({ orgId: OTHER_ORG }))).toBe(OTHER_ORG);
+    const response = await request(app)
+      .post('/api/auth/refresh')
+      .set('Authorization', `Bearer ${token({ orgId: DEFAULT_ORG_ID })}`);
+
+    expect(response.status).toBe(401);
   });
 });
 

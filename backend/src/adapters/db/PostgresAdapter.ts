@@ -48,6 +48,7 @@ import {
   type Vendor,
 } from './purchaseOrders';
 import { Pool, type PoolClient } from 'pg';
+import { orgScopedPool, type OrgScopedPool } from './orgScopedPool';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
 import {
@@ -125,7 +126,6 @@ import { toCents } from '../../services/pricing';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
 import type {
   DeliveryMark,
-  DueDelivery,
   WebhookDeliveryRow,
   WebhookSubscription,
 } from '../../services/webhookDelivery';
@@ -422,7 +422,7 @@ function mapRegister(row: DbRow): DbRow {
  * by `services/registerEnrolment.ts` for its own `bcrypt.compare` calls,
  * never returned directly by a route.
  */
-function mapRegisterCredential(row: DbRow): DbRow {
+export function mapRegisterCredential(row: DbRow): DbRow {
   return {
     id: String(row.id),
     registerId: String(row.register_id),
@@ -455,7 +455,21 @@ function mapDisplayState(row: DbRow): DbRow {
 }
 
 /** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
-function mapCustomerDisplay(row: DbRow): DbRow {
+/** An `api_keys` row as `authenticate` checks it; the hash is for its bcrypt compare and never reaches a route. */
+export function mapApiKeyForAuth(k: DbRow): DbRow {
+  return {
+    id: k.id,
+    name: k.name,
+    keyPrefix: k.key_prefix,
+    keyHash: k.key_hash,
+    scopes: k.scopes || ['read'],
+    rateLimit: k.rate_limit,
+    isActive: k.is_active,
+    expiresAt: k.expires_at ? new Date(k.expires_at as string).getTime() : null,
+  };
+}
+
+export function mapCustomerDisplay(row: DbRow): DbRow {
   return {
     id: String(row.id),
     orgId: String(row.org_id),
@@ -831,10 +845,11 @@ async function applyLoyaltyPointsOnClient(client: PoolClient, change: LoyaltyPoi
 }
 
 export class PostgresAdapter {
-  private pool: Pool;
+  /** Every statement through this pool runs as the current org; see orgScopedPool.ts. */
+  private pool: OrgScopedPool;
 
   constructor(config: PostgresConfig) {
-    this.pool = new Pool({
+    const pool = new Pool({
       host: config.host,
       port: config.port,
       database: config.database,
@@ -847,18 +862,18 @@ export class PostgresAdapter {
     });
 
     // Handle pool errors
-    this.pool.on('error', (err) => {
+    pool.on('error', (err) => {
       logger.error('Unexpected error on idle PostgreSQL client', err);
     });
+    this.pool = orgScopedPool(pool);
 
     logger.info('PostgreSQL adapter initialized');
   }
 
   async testConnection(): Promise<boolean> {
     try {
-      const client = await this.pool.connect();
-      await client.query('SELECT NOW()');
-      client.release();
+      // Reads no table, so it needs no org: startup and the readiness probe run it outside any request.
+      await this.pool.raw.query('SELECT NOW()');
       logger.info('PostgreSQL connection test successful');
       return true;
     } catch (error) {
@@ -1323,46 +1338,6 @@ export class PostgresAdapter {
       throw new DatabaseError('Failed to enqueue event');
     } finally {
       client.release();
-    }
-  }
-
-  /** Claims rows with SKIP LOCKED and leases them so a second runner skips them. */
-  async claimDueDeliveries(limit: number): Promise<DueDelivery[]> {
-    try {
-      const result = await this.pool.query(
-        `WITH due AS (
-           SELECT id FROM webhook_deliveries
-           WHERE status IN ('pending', 'failed') AND next_attempt_at <= NOW()
-           ORDER BY next_attempt_at LIMIT $1
-           FOR UPDATE SKIP LOCKED
-         ), leased AS (
-           UPDATE webhook_deliveries d SET next_attempt_at = NOW() + INTERVAL '5 minutes'
-           FROM due WHERE d.id = due.id
-           RETURNING d.id, d.event_id, d.subscription_id, d.attempts
-         )
-         SELECT l.id, l.event_id, l.attempts, e.event_type, e.org_id, e.payload, e.created_at,
-                s.url, s.secret_enc, s.secret_prev_enc, s.secret_prev_expires_at
-         FROM leased l
-         JOIN outbox_events e ON e.id = l.event_id
-         JOIN webhook_subscriptions s ON s.id = l.subscription_id`,
-        [limit]
-      );
-      return result.rows.map((r) => ({
-        id: r.id,
-        eventId: r.event_id,
-        eventType: r.event_type,
-        orgId: r.org_id,
-        payload: r.payload,
-        createdAt: new Date(r.created_at).getTime(),
-        attempts: r.attempts,
-        url: r.url,
-        secretEnc: r.secret_enc,
-        secretPrevEnc: r.secret_prev_enc,
-        secretPrevExpiresAt: r.secret_prev_expires_at ? new Date(r.secret_prev_expires_at).getTime() : null,
-      }));
-    } catch (error) {
-      logger.error('Error claiming webhook deliveries:', error);
-      throw new DatabaseError('Failed to claim webhook deliveries');
     }
   }
 
@@ -4473,17 +4448,7 @@ export class PostgresAdapter {
         return null;
       }
 
-      const k = result.rows[0];
-      return {
-        id: k.id,
-        name: k.name,
-        keyPrefix: k.key_prefix,
-        keyHash: k.key_hash,
-        scopes: k.scopes || ['read'],
-        rateLimit: k.rate_limit,
-        isActive: k.is_active,
-        expiresAt: k.expires_at ? new Date(k.expires_at).getTime() : null,
-      };
+      return mapApiKeyForAuth(result.rows[0]);
     } catch (error) {
       logger.error('Error getting API key by prefix:', error);
       throw new DatabaseError('Failed to get API key');

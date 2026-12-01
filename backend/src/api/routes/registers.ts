@@ -19,6 +19,7 @@ import {
 import db from '../../services/database';
 import config from '../../config';
 import logger from '../../utils/logger';
+import { runWithOrg } from '../../services/orgContext';
 import { audit } from '../../services/audit';
 import {
   createRegister as createRegisterService,
@@ -151,12 +152,15 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
     // No req.user — this endpoint has no session — but a credential going
     // live is exactly what an audit log is for, even with no human actor to
     // attribute it to yet; `audit()` records a null userId in that case.
-    await audit(req, {
-      action: 'create',
-      entity: 'register_credential',
-      entityId: String(result.register.id),
-      after: { registerId: result.register.id, enrolled: true },
-    });
+    // No session: the paired register's org is the one this audit row belongs to.
+    await runWithOrg(String(result.register.orgId), () =>
+      audit(req, {
+        action: 'create',
+        entity: 'register_credential',
+        entityId: String(result.register.id),
+        after: { registerId: result.register.id, enrolled: true },
+      })
+    );
 
     res.status(201).json({
       success: true,

@@ -22,7 +22,7 @@ const configSchema = z.object({
     user: z.string().optional(),
     password: z.string().optional(),
     // The owner runs migrations, the seeder and the demo reset; `user` is the unprivileged app role
-    // and `systemUser` is the BYPASSRLS role that T-48's narrow system path will use.
+    // and `systemUser` is the BYPASSRLS role of the narrow system path (services/systemDb.ts).
     ownerUser: z.string().optional(),
     ownerPassword: z.string().optional(),
     systemUser: z.string().optional(),

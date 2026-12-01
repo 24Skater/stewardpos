@@ -6,7 +6,8 @@ import { assertAppRoleIsSafe } from './services/dbSelfCheck';
 import app from './app';
 import { warnIfCredentialsUnprotected } from './services/credentialCrypto';
 
-import { startJob } from './services/jobs';
+import { forEachOrg, startJob } from './services/jobs';
+import { claimDueDeliveries } from './services/systemDb';
 import { runDeliveries } from './services/webhookDelivery';
 import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
 import { expireLoyaltyPoints, LOYALTY_EXPIRY_SWEEP_MS } from './loyalty';
@@ -47,29 +48,30 @@ const startServer = async () => {
      * condition it has had all along — but loud, and it names the fix.
      */
     try {
-      const settings = await db.getAdapter().getSettings();
-      const config = (settings?.config as Record<string, unknown>) ?? {};
-      warnIfCredentialsUnprotected(
-        config.terminalCredentials as Record<string, unknown> | null | undefined
-      );
+      await forEachOrg('credential-check', async () => {
+        const settings = await db.getAdapter().getSettings();
+        const config = (settings?.config as Record<string, unknown>) ?? {};
+        warnIfCredentialsUnprotected(
+          config.terminalCredentials as Record<string, unknown> | null | undefined
+        );
+      });
     } catch (error) {
       logger.warn('Could not check how payment credentials are stored:', error);
     }
 
-    startJob('webhook-delivery', WEBHOOK_JOB_INTERVAL_MS, () => runDeliveries(db.getAdapter()));
-    startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, async () => {
-      await expireDue();
+    startJob('webhook-delivery', WEBHOOK_JOB_INTERVAL_MS, () => {
+      const adapter = db.getAdapter();
+      return runDeliveries({
+        claimDueDeliveries: (limit) => claimDueDeliveries(adapter, limit),
+        markDelivery: (id, mark) => adapter.markDelivery(id, mark),
+        getSettings: () => adapter.getSettings(),
+      });
     });
-    startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, async () => {
-      await expireLoyaltyPoints();
-    });
-    startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, async () => {
-      await markOverdue();
-    });
+    startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, () => forEachOrg('gift-card-expiry', () => expireDue()));
+    startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, () => forEachOrg('loyalty-expiry', () => expireLoyaltyPoints()));
+    startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, () => forEachOrg('invoice-overdue', () => markOverdue()));
 
-    startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, async () => {
-      await sweepStaleEntries();
-    });
+    startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, () => forEachOrg('time-clock-stale', () => sweepStaleEntries()));
 
     app.listen(PORT, HOST, () => {
       logger.info(`🚀 Server running on http://${HOST}:${PORT}`);

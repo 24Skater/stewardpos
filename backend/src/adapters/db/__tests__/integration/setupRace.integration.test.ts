@@ -6,6 +6,7 @@ import { Pool } from 'pg';
  * Runs against its own scratch database, because it provisions one.
  */
 const { default: config } = await import('../../../../config');
+const { DEFAULT_ORG_ID, runWithOrg } = await import('../../../../services/orgContext');
 
 const original = { ...config.database };
 const scratch = `stewardpos_test_race_${Math.random().toString(36).slice(2, 8)}`;
@@ -70,7 +71,7 @@ describe('createFirstAdmin under concurrency', () => {
   it('creates exactly one administrator when several requests race', async () => {
     const { createFirstAdmin } = await import('../../../../services/setupState');
 
-    const results = await Promise.all([1, 2, 3, 4].map((n) => createFirstAdmin(input(n))));
+    const results = await Promise.all([1, 2, 3, 4].map((n) => runWithOrg(DEFAULT_ORG_ID, () => createFirstAdmin(input(n)))));
 
     expect(results.filter((r) => r === 'created')).toHaveLength(1);
     expect(results.filter((r) => r === 'already-set-up')).toHaveLength(3);
@@ -84,7 +85,7 @@ describe('createFirstAdmin under concurrency', () => {
   it('refuses afterwards too, and reads state as the system role', async () => {
     const { createFirstAdmin, readPostgresSetupState } = await import('../../../../services/setupState');
 
-    expect(await createFirstAdmin(input(9))).toBe('already-set-up');
+    expect(await runWithOrg(DEFAULT_ORG_ID, () => createFirstAdmin(input(9)))).toBe('already-set-up');
     expect(await readPostgresSetupState()).toEqual({ isInitialized: true, hasAdminUser: true });
   });
 });

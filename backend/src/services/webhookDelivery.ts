@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import { callSibling } from './siblingClient';
 import { decryptSecret } from './credentialCrypto';
 import { assertSafeWebhookUrl, readAllowlist } from './ssrfGuard';
+import { runWithOrg } from './orgContext';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -160,11 +161,17 @@ async function deliverOne(
 /** One pass of the delivery job. */
 export async function runDeliveries(adapter: DeliveryAdapter, now: number = Date.now()): Promise<void> {
   const due = await adapter.claimDueDeliveries(DELIVERY_BATCH_SIZE);
-  if (due.length === 0) return;
-  const allowlist = readAllowlist(await adapter.getSettings());
+  // Claimed across every org (the system path); each is then delivered, and booked, in its own org.
   await Promise.all(
-    due.map((d) =>
-      deliverOne(adapter, d, now, allowlist).catch((error) => logger.error('Webhook delivery bookkeeping failed:', error))
-    )
+    due.map(async (d) => {
+      try {
+        await runWithOrg(d.orgId, async () => {
+          const allowlist = readAllowlist(await adapter.getSettings());
+          await deliverOne(adapter, d, now, allowlist);
+        });
+      } catch (error) {
+        logger.error('Webhook delivery bookkeeping failed:', error);
+      }
+    })
   );
 }

@@ -148,10 +148,28 @@ default org id on Postgres mean the same thing to every consumer.
 
 **2. Scope reads, one table at a time.** Add `org_id = $n` to each adapter read.
 Start with `products`, `orders`, and `customers` — the tables a leak would
-matter most on. Every method that has no request context needs `orgId` passed
-explicitly from the route or service; do not reach for a global or an
-async-local store, since a background job has no request and would silently
-read the wrong tenant.
+matter most on.
+
+The org reaches the database through an async-local store
+(`services/orgContext.ts`), not through an `orgId` argument on every method.
+This guide used to forbid that, because a background job has no request and
+would *silently* read the wrong tenant. That reason no longer holds. On
+Postgres, every statement goes through a pool wrapper that runs it in a
+transaction which first sets `app.org_id` from the store, with
+`set_config(..., true)` so the setting ends with the transaction and cannot
+leak to the next borrower of a pooled connection. A statement with no org in
+the store throws `OrgContextMissingError` before it reaches a connection; there
+is no fallback to the default org. Once row-level security is forced, with
+`org_id` defaults that read the same setting, a missing org fails loudly
+everywhere: the wrapper throws, reads return nothing and inserts error.
+
+So the rules are: requests get their org from `authenticate` (or the register
+or display token middleware), which run the rest of the request inside
+`runWithOrg`. Jobs loop over `listOrgIds()` and run each org inside
+`runWithOrg`. Lookups that happen before an org is known (password login, API
+keys, register and display pairing and tokens, the webhook delivery claim, the
+org list) are named functions in `services/systemDb.ts`, on a separate pool as
+the `system` role; nothing else may use that pool, and a test checks it.
 
 **3. Scope writes.** Set `org_id` on every insert from `req.orgId` — forty-four
 statements across the two adapters, none of which names the column today.
