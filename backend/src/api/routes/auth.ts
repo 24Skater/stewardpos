@@ -2,12 +2,12 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import logger from '../../utils/logger';
 import { ValidationError, AuthenticationError, ForbiddenError } from '../../utils/errors';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { ACCOUNT_LOCKED, SHIFT_ENDED, USE_PIN_AT_TILL } from '../middleware/registerErrorCodes';
 import { mintSession } from '../../services/tillSessions';
 import db from '../../services/database';
 import { burnPasswordComparison, verifyPasswordLogin } from '../../services/passwordLockout';
-import { runWithOrg } from '../../services/orgContext';
+import { currentOrgId, runWithOrg } from '../../services/orgContext';
 import { findLoginUser } from '../../services/systemDb';
 import tillRouter from './till';
 
@@ -224,7 +224,7 @@ router.post('/refresh', authenticate, async (req: AuthRequest, res: Response, ne
         id: req.user.id,
         email: req.user.email,
         roleIds: req.user.roleIds,
-        orgId: req.orgId ?? DEFAULT_ORG_ID,
+        orgId: currentOrgId(),
       },
       shiftId: req.tillSession?.shiftId,
       registerId: req.tillSession?.registerId,

@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
+import { currentOrgId } from '../../services/orgContext';
 import { z } from 'zod';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister } from '../middleware/registerContext';
 import { ValidationError, NotFoundError } from '../../utils/errors';
@@ -56,7 +57,7 @@ router.put('/', requirePermission('inventory', 'write'), async (req: AuthRequest
 
     if (registerId) {
       const register = await adapter.getRegisterById(registerId);
-      if (!register || String(register.orgId) !== (req.orgId ?? DEFAULT_ORG_ID)) throw new NotFoundError('Register');
+      if (!register || String(register.orgId) !== currentOrgId()) throw new NotFoundError('Register');
     }
 
     const before = await adapter.listQuickKeys(registerId);

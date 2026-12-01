@@ -1,7 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import {
   requireRegisterToken,
@@ -19,7 +19,7 @@ import {
 import db from '../../services/database';
 import config from '../../config';
 import logger from '../../utils/logger';
-import { runWithOrg } from '../../services/orgContext';
+import { currentOrgId, runWithOrg } from '../../services/orgContext';
 import { audit } from '../../services/audit';
 import {
   createRegister as createRegisterService,
@@ -476,7 +476,7 @@ function asValidationError(error: unknown): unknown {
 router.get('/', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const query = listQuerySchema.parse(req.query);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
 
     const registers = await db.getAdapter().getRegisters({
       orgId,
@@ -515,7 +515,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = overrideQuerySchema.parse(req.query);
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
 
       const { overrides, total } = await db.getAdapter().getRegisterOverrides({
         orgId,
@@ -583,7 +583,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = shiftLogQuerySchema.parse(req.query);
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
 
       if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
         throw new ValidationError('The start of the range must not be after its end');
@@ -628,7 +628,7 @@ router.get(
  */
 router.get('/:id', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const register = await db.getAdapter().getRegisterById(req.params.id);
 
     if (!register || String(register.orgId) !== orgId) {
@@ -647,7 +647,7 @@ router.get('/:id', requirePermission('registers', 'read'), async (req: AuthReque
 router.post('/', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = createSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const adapter = db.getAdapter();
 
     const result = await createRegisterService(adapter, {
@@ -698,7 +698,7 @@ router.post('/', requirePermission('registers', 'write'), async (req: AuthReques
 router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = updateSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
 
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
@@ -754,7 +754,7 @@ router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRe
  */
 router.post('/:id/retire', requirePermission('registers', 'delete'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -788,7 +788,7 @@ router.post('/:id/retire', requirePermission('registers', 'delete'), async (req:
  */
 router.post('/:id/disable', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -820,7 +820,7 @@ router.post('/:id/disable', requirePermission('registers', 'write'), async (req:
  */
 router.post('/:id/activate', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -857,7 +857,7 @@ router.post(
   requirePermission('registers', 'write'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const existing = await db.getAdapter().getRegisterById(req.params.id);
       if (!existing || String(existing.orgId) !== orgId) {
         throw new NotFoundError('Register');
@@ -915,7 +915,7 @@ router.post(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const body = revokeSchema.parse(req.body ?? {});
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const adapter = db.getAdapter();
 
       const existing = await adapter.getRegisterById(req.params.id);

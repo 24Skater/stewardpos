@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
+import { currentOrgId } from '../../services/orgContext';
 import { z } from 'zod';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister, readOverrideToken } from '../middleware/registerContext';
 import { OVERRIDE_REQUIRED } from '../middleware/registerErrorCodes';
@@ -168,7 +169,7 @@ router.post('/close', requirePermission('orders', 'write'), async (req: AuthRequ
     // all — checked, and the grant consumed, BEFORE the session is actually
     // closed, so a missing or invalid grant leaves the session open rather
     // than closing it and then complaining.
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const varianceThreshold = await adapter.getOrganizationDrawerVarianceThreshold(orgId);
     const variance = countedCash - expectedCash;
     if (varianceThreshold != null && Math.abs(variance) > varianceThreshold) {

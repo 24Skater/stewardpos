@@ -1,4 +1,5 @@
-import { AuthRequest, DEFAULT_ORG_ID } from './auth';
+import { AuthRequest } from './auth';
+import { currentOrgId } from '../../services/orgContext';
 import db from '../../services/database';
 import { ValidationError, AuthenticationError } from '../../utils/errors';
 import logger from '../../utils/logger';
@@ -101,7 +102,7 @@ export function readOverrideToken(req: AuthRequest): string | null {
  *    fallback is visible in the logs rather than invisible.
  */
 export async function resolveCallerRegister(req: AuthRequest): Promise<CallerRegister> {
-  const orgId = req.orgId ?? DEFAULT_ORG_ID;
+  const orgId = currentOrgId();
 
   const tokenValue = readHeader(req, 'x-register-token');
   if (tokenValue) {

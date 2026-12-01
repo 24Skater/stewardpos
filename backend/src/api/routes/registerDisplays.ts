@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
+import { currentOrgId } from '../../services/orgContext';
 import { z } from 'zod';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { NotFoundError, UnprocessableEntityError } from '../../utils/errors';
 import { asValidationError } from '../../utils/zod';
@@ -22,7 +23,7 @@ const updateSchema = z.object({ isTouch: z.boolean() });
 
 async function registerInOrg(req: AuthRequest): Promise<void> {
   const register = await db.getAdapter().getRegisterById(req.params.id);
-  if (!register || String(register.orgId) !== (req.orgId ?? DEFAULT_ORG_ID)) throw new NotFoundError('Register');
+  if (!register || String(register.orgId) !== currentOrgId()) throw new NotFoundError('Register');
 }
 
 /** The display must belong to the register in the URL, or it is not found. */

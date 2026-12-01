@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction } from 'express';
+import { currentOrgId } from '../../services/orgContext';
 import { z } from 'zod';
 import {
   requireRegisterToken,
@@ -241,7 +242,7 @@ router.post(
       }
 
       const admin = req.user!;
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const adapter = db.getAdapter();
 
       const register = await adapter.getRegisterById(registerId);

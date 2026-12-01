@@ -104,6 +104,58 @@ describe('org context', () => {
     expect(inside).toBe(DEFAULT_ORG_ID);
     expect((await probe.query(SETTING)).rows[0].org || null).toBeNull();
   });
+
+  const PID = 'SELECT pg_backend_pid() AS pid';
+  const OTHER_ORG = '22222222-2222-4222-8222-222222222222';
+  const pidAndOrg = async () => (await probe.query(`${PID}, current_setting('app.org_id', true) AS org`)).rows[0];
+
+  it('gives the next org a clean connection: org A, then org B, on the same backend', async () => {
+    const scoped = orgScopedPool(probe);
+    const read = () => scoped.query(`${PID}, current_setting('app.org_id', true) AS org`);
+
+    const a = (await runWithOrg(DEFAULT_ORG_ID, read)).rows[0];
+    const between = await pidAndOrg();
+    const b = (await runWithOrg(OTHER_ORG, read)).rows[0];
+
+    expect(a.org).toBe(DEFAULT_ORG_ID);
+    expect(b.org).toBe(OTHER_ORG);
+    expect(between.org || null).toBeNull();
+    expect(new Set([a.pid, between.pid, b.pid]).size).toBe(1);
+  });
+
+  it('rolls back a failed statement and keeps the connection, clean, for the next borrower', async () => {
+    const scoped = orgScopedPool(probe);
+    const before = await pidAndOrg();
+
+    const duplicate = runWithOrg(DEFAULT_ORG_ID, () =>
+      scoped.query("INSERT INTO users (email, password_hash, name, status) VALUES ($1, 'x', 'Dup', 'active')", [email])
+    );
+
+    await expect(duplicate).rejects.toMatchObject({ code: '23505' });
+    const after = await pidAndOrg();
+    expect(after.pid).toBe(before.pid);
+    expect(after.org || null).toBeNull();
+  });
+
+  it('rolls back and destroys a client released without COMMIT', async () => {
+    const scoped = orgScopedPool(probe);
+    const abandoned = `${mark}-abandoned@example.com`;
+    const pid = await runWithOrg(DEFAULT_ORG_ID, async () => {
+      const client = await scoped.connect();
+      await client.query('BEGIN');
+      await client.query("INSERT INTO users (email, password_hash, name, status) VALUES ($1, 'x', 'Gone', 'active')", [
+        abandoned,
+      ]);
+      const { rows } = await client.query(PID);
+      client.release();
+      return rows[0].pid;
+    });
+
+    const next = await pidAndOrg();
+    expect(next.pid).not.toBe(pid);
+    expect(next.org || null).toBeNull();
+    expect((await h.query('SELECT 1 FROM users WHERE email = $1', [abandoned])).rows).toEqual([]);
+  });
 });
 
 describe('system path', () => {

@@ -24,8 +24,14 @@ function setOrg(orgId: string): string {
   return `SELECT set_config('app.org_id', '${orgId}', true)`;
 }
 
-function isStatement(text: unknown, keyword: 'BEGIN' | 'COMMIT' | 'ROLLBACK'): boolean {
-  return typeof text === 'string' && new RegExp(`^\\s*${keyword}\\b`, 'i').test(text);
+// Postgres spellings, any case: END [WORK | TRANSACTION] is COMMIT, ABORT is ROLLBACK.
+const STATEMENT = {
+  begin: /^\s*(BEGIN|START\s+TRANSACTION)\b/i,
+  finish: /^\s*(COMMIT|END|ROLLBACK|ABORT)\b/i,
+};
+
+function isStatement(text: unknown, kind: keyof typeof STATEMENT): boolean {
+  return typeof text === 'string' && STATEMENT[kind].test(text);
 }
 
 /**
@@ -35,22 +41,33 @@ function isStatement(text: unknown, keyword: 'BEGIN' | 'COMMIT' | 'ROLLBACK'): b
 function scopedClient(client: PoolClient, orgId: string): PoolClient {
   let inTransaction = false;
   const query = async (text: unknown, values?: unknown[]): Promise<QueryResult> => {
-    if (isStatement(text, 'BEGIN')) {
-      // The caller's own BEGIN text (isolation level and all), then the org, in one round trip.
-      await client.query(`${text}; ${setOrg(orgId)}`);
+    if (isStatement(text, 'begin')) {
+      // The caller's own BEGIN text (isolation level and all), then the org, in one round trip. Marked
+      // first, so a BEGIN that half-fails still leaves the client to be destroyed if it is not rolled back.
       inTransaction = true;
+      await client.query(`${text}; ${setOrg(orgId)}`);
       return { command: 'BEGIN', rowCount: null, oid: 0, rows: [], fields: [] };
     }
-    if (isStatement(text, 'COMMIT') || isStatement(text, 'ROLLBACK')) {
+    if (isStatement(text, 'finish')) {
+      // Cleared only once it succeeds: a COMMIT or ROLLBACK that fails leaves the client to be destroyed.
+      const result = await client.query(text as string);
       inTransaction = false;
-      return client.query(text as string);
+      return result;
     }
     if (!inTransaction) throw new Error('A checked-out client must BEGIN before it runs a statement');
     return client.query(text as string, values);
   };
+  // Released mid-transaction (a missed COMMIT): destroyed, never returned, so the next borrower cannot
+  // inherit an open transaction and its org. Closing the connection rolls that transaction back.
+  const release = (error?: Error | boolean): void => {
+    const abandoned = inTransaction;
+    inTransaction = false;
+    client.release(abandoned ? new Error('Client released inside a transaction') : error);
+  };
   return new Proxy(client, {
     get(target, prop, receiver) {
       if (prop === 'query') return query;
+      if (prop === 'release') return release;
       const value: unknown = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -69,9 +86,13 @@ export function orgScopedPool(pool: Pool): OrgScopedPool {
       client.release();
       return result;
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      // Destroyed rather than returned: the connection may be in a state the next borrower must not inherit.
-      client.release(error instanceof Error ? error : true);
+      // A failed statement (a unique violation, say) leaves a healthy connection once rolled back. Only one
+      // that cannot even roll back is destroyed rather than handed to the next borrower.
+      const rolledBack = await client.query('ROLLBACK').then(
+        () => true,
+        () => false
+      );
+      client.release(rolledBack ? undefined : error instanceof Error ? error : true);
       throw error;
     }
   };

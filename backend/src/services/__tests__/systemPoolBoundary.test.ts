@@ -19,13 +19,29 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
+// The system credentials themselves: read from env by config, provisioned by the migrator and role
+// check (which create the role, never connect as it), and turned into a pool config by dbPools.
+const CREDENTIAL_READERS = new Set([
+  'config/index.ts',
+  'config/dbRoles.ts',
+  'services/dbPools.ts',
+  'services/dbRoles.ts',
+  'services/migrator.ts',
+]);
+
+function filesMentioning(pattern: RegExp, allowed: Set<string>): string[] {
+  return sourceFiles(SRC)
+    .filter((path) => pattern.test(readFileSync(path, 'utf8')))
+    .map((path) => relative(SRC, path).split(sep).join('/'))
+    .filter((path) => !allowed.has(path));
+}
+
 describe('system pool boundary', () => {
   it('is used only by systemDb, setupState and dbPools', () => {
-    const users = sourceFiles(SRC)
-      .filter((path) => readFileSync(path, 'utf8').includes('systemPoolConfig'))
-      .map((path) => relative(SRC, path).split(sep).join('/'))
-      .filter((path) => !ALLOWED.has(path));
+    expect(filesMentioning(/systemPoolConfig/, ALLOWED)).toEqual([]);
+  });
 
-    expect(users).toEqual([]);
+  it('keeps the system credentials out of everything but config, provisioning and dbPools', () => {
+    expect(filesMentioning(/systemUser|systemPassword|DB_SYSTEM/, CREDENTIAL_READERS)).toEqual([]);
   });
 });

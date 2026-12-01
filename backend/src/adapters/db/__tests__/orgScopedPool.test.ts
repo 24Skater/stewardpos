@@ -33,7 +33,7 @@ describe('orgScopedPool.query', () => {
     expect(release).toHaveBeenCalledWith();
   });
 
-  it('rolls back and destroys the connection when the statement fails', async () => {
+  it('rolls back and returns the connection to the pool when the statement fails', async () => {
     const failure = new Error('duplicate key');
     clientQuery.mockImplementation(async (text: string) => {
       if (text.startsWith('INSERT')) throw failure;
@@ -44,10 +44,10 @@ describe('orgScopedPool.query', () => {
     await expect(runWithOrg(ORG, () => pool.query('INSERT INTO x VALUES (1)'))).rejects.toBe(failure);
 
     expect(sent()).toEqual([BEGIN_WITH_ORG, 'INSERT INTO x VALUES (1)', 'ROLLBACK']);
-    expect(release).toHaveBeenCalledWith(failure);
+    expect(release).toHaveBeenCalledWith(undefined);
   });
 
-  it('still releases, with the error, when the rollback itself fails', async () => {
+  it('destroys the connection when the rollback itself fails', async () => {
     const failure = new Error('connection terminated');
     clientQuery.mockRejectedValue(failure);
     const pool = orgScopedPool(fakePool);
@@ -78,6 +78,36 @@ describe('orgScopedPool.connect', () => {
 
     expect(sent()).toEqual([BEGIN_WITH_ORG, 'UPDATE x SET y = $1', 'COMMIT']);
     expect(release).toHaveBeenCalled();
+  });
+
+  it.each(['end', 'END TRANSACTION', 'commit work', 'rollback', 'ABORT'])(
+    'treats %j as ending the transaction, so release returns the client',
+    async (finish) => {
+      const pool = orgScopedPool(fakePool);
+
+      await runWithOrg(ORG, async () => {
+        const client = await pool.connect();
+        await client.query('begin');
+        await client.query(finish);
+        client.release();
+      });
+
+      expect(sent()).toEqual([`begin; SELECT set_config('app.org_id', '${ORG}', true)`, finish]);
+      expect(release).toHaveBeenCalledWith(undefined);
+    }
+  );
+
+  it('destroys a client released inside a transaction instead of returning it', async () => {
+    const pool = orgScopedPool(fakePool);
+
+    await runWithOrg(ORG, async () => {
+      const client = await pool.connect();
+      await client.query('BEGIN');
+      await client.query('UPDATE x SET y = 1');
+      client.release();
+    });
+
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
   });
 
   it('refuses a statement before BEGIN, which would run with no org set', async () => {

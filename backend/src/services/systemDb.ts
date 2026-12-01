@@ -36,6 +36,7 @@ async function rows(text: string, values: unknown[]): Promise<DbRow[]> {
   return (await systemPool().query(text, values)).rows as DbRow[];
 }
 
+// shortcut: a row with no org_id is read as the default org, until T-49 makes org_id NOT NULL; drop the fallback then.
 const orgOf = (row: DbRow): string => String(row.orgId ?? row.org_id ?? DEFAULT_ORG_ID);
 
 export interface LoginUser {
@@ -119,20 +120,26 @@ export async function claimDueDeliveries(adapter: DatabaseAdapter, limit: number
   if (!(adapter instanceof PostgresAdapter)) return adapter.claimDueDeliveries(limit);
   const claimed = await rows(
     `WITH due AS (
-       SELECT id FROM webhook_deliveries
-       WHERE status IN ('pending', 'failed') AND next_attempt_at <= NOW()
-       ORDER BY next_attempt_at LIMIT $1
-       FOR UPDATE SKIP LOCKED
+       SELECT d.id FROM webhook_deliveries d
+       WHERE d.status IN ('pending', 'failed') AND d.next_attempt_at <= NOW()
+         -- BYPASSRLS here, so the org match RLS would give is checked by hand: an event is only ever
+         -- delivered to its own org's subscription. A mismatched row is never leased.
+         AND EXISTS (
+           SELECT 1 FROM outbox_events e JOIN webhook_subscriptions s ON s.id = d.subscription_id
+           WHERE e.id = d.event_id AND e.org_id = d.org_id AND s.org_id = d.org_id
+         )
+       ORDER BY d.next_attempt_at LIMIT $1
+       FOR UPDATE OF d SKIP LOCKED
      ), leased AS (
        UPDATE webhook_deliveries d SET next_attempt_at = NOW() + INTERVAL '5 minutes'
        FROM due WHERE d.id = due.id
-       RETURNING d.id, d.event_id, d.subscription_id, d.attempts
+       RETURNING d.id, d.org_id, d.event_id, d.subscription_id, d.attempts
      )
      SELECT l.id, l.event_id, l.attempts, e.event_type, e.org_id, e.payload, e.created_at,
             s.url, s.secret_enc, s.secret_prev_enc, s.secret_prev_expires_at
      FROM leased l
-     JOIN outbox_events e ON e.id = l.event_id
-     JOIN webhook_subscriptions s ON s.id = l.subscription_id`,
+     JOIN outbox_events e ON e.id = l.event_id AND e.org_id = l.org_id
+     JOIN webhook_subscriptions s ON s.id = l.subscription_id AND s.org_id = l.org_id`,
     [limit]
   );
   return claimed.map((r) => ({

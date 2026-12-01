@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { currentOrgId } from './orgContext';
 import { z } from 'zod';
 import db from './database';
 import { audit, isSyntheticPrincipal } from './audit';
@@ -9,7 +10,7 @@ import { enqueueEvent } from './outbox';
 import { isFeatureOn, type FeatureSettings } from './features';
 import { addDays } from './invoices';
 import { hasPermission } from '../api/middleware/authorize';
-import { DEFAULT_ORG_ID, type AuthRequest } from '../api/middleware/auth';
+import { type AuthRequest } from '../api/middleware/auth';
 import { resolveCallerRegister } from '../api/middleware/registerContext';
 import { PIN_INVALID, PIN_LOCKED } from '../api/middleware/registerErrorCodes';
 import type { TimeEntry } from '../adapters/db/timeClock';
@@ -321,7 +322,7 @@ export async function readHours(req: AuthRequest, query: HoursQuery) {
   const toWeek = addDays(weekStart(query.to ?? query.from ?? today), 7);
   if (toWeek <= fromWeek) throw new ValidationError('The end date cannot be before the start date');
   const entries = await db.getAdapter().listTimeEntries({
-    orgId: req.orgId ?? DEFAULT_ORG_ID,
+    orgId: currentOrgId(),
     userId: canSeeAll ? query.userId : user.id,
     fromMs: startOfLocalDay(fromWeek, ctx.tz),
     toMs: startOfLocalDay(toWeek, ctx.tz),
@@ -346,7 +347,7 @@ export interface EditInput {
 export async function editEntry(req: AuthRequest, entryId: string, input: EditInput): Promise<EntryHours> {
   await loadContext();
   const adapter = db.getAdapter();
-  const orgId = req.orgId ?? DEFAULT_ORG_ID;
+  const orgId = currentOrgId();
   const entry = await adapter.getTimeEntry(entryId);
   if (!entry || entry.orgId !== orgId) throw new NotFoundError('Time entry');
 

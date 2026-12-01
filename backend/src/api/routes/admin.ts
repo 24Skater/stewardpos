@@ -1,4 +1,5 @@
 import { tipConfigSchema } from '../../services/tips';
+import { currentOrgId } from '../../services/orgContext';
 import { openPriceConfigSchema } from '../../services/openPrice';
 import { timeClockConfigSchema } from '../../services/timeClock';
 import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
@@ -15,6 +16,7 @@ import {
 } from '../middleware/authorize';
 import { Seeder } from '../../services/seeder';
 import { resetDemoData } from '../../services/ownerDb';
+import { listOrgIds } from '../../services/systemDb';
 import { setPin, clearPin } from '../../services/pins';
 import { ValidationError, NotFoundError, ForbiddenError, ConflictError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
@@ -232,7 +234,7 @@ router.put('/users/:id/pin', requirePermission('users', 'write'), async (req: Au
       throw new NotFoundError('User not found');
     }
 
-    const result = await setPin(adapter, req.orgId ?? DEFAULT_ORG_ID, id, pin);
+    const result = await setPin(adapter, currentOrgId(), id, pin);
 
     if (result === 'not_numeric') {
       throw new ValidationError('A PIN must be digits only');
@@ -302,7 +304,7 @@ router.post(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const adapter = db.getAdapter();
 
       const user = await adapter.getUserById(id);
@@ -350,7 +352,7 @@ router.post(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const adapter = db.getAdapter();
 
       const user = await adapter.getUserById(id);
@@ -1095,6 +1097,15 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
       throw new ForbiddenError(
         'This server has no database owner credentials, so it cannot reset the database. ' +
           'Set DEMO_KEEP_OWNER_CREDENTIALS=true on a demo stack to allow it.'
+      );
+    }
+
+    // The reset truncates every org's rows but reseeds only the default one, so on a shared database it
+    // would wipe other organizations. It is a single-shop demo affordance.
+    if ((await listOrgIds(adapter)).length > 1) {
+      throw new ConflictError(
+        'This database holds more than one organization, and a reset would erase all of them. ' +
+          'Reset is only available on a single-organization install.'
       );
     }
 
