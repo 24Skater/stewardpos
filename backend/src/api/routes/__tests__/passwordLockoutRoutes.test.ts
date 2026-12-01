@@ -37,6 +37,7 @@ function admin(overrides: Record<string, unknown> = {}) {
     email: 'admin@shop.example',
     name: 'Admin',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     passwordHash: hash,
     roleIds: ['r1'],
     roles: [ADMIN_ROLE],
@@ -136,6 +137,7 @@ describe('POST /api/admin/users/:id/password/unlock', () => {
     getUserById.mockResolvedValue({
       id: 'u2',
       email: 'locked@shop.example',
+      orgId: '00000000-0000-0000-0000-000000000001',
       passwordLockedUntil: Date.now() + 600_000,
       passwordFailedCount: 10,
     });

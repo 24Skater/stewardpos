@@ -51,7 +51,7 @@ const entry = (over: Record<string, unknown> = {}) => ({
 const token = () => jwt.sign({ id: BOSS, email: 'boss@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' });
 const as = (userId: string, permissions: Record<string, unknown>) =>
   a.getUserByEmail.mockResolvedValue({
-    id: userId, email: 'boss@example.com', status: 'active', roleIds: ['r1'],
+    id: userId, email: 'boss@example.com', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Role', systemRole: 'standard', permissions }],
   });
 const get = (path: string) => request(app).get(path).set('Authorization', `Bearer ${token()}`);

@@ -46,15 +46,6 @@ export type AuditEntity =
   // like every other such action.
   | 'payment_attempt';
 
-/**
- * Stand-in id for singleton entities.
- *
- * `audit_logs.entity_id` is a NOT NULL UUID, but store settings are one row with
- * no UUID of its own. The nil UUID keeps the column's type and constraint honest
- * while reading unambiguously as "the only one".
- */
-export const SINGLETON_ENTITY_ID = '00000000-0000-0000-0000-000000000000';
-
 interface AuditInput {
   action: AuditAction;
   entity: AuditEntity;

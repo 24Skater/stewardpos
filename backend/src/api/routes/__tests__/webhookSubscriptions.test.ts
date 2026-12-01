@@ -46,6 +46,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'a@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Manager', systemRole: 'admin', permissions: { settings: { read: true, write: true } } }],
   });
@@ -180,7 +181,7 @@ describe('webhook subscriptions', () => {
 
   it('lets a read-only role list but not change anything', async () => {
     getUserByEmail.mockResolvedValue({
-      id: 'u1', email: 'a@example.com', status: 'active', roleIds: ['r1'],
+      id: 'u1', email: 'a@example.com', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', roleIds: ['r1'],
       roles: [{ id: 'r1', name: 'Viewer', systemRole: null, permissions: { settings: { read: true, write: false } } }],
     });
     listWebhookSubscriptions.mockResolvedValue([]);

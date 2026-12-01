@@ -6,7 +6,7 @@ import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister } from '../middleware/registerContext';
 import { ValidationError, NotFoundError } from '../../utils/errors';
 import db from '../../services/database';
-import { audit, SINGLETON_ENTITY_ID } from '../../services/audit';
+import { audit } from '../../services/audit';
 
 /**
  * The favorites grid. `registerId` null is the store-wide grid; a register that
@@ -65,7 +65,7 @@ router.put('/', requirePermission('inventory', 'write'), async (req: AuthRequest
     await audit(req, {
       action: 'update',
       entity: 'quick_keys',
-      entityId: registerId ?? SINGLETON_ENTITY_ID,
+      entityId: registerId ?? currentOrgId(),
       before: before.map((k) => k.productId),
       after: saved.map((k) => k.productId),
     });

@@ -37,6 +37,7 @@ async function activeUser(overrides: Record<string, unknown> = {}) {
     passwordHash: await bcrypt.hash(KNOWN_PASSWORD, 4),
     name: 'Test User',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     // Back-office role by default: this file exercises the password form
     // itself, not the till-vs-back-office split (see loginPolicy.test.ts for
     // that). A till-only or roleless user would now be correctly refused with

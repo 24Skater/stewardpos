@@ -53,6 +53,7 @@ function user(overrides: Record<string, unknown> = {}) {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
     ...overrides,
@@ -84,12 +85,13 @@ async function resolvedOrgId(bearer: string): Promise<string | undefined> {
 }
 
 describe('req.orgId', () => {
-  it('falls back to the default org when the user has none', async () => {
-    // Every row predating migration 014 has a null org_id. Leaving `orgId`
-    // undefined would push that decision onto every future consumer.
+  it('refuses a user that has none', async () => {
+    // org_id is NOT NULL in Postgres, and SQLite's mapper supplies the default, so none is a bug.
     getUserByEmail.mockResolvedValue(user({ orgId: null }));
 
-    expect(await resolvedOrgId(token())).toBe(DEFAULT_ORG_ID);
+    const response = await request(app).post('/api/auth/refresh').set('Authorization', `Bearer ${token()}`);
+
+    expect(response.status).toBe(401);
   });
 
   it('accepts a token minted before orgs existed', async () => {

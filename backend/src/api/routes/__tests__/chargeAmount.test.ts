@@ -65,6 +65,7 @@ const TILL = {
   displayCode: 'MAIN-01',
   registerNumber: 1,
   status: 'active',
+  orgId: '00000000-0000-0000-0000-000000000001',
   hasCashDrawer: true,
   acceptsCash: true,
   canRefund: true,
@@ -90,6 +91,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'staff@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });
@@ -176,6 +178,7 @@ describe('POST /api/terminal/charge', () => {
       code: 'SC-1',
       remainingAmount: 10,
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
     });
 
     await charge({ ...CART, storeCreditCode: 'SC-1' });
@@ -188,6 +191,7 @@ describe('POST /api/terminal/charge', () => {
       code: 'SC-BIG',
       remainingAmount: 500,
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
     });
 
     const response = await charge({ ...CART, storeCreditCode: 'SC-BIG' });

@@ -4,7 +4,7 @@
 2. Reuse the helper the task names. Never add a dependency the task does not name.
 3. Smallest complete diff: no options, wrappers or "for later" code. Delete rather than add where you can.
 4. Money is integer cents (`*_cents BIGINT` / `INTEGER`). Never let the client send a price, tax or total; the server reprices.
-5. Every new table: Postgres and SQLite migration with the same number, `org_id` NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001', and the `schema_migrations` insert line copied from 028.
+5. Every new table: Postgres and SQLite migration with the same number, `org_id UUID NOT NULL REFERENCES organizations(id) DEFAULT current_setting('app.org_id')::uuid` (no `missing_ok`: an insert with no org context must fail; SQLite keeps the fixed default org), and the `schema_migrations` insert line copied from 028.
 6. Next migration number = highest in `backend/migrations/postgres` + 1. Re-check before committing; rebase if taken.
 7. Both `PostgresAdapter.ts` and `SQLiteAdapter.ts` get every new method, with a SQLite test.
 8. Validate every request body with Zod (`.issues`, not `.errors`; `partialUpdate` from `utils/zod.ts` for PATCH-style updates).

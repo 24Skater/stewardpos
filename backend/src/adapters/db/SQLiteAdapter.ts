@@ -530,7 +530,7 @@ function mapUserPin(row: DbRow): DbRow {
     email: row.email,
     name: row.name,
     status: row.status,
-    orgId: row.org_id ?? null,
+    orgId: row.org_id ?? DEFAULT_ORG_ID,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : Number(row.pin_set_at),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -709,7 +709,7 @@ export class SQLiteAdapter {
         // ALTER COLUMN, so migration 026 could not add the constraint or the
         // default. See that migration for why nothing is lost by it - every
         // org-scoped query reads through `COALESCE(org_id, <default>)`.
-        orgId: user.org_id ?? null,
+        orgId: user.org_id ?? DEFAULT_ORG_ID,
         // Lockout state (migration 025). Already epoch milliseconds here,
         // where Postgres stores a timestamp and converts on the way out.
         passwordFailedCount: Number(user.password_failed_count ?? 0),

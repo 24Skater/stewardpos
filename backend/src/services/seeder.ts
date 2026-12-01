@@ -227,7 +227,7 @@ export class Seeder {
         await this.pgPool.query(
           `INSERT INTO roles (name, system_role, permissions) 
            VALUES ($1, $2, $3::jsonb) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [role.name, role.system_role, role.permissions]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {
@@ -265,6 +265,7 @@ export class Seeder {
          VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) 
          ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, status = EXCLUDED.status,
            pin_hash = EXCLUDED.pin_hash, pin_set_at = EXCLUDED.pin_set_at, pin_failed_count = 0, pin_locked_until = NULL
+         WHERE users.org_id = EXCLUDED.org_id
          RETURNING id`,
         ['admin@demo.local', passwordHash, 'Admin User', 'active', pinHash]
       );
@@ -276,9 +277,11 @@ export class Seeder {
       } else {
         // If no rows returned (shouldn't happen with RETURNING, but just in case)
         const existingUser = await this.pgPool.query(
-          'SELECT id FROM users WHERE email = $1',
+          "SELECT id FROM users WHERE email = $1 AND org_id = current_setting('app.org_id')::uuid",
           ['admin@demo.local']
         );
+        // users.email is global: an address held by another org is left alone, and seeding refuses.
+        if (existingUser.rows.length === 0) throw new Error('admin@demo.local belongs to another organization');
         userId = existingUser.rows[0].id;
       }
       
@@ -350,9 +353,9 @@ export class Seeder {
 
     if (this.adapter === 'postgres' && this.pgPool) {
       await this.pgPool.query(
-        `INSERT INTO settings (id, tax_rate_default, store_name, store_email, store_phone, timezone, config) 
-         VALUES (1, $1, $2, $3, $4, $5, $6::jsonb) 
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO settings (tax_rate_default, store_name, store_email, store_phone, timezone, config) 
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb) 
+         ON CONFLICT (org_id) DO NOTHING`,
         [
           settings.tax_rate_default,
           settings.store_name,
@@ -395,7 +398,7 @@ export class Seeder {
         await this.pgPool.query(
           `INSERT INTO categories (name, icon) 
            VALUES ($1, $2) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [category.name, category.icon]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {

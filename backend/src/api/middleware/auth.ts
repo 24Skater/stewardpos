@@ -299,8 +299,7 @@ async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string)
 
     // A token outlives a change, so a user moved to another org since it was
     // minted is refused here (and signs in again) rather than acting in the old one.
-    // shortcut: a user row with no org_id counts as the default org, until T-49 makes org_id NOT NULL.
-    if (String(user.orgId ?? DEFAULT_ORG_ID) !== orgId) {
+    if (String(user.orgId) !== orgId) {
       throw new AuthenticationError('Not authenticated');
     }
     req.orgId = orgId;
@@ -373,8 +372,7 @@ export async function optionalAuth(req: AuthRequest, _res: Response, next: NextF
     const orgId = await orgForClaims(claims);
     const user = await runWithOrg(orgId, () => db.getAdapter().getUserByEmail(claims.email));
 
-    // shortcut: a user row with no org_id counts as the default org, until T-49 makes org_id NOT NULL.
-    if (user && user.status === 'active' && String(user.orgId ?? DEFAULT_ORG_ID) === orgId) {
+    if (user && user.status === 'active' && String(user.orgId) === orgId) {
       req.orgId = orgId;
       req.user = {
         id: String(user.id),

@@ -22,7 +22,7 @@ describeSqlite('users and roles on SQLite', () => {
     const read = await h.adapter.getUserByEmail('ada@example.com');
 
     expect(user).toMatchObject({ status: 'active', roleIds: [admin.id, clerk.id] });
-    expect(read).toMatchObject({ passwordHash: 'h', status: 'active', orgId: null, passwordFailedCount: 0, passwordLockedUntil: null });
+    expect(read).toMatchObject({ passwordHash: 'h', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', passwordFailedCount: 0, passwordLockedUntil: null });
     expect((read!.roles as Record<string, unknown>[]).map((r) => [r.name, r.systemRole, r.permissions]).sort()).toEqual([
       ['Admin', 'admin', { all: true }],
       ['Clerk', null, { sell: true }],
