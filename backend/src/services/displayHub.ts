@@ -23,6 +23,9 @@ import type { z } from 'zod';
 /** How long the thank-you screen stays before the display goes back to idle. */
 export const THANK_YOU_MS = 8000;
 
+/** Open streams one display token may hold (a reload briefly overlaps with the old one). */
+export const MAX_STREAMS_PER_DISPLAY = 2;
+
 export type PaymentStatus = 'idle' | 'paying' | 'paid';
 
 export interface DisplayLine {
@@ -183,8 +186,32 @@ async function price(allowOpenPrice: boolean, input: CartInput, actor: PricingAc
   });
 }
 
+/**
+ * Operations on one register run one at a time, in arrival order. Each reads state, awaits pricing,
+ * then writes; without this a slow tip could overwrite a newer "paying" cart, a cart push could drop a
+ * tip chosen while it was pricing, and an older push could land after a newer one.
+ */
+const locks = new Map<string, Promise<unknown>>();
+function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
+  locks.set(key, run);
+  const release = (): void => {
+    if (locks.get(key) === run) locks.delete(key);
+  };
+  run.then(release, release);
+  return run;
+}
+
 /** Register pushes its cart. Empty cart means idle. Returns the view a non-touch display would see and the chosen tip. */
-export async function updateCart(
+export function updateCart(
+  ctx: RegisterContext,
+  input: CartInput,
+  actor: PricingActor
+): Promise<{ view: DisplayView; tip: TipRequest | null }> {
+  return withLock(keyOf(ctx), () => updateCartLocked(ctx, input, actor));
+}
+
+async function updateCartLocked(
   ctx: RegisterContext,
   input: CartInput,
   actor: PricingActor
@@ -207,9 +234,15 @@ export async function updateCart(
     try {
       priced = await price(ctx.allowOpenPrice, input, actor, tip);
     } catch (error) {
-      if (!tip || !(error instanceof ValidationError)) throw error;
-      tip = null;
-      priced = await price(ctx.allowOpenPrice, input, actor, null);
+      if (input.paymentStatus === 'paid' && previous?.priced) {
+        // The sale is done: thank the customer from the last good pricing rather than show nothing.
+        priced = previous.priced;
+      } else if (tip && error instanceof ValidationError) {
+        tip = null;
+        priced = await price(ctx.allowOpenPrice, input, actor, null);
+      } else {
+        throw error;
+      }
     }
     state.input = input;
     state.priced = priced;
@@ -238,24 +271,36 @@ export async function updateCart(
  * the custom cap (a custom tip may not exceed the pre-tax sale) are enforced here, not in the
  * browser. A zero tip clears the choice.
  */
-export async function setTip(ctx: Pick<RegisterContext, 'orgId' | 'registerId'>, tip: TipRequest): Promise<TipRequest | null> {
+export function setTip(ctx: Pick<RegisterContext, 'orgId' | 'registerId'>, tip: TipRequest): Promise<TipRequest | null> {
+  return withLock(keyOf(ctx), () => setTipLocked(ctx, tip));
+}
+
+const saleOpen = (s: RegisterState | undefined): s is RegisterState & { input: CartInput; priced: PricedCart } =>
+  Boolean(s?.input && s.priced && s.input.paymentStatus === 'idle');
+
+async function setTipLocked(ctx: Pick<RegisterContext, 'orgId' | 'registerId'>, tip: TipRequest): Promise<TipRequest | null> {
   const key = keyOf(ctx);
   const state = states.get(key);
-  if (!state?.input || !state.priced || state.input.paymentStatus !== 'idle') {
-    throw new ConflictError('There is no open sale to tip on');
-  }
-  if (!state.tipsOn) throw new ValidationError('Tips are not enabled');
+  if (!saleOpen(state)) throw new ConflictError('There is no open sale to tip on');
+
+  // Settings are read fresh, not from the cart push, so switching tips off takes effect at once.
+  const { brand, settings } = await readBrand();
+  const fresh = emptyState(brand, settings, state.actor, state.allowOpenPrice);
+  if (!fresh.tipsOn) throw new ValidationError('Tips are not enabled');
 
   const clears = ('presetBps' in tip && tip.presetBps === 0) || ('amountCents' in tip && tip.amountCents === 0);
   const next = clears ? null : tip;
   // Checked here as well as inside priceCart: the preset list and custom switch are this route's trust boundary.
-  resolveTipCents(next ?? undefined, state.priced.netSalesCents, state.settings);
+  resolveTipCents(next ?? undefined, state.priced.netSalesCents, settings);
   const priced = await price(state.allowOpenPrice, state.input, state.actor, next);
   if (next && 'amountCents' in next && next.amountCents > priced.netSalesCents) {
     throw new ValidationError('That tip is more than the sale');
   }
 
-  states.set(key, { ...state, priced, tip: next });
+  // The sale must still be open and unchanged at the moment of writing, or a tip prompt could
+  // reappear mid-tender.
+  if (states.get(key) !== state || !saleOpen(states.get(key))) throw new ConflictError('The sale changed; choose the tip again');
+  states.set(key, { ...state, priced, tip: next, settings, tipsOn: fresh.tipsOn, presetsBps: fresh.presetsBps, allowCustom: fresh.allowCustom, brand });
   broadcast(ctx);
   return next;
 }
@@ -269,6 +314,12 @@ export async function subscribe(ctx: Pick<RegisterContext, 'orgId' | 'registerId
   const key = keyOf(ctx);
   const { brand } = await readBrand();
   const set = subscribers.get(key) ?? new Set<DisplaySubscriber>();
+  // A token is one screen: a leaked or looping client may not hold unlimited streams. Oldest goes first.
+  const mine = [...set].filter((s) => s.displayId === sub.displayId);
+  for (const stale of mine.slice(0, Math.max(0, mine.length - (MAX_STREAMS_PER_DISPLAY - 1)))) {
+    set.delete(stale);
+    stale.close();
+  }
   set.add(sub);
   subscribers.set(key, set);
   sub.send(buildView(states.get(key), sub.isTouch, brand));

@@ -65,7 +65,9 @@ const cartSchema = z.object({
 });
 
 const pairSchema = z.object({ code: z.string().trim().min(1, 'A pairing code is required').max(32) });
-const createDeviceSchema = z.object({ registerId: z.string().min(1), isTouch: z.boolean().default(false) });
+// Accepts a UUID with or without dashes (SQLite ids), and rejects anything else before it reaches a query.
+const idSchema = z.string().regex(/^[0-9a-fA-F-]{32,36}$/, 'That is not a valid id');
+const createDeviceSchema = z.object({ registerId: idSchema, isTouch: z.boolean().default(false) });
 const updateDeviceSchema = z.object({ isTouch: z.boolean() });
 
 function parse<S extends z.ZodType>(schema: S, body: unknown): z.output<S> {
@@ -77,6 +79,36 @@ function parse<S extends z.ZodType>(schema: S, body: unknown): z.output<S> {
 async function requireFeature(): Promise<void> {
   const settings = await db.getAdapter().getSettings();
   if (!isFeatureOn(settings, 'customerDisplay')) throw new ForbiddenError('The customer display is not enabled for this store');
+}
+
+/**
+ * The register a till session speaks for, trusting only what is verified. A paired till's
+ * `X-Register-Token` is checked by `resolveCallerRegister`. A bare `X-Register-Id` is never believed
+ * (any cashier could name another till), and the lowest-numbered-register fallback is safe only when
+ * the org has a single active register.
+ */
+async function resolveDisplayRegister(req: AuthRequest): Promise<{ id: string; allowOpenPrice: boolean }> {
+  const orgId = req.orgId ?? DEFAULT_ORG_ID;
+  if (req.headers['x-register-token']) {
+    const register = await resolveCallerRegister(req);
+    return { id: register.id, allowOpenPrice: register.allowOpenPrice };
+  }
+  const active = await db.getAdapter().getRegisters({ orgId, status: 'active' });
+  if (active.length !== 1) {
+    throw new ValidationError('Pair this till (Registers, pairing code) so the customer display knows which register it is');
+  }
+  return { id: String(active[0].id), allowOpenPrice: Boolean(active[0].allowOpenPrice) };
+}
+
+/** Whether a stream's display is still entitled to data: not revoked, register not retired, feature on. */
+async function displayStillValid(display: CustomerDisplay): Promise<boolean> {
+  const adapter = db.getAdapter();
+  const [current, register, settings] = await Promise.all([
+    adapter.getCustomerDisplay(display.orgId, display.id),
+    adapter.getRegisterById(display.registerId),
+    adapter.getSettings(),
+  ]);
+  return Boolean(current && current.revokedAt == null && register && register.status !== 'retired' && isFeatureOn(settings, 'customerDisplay'));
 }
 
 /** What the admin screen may see of a display: never a hash or prefix. */
@@ -101,6 +133,13 @@ router.post('/pair', async (req, res: Response, next: NextFunction) => {
     if (result === 'already_redeemed') throw new AuthenticationError('That pairing code has already been used');
     if (result === 'retired') throw new UnprocessableEntityError('That register has been retired');
     logger.info(`Customer display ${result.display.id} paired`);
+    // No user on this request, like register pairing: the audit row records the device, not a person.
+    await audit(req as AuthRequest, {
+      action: 'update',
+      entity: 'customer_display',
+      entityId: result.display.id,
+      after: { paired: true, registerId: result.display.registerId },
+    });
     res.status(201).json({ success: true, data: { token: result.token, isTouch: result.display.isTouch } });
   } catch (error) {
     next(error);
@@ -126,7 +165,13 @@ router.get('/stream', requireDisplayToken, async (req: DisplayRequest, res: Resp
 
     let closed = false;
     let unsubscribe: (() => void) | null = null;
-    const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+      // Revocation, a retired register or the feature being switched off end the stream within one beat.
+      displayStillValid(display)
+        .then((valid) => valid || res.end())
+        .catch((error: unknown) => logger.warn('Could not re-check a customer display', error));
+    }, HEARTBEAT_MS);
     const cleanup = (): void => {
       if (closed) return;
       closed = true;
@@ -165,7 +210,7 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
   try {
     await requireFeature();
     const body = parse(cartSchema, req.body);
-    const register = await resolveCallerRegister(req);
+    const register = await resolveDisplayRegister(req);
     const { view, tip } = await updateCart(
       { orgId: req.orgId ?? DEFAULT_ORG_ID, registerId: register.id, allowOpenPrice: register.allowOpenPrice },
       {
@@ -186,7 +231,8 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
 
 router.get('/tip', authenticate, requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const register = await resolveCallerRegister(req);
+    await requireFeature();
+    const register = await resolveDisplayRegister(req);
     res.json({ success: true, data: { tip: currentTip({ orgId: req.orgId ?? DEFAULT_ORG_ID, registerId: register.id }) } });
   } catch (error) {
     next(error);
@@ -195,7 +241,7 @@ router.get('/tip', authenticate, requirePermission('orders', 'write'), async (re
 
 router.get('/devices', authenticate, requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const registerId = typeof req.query.registerId === 'string' ? req.query.registerId : undefined;
+    const registerId = req.query.registerId === undefined ? undefined : parse(idSchema, req.query.registerId);
     const displays = await db.getAdapter().listCustomerDisplays(req.orgId ?? DEFAULT_ORG_ID, registerId);
     res.json({ success: true, data: displays.map(deviceToWire) });
   } catch (error) {
@@ -233,7 +279,7 @@ router.post('/devices', authenticate, requirePermission('registers', 'write'), a
 router.patch('/devices/:id', authenticate, requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { isTouch } = parse(updateDeviceSchema, req.body);
-    const display = await db.getAdapter().setCustomerDisplayTouch(req.orgId ?? DEFAULT_ORG_ID, req.params.id, isTouch);
+    const display = await db.getAdapter().setCustomerDisplayTouch(req.orgId ?? DEFAULT_ORG_ID, parse(idSchema, req.params.id), isTouch);
     if (!display) throw new NotFoundError('Display');
     refreshDisplay(display.id, display.isTouch);
     await audit(req, { action: 'update', entity: 'customer_display', entityId: display.id, after: { isTouch } });
@@ -245,7 +291,7 @@ router.patch('/devices/:id', authenticate, requirePermission('registers', 'write
 
 router.delete('/devices/:id', authenticate, requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const display = await db.getAdapter().revokeCustomerDisplay(req.orgId ?? DEFAULT_ORG_ID, req.params.id, req.user?.id ?? null, Date.now());
+    const display = await db.getAdapter().revokeCustomerDisplay(req.orgId ?? DEFAULT_ORG_ID, parse(idSchema, req.params.id), req.user?.id ?? null, Date.now());
     if (!display) throw new NotFoundError('Display');
     closeDisplay(display.id);
     await audit(req, { action: 'delete', entity: 'customer_display', entityId: display.id, after: { revoked: true } });

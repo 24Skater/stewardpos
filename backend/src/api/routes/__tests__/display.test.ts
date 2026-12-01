@@ -11,10 +11,13 @@ import type { Server } from 'http';
  * needs tips on and a touch display, streams are per register, and a closed stream is cleaned up.
  */
 const ORG = '00000000-0000-0000-0000-000000000001';
-const REGISTER = { id: 'reg-1', orgId: ORG, displayCode: 'R1', status: 'active', registerNumber: 1, allowOpenPrice: false };
+const REG_ID = '11111111-1111-4111-8111-111111111111';
+const DISP_ID = '22222222-2222-4222-8222-222222222222';
+const OTHER_REG = '33333333-3333-4333-8333-333333333333';
+const REGISTER = { id: REG_ID, orgId: ORG, displayCode: 'R1', status: 'active', registerNumber: 1, allowOpenPrice: false };
 
 const a = {
-  getUserByEmail: vi.fn(), getSettings: vi.fn(), getRegisterById: vi.fn(), createAuditLog: vi.fn(),
+  getUserByEmail: vi.fn(), getSettings: vi.fn(), getRegisters: vi.fn(), getCustomerDisplay: vi.fn(), getRegisterById: vi.fn(), createAuditLog: vi.fn(),
   getApiKeyByPrefix: vi.fn(), getRegisterCredentialsByTokenPrefix: vi.fn(),
   findCustomerDisplaysByTokenPrefix: vi.fn(), findCustomerDisplaysByPairingPrefix: vi.fn(),
   redeemCustomerDisplay: vi.fn(), listCustomerDisplays: vi.fn(), createCustomerDisplay: vi.fn(),
@@ -33,13 +36,20 @@ vi.mock('../../../services/cartPricing', async (importOriginal) => ({
   },
 }));
 
+// A paired till's token is proven in the registerEnrolment suites; here it only has to name a register.
+const verifyTillToken = vi.fn();
+vi.mock('../../../services/registerEnrolment', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../services/registerEnrolment')>();
+  return { ...actual, verifyDeviceToken: (...args: Parameters<typeof actual.verifyDeviceToken>) => verifyTillToken(...args) ?? actual.verifyDeviceToken(...args) };
+});
+
 const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
 const hub = await import('../../../services/displayHub');
 
 const TOKEN = 'sdt_abcd1234_' + 'f'.repeat(64);
 const display = (over: Record<string, unknown> = {}) => ({
-  id: 'disp-1', orgId: ORG, registerId: REGISTER.id, isTouch: true, pairingCodePrefix: 'ABCD', pairingCodeHash: '',
+  id: DISP_ID, orgId: ORG, registerId: REGISTER.id, isTouch: true, pairingCodePrefix: 'ABCD', pairingCodeHash: '',
   pairingExpiresAt: Date.now() + 60_000, tokenPrefix: 'sdt_abcd1234', tokenHash: bcrypt.hashSync(TOKEN, 4),
   enrolledAt: Date.now(), createdBy: null, createdAt: Date.now(), revokedAt: null, ...over,
 });
@@ -59,7 +69,10 @@ beforeEach(() => {
   hub.resetDisplayHub();
   for (const fn of Object.values(a)) fn.mockReset();
   a.getSettings.mockResolvedValue({ storeName: 'Shop', features: { customerDisplay: true, tips: true }, config: { tipPresetsBps: [1500, 2000] } });
+  verifyTillToken.mockReset();
   a.getRegisterById.mockResolvedValue(REGISTER);
+  a.getRegisters.mockResolvedValue([REGISTER]);
+  a.getCustomerDisplay.mockResolvedValue(display());
   a.findCustomerDisplaysByTokenPrefix.mockResolvedValue([display()]);
   a.getApiKeyByPrefix.mockResolvedValue(null);
   a.getRegisterCredentialsByTokenPrefix.mockResolvedValue([]);
@@ -160,6 +173,71 @@ describe('the register pushing a cart', () => {
   });
 });
 
+describe('which register a cart belongs to', () => {
+  const second = { ...REGISTER, id: OTHER_REG, registerNumber: 2 };
+  const tipOf = async (id: string) => hub.currentTip({ orgId: ORG, registerId: id });
+
+  it('refuses to guess among several active registers, and never believes a bare X-Register-Id', async () => {
+    a.getRegisters.mockResolvedValue([REGISTER, second]);
+    const res = await putCart();
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Pair this till');
+    expect(hub.subscriberCount({ orgId: ORG, registerId: OTHER_REG })).toBe(0);
+  });
+
+  it('falls back to the only active register, whatever the header names', async () => {
+    const res = await request(app).put('/api/display/cart').set('Authorization', `Bearer ${userToken()}`).set('X-Register-Id', OTHER_REG).send(CART);
+    expect(res.status).toBe(200);
+    await hub.setTip({ orgId: ORG, registerId: REG_ID }, { presetBps: 1500 });
+    expect(await tipOf(REG_ID)).toEqual({ presetBps: 1500 });
+    expect(await tipOf(OTHER_REG)).toBeNull();
+  });
+
+  it('uses the verified register token when one is sent', async () => {
+    a.getRegisters.mockResolvedValue([REGISTER, second]);
+    verifyTillToken.mockResolvedValue({ register: second, credentialId: 'c1' });
+    const res = await putCart().set('X-Register-Token', 'srt_aaaa1111_x');
+    expect(res.status).toBe(200);
+    await hub.setTip({ orgId: ORG, registerId: OTHER_REG }, { presetBps: 2000 });
+    expect(await tipOf(OTHER_REG)).toEqual({ presetBps: 2000 });
+    expect(await tipOf(REG_ID)).toBeNull();
+  });
+
+  it('rejects a bad register token outright and applies the same rule to reading the tip', async () => {
+    verifyTillToken.mockResolvedValue('invalid');
+    expect((await putCart().set('X-Register-Token', 'srt_bad')).status).toBe(401);
+
+    verifyTillToken.mockReset();
+    a.getRegisters.mockResolvedValue([REGISTER, second]);
+    const res = await request(app).get('/api/display/tip').set('Authorization', `Bearer ${userToken()}`).set('X-Register-Id', REG_ID);
+    expect(res.status).toBe(400);
+  });
+
+  it('keeps GET /tip behind the feature switch', async () => {
+    a.getSettings.mockResolvedValue({ features: {} });
+    const res = await request(app).get('/api/display/tip').set('Authorization', `Bearer ${userToken()}`);
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('input and audit', () => {
+  it('answers 400 for ids that are not ids, instead of a database cast error', async () => {
+    asUser({ registers: { read: true, write: true } });
+    const auth = (r: request.Test) => r.set('Authorization', `Bearer ${userToken()}`);
+    expect((await auth(request(app).get('/api/display/devices?registerId=nope'))).status).toBe(400);
+    expect((await auth(request(app).post('/api/display/devices')).send({ registerId: "x' OR 1=1" })).status).toBe(400);
+    expect((await auth(request(app).patch('/api/display/devices/not-an-id')).send({ isTouch: true })).status).toBe(400);
+    expect((await auth(request(app).delete('/api/display/devices/not-an-id'))).status).toBe(400);
+  });
+
+  it('audits a pairing with no user', async () => {
+    a.findCustomerDisplaysByPairingPrefix.mockResolvedValue([display({ tokenPrefix: null, tokenHash: null, enrolledAt: null, pairingCodeHash: bcrypt.hashSync('ABCD2345', 4) })]);
+    a.redeemCustomerDisplay.mockImplementation(async () => display());
+    expect((await request(app).post('/api/display/pair').send({ code: 'ABCD2345' })).status).toBe(201);
+    expect(a.createAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: 'update', entity: 'customer_display', entityId: DISP_ID, userId: null }));
+  });
+});
+
 describe('pairing and admin', () => {
   it('redeems a code once into a token and never returns hashes', async () => {
     const code = 'ABCD2345';
@@ -186,16 +264,16 @@ describe('pairing and admin', () => {
     expect(a.createCustomerDisplay).toHaveBeenCalledWith(expect.objectContaining({ orgId: ORG, registerId: REGISTER.id, isTouch: true }));
 
     a.setCustomerDisplayTouch.mockResolvedValue(display({ isTouch: false }));
-    const patched = await auth(request(app).patch('/api/display/devices/disp-1')).send({ isTouch: false });
+    const patched = await auth(request(app).patch(`/api/display/devices/${DISP_ID}`)).send({ isTouch: false });
     expect(patched.body.data.isTouch).toBe(false);
-    expect(a.setCustomerDisplayTouch).toHaveBeenCalledWith(ORG, 'disp-1', false);
+    expect(a.setCustomerDisplayTouch).toHaveBeenCalledWith(ORG, DISP_ID, false);
 
     a.revokeCustomerDisplay.mockResolvedValue(display({ revokedAt: Date.now() }));
-    expect((await auth(request(app).delete('/api/display/devices/disp-1'))).status).toBe(200);
-    expect(a.revokeCustomerDisplay).toHaveBeenCalledWith(ORG, 'disp-1', 'u1', expect.any(Number));
+    expect((await auth(request(app).delete(`/api/display/devices/${DISP_ID}`))).status).toBe(200);
+    expect(a.revokeCustomerDisplay).toHaveBeenCalledWith(ORG, DISP_ID, 'u1', expect.any(Number));
 
     a.getRegisterById.mockResolvedValue({ ...REGISTER, orgId: 'someone-else' });
-    expect((await auth(request(app).post('/api/display/devices')).send({ registerId: 'other' })).status).toBe(404);
+    expect((await auth(request(app).post('/api/display/devices')).send({ registerId: OTHER_REG })).status).toBe(404);
   });
 
   it('forbids device management without registers:write', async () => {
@@ -270,7 +348,7 @@ describe('the stream', () => {
     const res = await fetch(`${base}/api/display/stream`, { headers: { 'X-Display-Token': TOKEN } });
     await frames(res, 1);
     a.revokeCustomerDisplay.mockResolvedValue(display({ revokedAt: Date.now() }));
-    await request(app).delete('/api/display/devices/disp-1').set('Authorization', `Bearer ${userToken()}`);
+    await request(app).delete(`/api/display/devices/${DISP_ID}`).set('Authorization', `Bearer ${userToken()}`);
     await vi.waitFor(() => expect(hub.subscriberCount({ orgId: ORG, registerId: REGISTER.id })).toBe(0));
   });
 });

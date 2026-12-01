@@ -54,6 +54,88 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
+/** Holds the next priceCart call open until `release()`; the call after it prices normally. */
+function deferNextPricing() {
+  const base = priceCart.getMockImplementation()!;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  priceCart.mockImplementationOnce(async (...args: unknown[]) => {
+    await gate;
+    return base(...args);
+  });
+  return release;
+}
+
+describe('concurrent pushes and tips', () => {
+  it('does not let a slow tip overwrite a newer paying cart or bring the prompt back mid-tender', async () => {
+    const touch = subscriber('d1', true);
+    await hub.subscribe(A, touch);
+    await hub.updateCart(A, cart('p1'), ACTOR);
+
+    const release = deferNextPricing();
+    const tipping = hub.setTip(A, { presetBps: 1500 }).catch((e: Error) => e);
+    const paying = hub.updateCart(A, cart('p1', 'paying'), ACTOR);
+    release();
+
+    await tipping;
+    await paying;
+    expect(touch.sent.at(-1)).toMatchObject({ paymentStatus: 'paying', tipPrompt: null });
+    await expect(hub.setTip(A, { presetBps: 2000 })).rejects.toThrow('no open sale');
+  });
+
+  it('keeps a tip chosen while a cart push was still pricing', async () => {
+    await hub.updateCart(A, cart('p1'), ACTOR);
+    const release = deferNextPricing();
+    const pushing = hub.updateCart(A, cart('p1'), ACTOR);
+    const tipping = hub.setTip(A, { presetBps: 2000 });
+    release();
+    await pushing;
+    await tipping;
+    expect(hub.currentTip(A)).toEqual({ presetBps: 2000 });
+    const again = await hub.updateCart(A, cart('p1'), ACTOR);
+    expect(again.tip).toEqual({ presetBps: 2000 });
+  });
+
+  it('applies pushes in arrival order, so a stale cart cannot win', async () => {
+    const sub = subscriber('d1', false);
+    await hub.subscribe(A, sub);
+    const release = deferNextPricing();
+    const first = hub.updateCart(A, cart('old'), ACTOR);
+    const second = hub.updateCart(A, cart('new'), ACTOR);
+    release();
+    await Promise.all([first, second]);
+    expect(sub.sent.at(-1)?.lines[0].name).toBe('Item new');
+  });
+
+  it('thanks the customer from the last pricing when pricing the finished cart fails', async () => {
+    const sub = subscriber('d1', false);
+    await hub.subscribe(A, sub);
+    await hub.updateCart(A, cart('p1'), ACTOR);
+    priceCart.mockRejectedValueOnce(new Error('catalog down'));
+    await hub.updateCart(A, cart('p1', 'paid'), ACTOR);
+    expect(sub.sent.at(-1)).toMatchObject({ thankYou: true });
+  });
+});
+
+describe('tips switch and stream limits', () => {
+  it('takes a tips switch-off into account at the next tip, not the next cart push', async () => {
+    await hub.updateCart(A, cart('p1'), ACTOR);
+    adapter.getSettings.mockResolvedValue(settings({ features: {} }));
+    await expect(hub.setTip(A, { presetBps: 1500 })).rejects.toThrow('Tips are not enabled');
+  });
+
+  it('closes the oldest stream when one display opens a third', async () => {
+    const subs = [subscriber('d1', false), subscriber('d1', false), subscriber('d1', false)];
+    for (const s of subs) await hub.subscribe(A, s);
+    expect(hub.subscriberCount(A)).toBe(2);
+    expect(subs[0].close).toHaveBeenCalled();
+    expect(subs[1].close).not.toHaveBeenCalled();
+    // Another display on the same register is not affected.
+    await hub.subscribe(A, subscriber('d2', false));
+    expect(hub.subscriberCount(A)).toBe(3);
+  });
+});
+
 describe('display hub', () => {
   it('pushes the server-priced cart to a subscribed display when the register changes it', async () => {
     const sub = subscriber('d1', false);
