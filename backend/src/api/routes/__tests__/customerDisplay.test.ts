@@ -32,12 +32,23 @@ interface FakeDisplay {
 
 const registerRow = { id: 'rA', orgId: ORG, displayCode: 'MAIN-01', status: 'active', hasCashDrawer: true, acceptsCash: true, canRefund: true, allowOpenPrice: false, requireSignIn: false, canOpenDrawerNoSale: false, terminalProvider: null, terminalDeviceId: null };
 
+interface FakeState {
+  registerId: string;
+  version: number;
+  snapshot: object;
+  baseCents: number;
+  choice: object | null;
+  updatedAt: number;
+}
+
 let displays: Map<string, FakeDisplay>;
+let states: Map<string, FakeState>;
 let seq: number;
 let settings: Record<string, unknown>;
 
 function resetState(): void {
   displays = new Map();
+  states = new Map();
   seq = 0;
   settings = {
     features: { customerDisplay: true, tips: true },
@@ -79,6 +90,24 @@ const adapter = {
     if (!row || row.revokedAt != null) return null;
     row.isTouch = isTouch;
     return { ...row };
+  },
+  // Mirrors the SQL of both adapters: version rises per write, an older report is refused, a tip pick is compare-and-set.
+  getDisplayState: async (registerId: string) => {
+    const row = states.get(registerId);
+    return row ? structuredClone(row) : null;
+  },
+  saveDisplayState: async (p: { registerId: string; snapshot: object; baseCents: number; hasSale: boolean; updatedAt: number }) => {
+    if (p.registerId !== 'rA') return false;
+    const old = states.get(p.registerId);
+    if (old && old.updatedAt > p.updatedAt) return false;
+    states.set(p.registerId, structuredClone({ registerId: p.registerId, version: (old?.version ?? 0) + 1, snapshot: p.snapshot, baseCents: p.baseCents, choice: p.hasSale ? (old?.choice ?? null) : null, updatedAt: p.updatedAt }));
+    return true;
+  },
+  saveDisplayTipChoice: async (registerId: string, expectedVersion: number, p: { snapshot: object; choice: object; updatedAt: number }) => {
+    const old = states.get(registerId);
+    if (!old || old.version !== expectedVersion) return false;
+    states.set(registerId, structuredClone({ ...old, snapshot: p.snapshot, choice: p.choice, version: old.version + 1, updatedAt: p.updatedAt }));
+    return true;
   },
   revokeCustomerDisplay: async (id: string) => {
     const row = displays.get(id);
@@ -250,6 +279,42 @@ describe('tip choice', () => {
     expect((await send({ amountCents: 500 })).status).toBe(200);
   });
 
+  it('applies the admin cap to a custom amount, as checkout does', async () => {
+    settings = { ...settings, config: { tipPresetsBps: [1500], tipCustomCap: { type: 'fixed', cents: 250 } } };
+    const { token } = await pairDisplay(true);
+    await putCart(CART);
+    const send = (body: object) => request(app).post('/api/display/tip').set({ 'X-Display-Token': token }).send(body);
+
+    expect((await send({ amountCents: 251 })).status).toBe(400);
+    expect((await send({ amountCents: 250 })).status).toBe(200);
+  });
+
+  it('shows the cap on the prompt', async () => {
+    settings = { ...settings, config: { tipPresetsBps: [1500], tipCustomCap: { type: 'percent', bps: 5000 } } };
+    await pairDisplay(true);
+
+    const mirrored = await putCart(CART);
+    const { token } = await pairDisplay(true);
+    const stream = await openStream(token);
+    try {
+      expect(mirrored.status).toBe(200);
+      expect(await stream.next()).toMatchObject({ tipPrompt: { maxCustomCents: 500 } });
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('refuses a pick made against a sale that changed in the meantime', async () => {
+    const { token } = await pairDisplay(true);
+    await putCart(CART);
+    const spy = vi.spyOn(adapter, 'saveDisplayTipChoice').mockResolvedValueOnce(false);
+
+    const response = await request(app).post('/api/display/tip').set({ 'X-Display-Token': token }).send({ presetBps: 1500 });
+
+    expect(response.status).toBe(409);
+    spy.mockRestore();
+  });
+
   it('refuses a custom amount when the shop turned custom tips off', async () => {
     settings = { ...settings, config: { tipPresetsBps: [1500], tipAllowCustom: false } };
     const { token } = await pairDisplay(true);
@@ -360,6 +425,84 @@ describe('stream', () => {
 
       expect(live!.tipPrompt).toBeNull();
       expect(JSON.stringify(live)).not.toMatch(/cost|margin|email|user/i);
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('reads the sale from the database: a restart or another instance loses nothing', async () => {
+    const { token } = await pairDisplay(true);
+    await putCart(CART);
+    await request(app).post('/api/display/tip').set({ 'X-Display-Token': token }).send({ presetBps: 2000 });
+
+    resetDisplayHub(); // the in-process state a restart would lose
+    const stream = await openStream(token);
+    try {
+      expect(await stream.next()).toMatchObject({ paymentStatus: 'cart', lines: [expect.objectContaining({ name: 'Coffee' })], tipCents: 200, totalCents: 1300 });
+      expect((await request(app).get('/api/display/choice').set(asCashier())).body.data.tip).toEqual({ presetBps: 2000 });
+    } finally {
+      stream.close();
+    }
+  });
+
+  it('keeps cost, margin, ids and people out of what is stored', async () => {
+    await putCart(CART);
+
+    const stored = JSON.stringify(states.get('rA'));
+
+    expect(stored).toContain('Coffee');
+    expect(stored).not.toMatch(/cost|margin|email|user|productId|p1/i);
+  });
+
+  it('does not let a slower, older cart report replace a newer one', async () => {
+    await putCart(CART);
+    const newer = states.get('rA')!;
+
+    const applied = await adapter.saveDisplayState({ registerId: 'rA', snapshot: {}, baseCents: 0, hasSale: false, updatedAt: newer.updatedAt - 1 });
+
+    expect(applied).toBe(false);
+    expect(states.get('rA')).toEqual(newer);
+  });
+
+  it('picks up a change written by another instance on its next check', async () => {
+    const { token } = await pairDisplay(true);
+    const stream = await openStream(token);
+    try {
+      expect(await stream.next()).toMatchObject({ paymentStatus: 'idle' });
+      // Another instance saves straight to the database; nothing is pushed to this one.
+      await adapter.saveDisplayState({ registerId: 'rA', snapshot: { lines: [], subtotalCents: 0, discountCents: 0, taxCents: 0, tipCents: 0, totalCents: 0, tipPrompt: null, paymentStatus: 'paying' }, baseCents: 0, hasSale: false, updatedAt: Date.now() });
+
+      expect(await stream.next()).toMatchObject({ paymentStatus: 'paying' });
+    } finally {
+      stream.close();
+    }
+  }, 10_000);
+
+  it('keeps streaming when a check of the stored sale fails once', async () => {
+    const { token } = await pairDisplay(true);
+    const stream = await openStream(token);
+    try {
+      await stream.next();
+      const failing = vi.spyOn(adapter, 'getDisplayState').mockRejectedValueOnce(new Error('db down'));
+      await vi.waitFor(() => expect(failing).toHaveBeenCalled(), { timeout: 5000 });
+      failing.mockRestore();
+
+      await putCart(CART);
+      expect(await stream.next()).toMatchObject({ paymentStatus: 'cart' });
+    } finally {
+      stream.close();
+    }
+  }, 10_000);
+
+  it('lists a gift card sold as a line on the display', async () => {
+    const { token } = await pairDisplay(false);
+    const stream = await openStream(token);
+    try {
+      await stream.next();
+      await putCart({ items: [{ productId: 'p1', quantity: 1 }], giftCards: [{ amountCents: 2500 }] });
+      const live = await stream.next();
+
+      expect((live!.lines as Array<{ name: string }>).map((l) => l.name)).toEqual(['Coffee', 'Gift card']);
     } finally {
       stream.close();
     }

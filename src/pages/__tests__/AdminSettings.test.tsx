@@ -335,3 +335,73 @@ describe('AdminSettings — features', () => {
     expect(sentPayload().features).toEqual({ tips: true });
   });
 });
+
+describe('AdminSettings — custom tip limit', () => {
+  const withTips = (config: object = {}) => ({ ...STORED, features: { tips: true }, config: { ...STORED.config, ...config } });
+
+  it('is only offered when tips are on', async () => {
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Features');
+
+    expect(screen.queryByLabelText('Limit')).not.toBeInTheDocument();
+  });
+
+  it('defaults to 100 percent of the sale and saves nothing until it is changed', async () => {
+    adminApi.settings.get.mockResolvedValue(withTips());
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Features');
+
+    expect(await screen.findByLabelText('Limit')).toHaveValue('percent');
+    expect(screen.getByLabelText('Percent of the sale')).toHaveValue(100);
+    save();
+
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
+    expect(sentPayload().config.tipCustomCap).toBeUndefined();
+  });
+
+  it('saves a fixed amount in cents and keeps the other tip settings', async () => {
+    adminApi.settings.get.mockResolvedValue(withTips({ tipPresetsBps: [1000], tipAllowCustom: true }));
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Features');
+
+    fireEvent.change(await screen.findByLabelText('Percent of the sale'), { target: { value: '50' } });
+    fireEvent.change(screen.getByLabelText('Limit'), { target: { value: 'fixed' } });
+    fireEvent.change(screen.getByLabelText('Amount ($)'), { target: { value: '7.25' } });
+    save();
+
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalledTimes(1));
+    expect(sentPayload().config).toMatchObject({ tipCustomCap: { type: 'fixed', cents: 725 }, tipPresetsBps: [1000], tipAllowCustom: true });
+    expect(sentPayload().config.terminalCredentialsConfigured).toBeUndefined();
+  });
+
+  it('can remove the limit and shows no amount for it', async () => {
+    adminApi.settings.get.mockResolvedValue(withTips({ tipCustomCap: { type: 'percent', bps: 2500 } }));
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Features');
+    expect(await screen.findByLabelText('Percent of the sale')).toHaveValue(25);
+
+    fireEvent.change(screen.getByLabelText('Limit'), { target: { value: 'none' } });
+    expect(screen.queryByLabelText('Amount ($)')).not.toBeInTheDocument();
+    save();
+
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
+    expect(sentPayload().config.tipCustomCap).toEqual({ type: 'none' });
+  });
+
+  it('keeps a typed percent within the allowed range', async () => {
+    adminApi.settings.get.mockResolvedValue(withTips());
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Features');
+
+    fireEvent.change(await screen.findByLabelText('Percent of the sale'), { target: { value: '9999' } });
+    save();
+
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
+    expect(sentPayload().config.tipCustomCap).toEqual({ type: 'percent', bps: 50000 });
+  });
+});
