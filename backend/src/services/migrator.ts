@@ -4,6 +4,8 @@ import { Pool } from 'pg';
 import Database from 'better-sqlite3';
 import config from '../config';
 import logger from '../utils/logger';
+import { ownerPoolConfig } from './ownerDb';
+import { provisionRoles } from './dbRoles';
 
 export class Migrator {
   private adapter: 'postgres' | 'sqlite';
@@ -14,13 +16,8 @@ export class Migrator {
     this.adapter = config.database.adapter as 'postgres' | 'sqlite';
     
     if (this.adapter === 'postgres') {
-      this.pgPool = new Pool({
-        host: config.database.host,
-        port: config.database.port,
-        database: config.database.name,
-        user: config.database.user,
-        password: config.database.password,
-      });
+      // Migrations and role grants need the owner; the app role cannot (and must not be able to) alter schema.
+      this.pgPool = new Pool(ownerPoolConfig());
     } else if (this.adapter === 'sqlite') {
       const filename = config.database.filename || './data/stewardpos.db';
       // Ensure directory exists
@@ -109,6 +106,24 @@ export class Migrator {
     } else {
       logger.info(`✓ Applied ${appliedCount} migration(s)`);
     }
+
+    // Every run, not only when something migrated: grants must also cover tables an earlier run created.
+    if (this.pgPool) {
+      await this.provisionRoles(this.pgPool);
+    }
+  }
+
+  private async provisionRoles(pool: Pool): Promise<void> {
+    const { name, user, password, systemUser, systemPassword } = config.database;
+    if (!name || !user || !password || !systemUser || !systemPassword) {
+      throw new Error('DB_NAME, DB_USER, DB_PASSWORD, DB_SYSTEM_USER and DB_SYSTEM_PASSWORD are needed to create the database roles.');
+    }
+    await provisionRoles(pool, {
+      database: name,
+      app: { name: user, password, bypassRls: false },
+      system: { name: systemUser, password: systemPassword, bypassRls: true },
+    });
+    logger.info(`Database roles ready: app "${user}", system "${systemUser}"`);
   }
 
   async close(): Promise<void> {

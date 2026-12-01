@@ -82,6 +82,8 @@ placeholders into something that merely looks random:
 ```bash
 openssl rand -base64 32   # JWT_SECRET
 openssl rand -base64 32   # POSTGRES_PASSWORD
+openssl rand -base64 32   # DB_APP_PASSWORD
+openssl rand -base64 32   # DB_SYSTEM_PASSWORD
 openssl rand -base64 32   # S3_SECRET_ACCESS_KEY
 ```
 
@@ -92,8 +94,13 @@ Then edit `.env` and set:
 | `DOMAIN` | `pos.yourchurch.org` — no `https://`, no trailing slash |
 | `ACME_EMAIL` | A mailbox someone reads; it gets certificate-expiry warnings |
 | `JWT_SECRET` | The first generated value |
-| `POSTGRES_PASSWORD` | The second |
-| `S3_SECRET_ACCESS_KEY` | The third |
+| `POSTGRES_PASSWORD` | The second: the database owner, which runs migrations and backups |
+| `DB_APP_PASSWORD` | The third: the role the app connects as. It owns nothing and cannot change the schema |
+| `DB_SYSTEM_PASSWORD` | The fourth: a second role, created now and used by later releases |
+| `S3_SECRET_ACCESS_KEY` | The fifth |
+
+The backend creates the app and system roles itself on every start, so there is
+nothing to set up in Postgres by hand.
 
 ```bash
 chmod 600 .env

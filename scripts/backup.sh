@@ -49,11 +49,16 @@ DB_USER="${POSTGRES_USER:-stewardpos_user}"
 # --clean --if-exists so the dump can be replayed over an existing database
 # without a manual drop; --no-owner so it restores under whatever role the
 # target uses rather than demanding the original one exist.
+#
+# DB_USER here is the database OWNER (POSTGRES_USER), not the app role: only the
+# owner can read everything. --no-acl leaves the app and system roles' grants out
+# of the dump, because roles are not part of it; the backend recreates both roles
+# and re-applies the grants when it starts (it migrates as the owner).
 echo "  · database"
 compose exec -T postgres pg_dump \
   --username "$DB_USER" \
   --dbname "$DB_NAME" \
-  --clean --if-exists --no-owner \
+  --clean --if-exists --no-owner --no-acl \
   | gzip > "${DEST}/database.sql.gz"
 
 # Uploads come out of the running container rather than off the volume, so this

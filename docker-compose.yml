@@ -118,8 +118,15 @@ services:
       DB_PORT: 5432
       # Note: In dev, this connects to the postgres service in the same Docker network
       DB_NAME: ${DB_NAME:-stewardpos}
-      DB_USER: ${DB_USER:-stewardpos_user}
-      DB_PASSWORD: ${DB_PASSWORD:-stewardpos_secure_password_123}
+      # Three roles. The app runs as DB_USER, which owns nothing and cannot alter the schema. The owner
+      # (the Postgres container's own user) runs migrations; the migrator creates the app and system
+      # roles from these passwords on every start.
+      DB_USER: ${DB_APP_USER:-stewardpos_app}
+      DB_PASSWORD: ${DB_APP_PASSWORD:-stewardpos_app_password_123}
+      DB_OWNER_USER: ${POSTGRES_USER:-stewardpos_user}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:-stewardpos_secure_password_123}
+      DB_SYSTEM_USER: ${DB_SYSTEM_USER:-stewardpos_system}
+      DB_SYSTEM_PASSWORD: ${DB_SYSTEM_PASSWORD:-stewardpos_system_password_123}
       
       # JWT
       JWT_SECRET: ${JWT_SECRET:-CHANGE_THIS_MIN_32_CHARACTERS_SECRET}

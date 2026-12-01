@@ -26,7 +26,7 @@ const poolEnd = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ pool: { query } }),
+    getAdapter: () => ({}),
     reset,
   },
 }));
@@ -45,10 +45,19 @@ vi.mock('../../../services/seeder', () => ({
   },
 }));
 
+// Two kinds of caller share `pg`: the connection probe (`SELECT 1`) and the owner-role queries in
+// services/ownerDb (setup state, the founding admin). Route each to its own spy.
 vi.mock('pg', () => ({
   Pool: class {
-    query = poolQuery;
-    end = poolEnd;
+    isProbe = false;
+    query = (sql: string, params?: unknown[]) => {
+      if (sql === 'SELECT 1') {
+        this.isProbe = true;
+        return poolQuery(sql, params);
+      }
+      return query(sql, params);
+    };
+    end = () => (this.isProbe ? poolEnd() : Promise.resolve());
   },
 }));
 
@@ -70,6 +79,9 @@ const VALID = {
   environment: 'production' as const,
   demoMode: false,
 };
+
+// Setup state and the founding admin are read through the owner role, which must be configured.
+config.database.ownerUser = 'shop_owner';
 
 /** `config` is a module singleton the route deliberately mutates. */
 const originalDatabaseConfig = { ...config.database };

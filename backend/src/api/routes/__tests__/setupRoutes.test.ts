@@ -22,10 +22,17 @@ import request from 'supertest';
  */
 const getUserByEmail = vi.fn();
 const getAllUsers = vi.fn();
-const query = vi.fn();
-
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getAllUsers, pool: { query } }) },
+  default: { getAdapter: () => ({ getUserByEmail, getAllUsers }) },
+}));
+
+const usersTableExists = vi.fn();
+const countAdmins = vi.fn();
+vi.mock('../../../services/ownerDb', () => ({
+  usersTableExists: () => usersTableExists(),
+  countAdmins: () => countAdmins(),
+  createFirstAdmin: vi.fn(),
+  resetDemoData: vi.fn(),
 }));
 
 const { default: app } = await import('../../../app');
@@ -40,10 +47,8 @@ const { default: app } = await import('../../../app');
  * guard through. Answering per query is what makes this test mean anything.
  */
 function provisioned(yes: boolean) {
-  query.mockImplementation(async (sql: string) => {
-    if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
-    return { rows: [{ count: yes ? '1' : '0' }] };
-  });
+  usersTableExists.mockResolvedValue(true);
+  countAdmins.mockResolvedValue(yes ? 1 : 0);
 }
 
 beforeEach(() => {

@@ -5,11 +5,14 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const seed = vi.fn();
 const close = vi.fn();
-const poolQuery = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, pool: { query: poolQuery } }) },
+  default: { getAdapter: () => ({ getUserByEmail }) },
 }));
+
+// The TRUNCATEs run as the database owner; their order is asserted in ownerDb.test.ts.
+const resetDemoData = vi.fn();
+vi.mock('../../../services/ownerDb', () => ({ resetDemoData: () => resetDemoData() }));
 
 vi.mock('../../../services/seeder', () => ({
   Seeder: class {
@@ -98,7 +101,7 @@ describe('POST /api/admin/reset-database', () => {
     expect(seed).toHaveBeenCalled();
   });
 
-  it('empties the invoice tables before orders so no invoice keeps payments it lost', async () => {
+  it('resets through the owner-role service on Postgres, before reseeding', async () => {
     (config as { nodeEnv: string }).nodeEnv = 'development';
     const original = config.database.adapter;
     config.database.adapter = 'postgres';
@@ -109,11 +112,8 @@ describe('POST /api/admin/reset-database', () => {
         .send({ confirm: 'RESET' });
 
       expect(response.status).toBe(200);
-      const statements = poolQuery.mock.calls.map((call) => String(call[0]));
-      const invoices = statements.findIndex((s) => s.includes('invoice_payments') && s.includes('invoice_counters'));
-      const orders = statements.findIndex((s) => s.includes('TRUNCATE TABLE orders'));
-      expect(invoices).toBeGreaterThanOrEqual(0);
-      expect(invoices).toBeLessThan(orders);
+      expect(resetDemoData).toHaveBeenCalledTimes(1);
+      expect(resetDemoData.mock.invocationCallOrder[0]).toBeLessThan(seed.mock.invocationCallOrder[0]);
     } finally {
       config.database.adapter = original;
     }

@@ -35,8 +35,9 @@ function connection(database: string): Pool {
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT ?? 5432),
     database,
-    user: process.env.DB_USER ?? 'postgres',
-    password: process.env.DB_PASSWORD ?? 'postgres',
+    // Owner: creates the scratch database and reads what the seeder wrote.
+    user: process.env.DB_OWNER_USER ?? 'postgres',
+    password: process.env.DB_OWNER_PASSWORD ?? 'postgres',
   });
 }
 
@@ -54,8 +55,12 @@ beforeAll(async () => {
   config.database.name = scratch;
   config.database.host = process.env.DB_HOST ?? 'localhost';
   config.database.port = Number(process.env.DB_PORT ?? 5432);
-  config.database.user = process.env.DB_USER ?? 'postgres';
-  config.database.password = process.env.DB_PASSWORD ?? 'postgres';
+  config.database.user = process.env.DB_USER ?? 'stewardpos_app';
+  config.database.password = process.env.DB_PASSWORD ?? 'stewardpos_app';
+  config.database.ownerUser = process.env.DB_OWNER_USER ?? 'postgres';
+  config.database.ownerPassword = process.env.DB_OWNER_PASSWORD ?? 'postgres';
+  config.database.systemUser = process.env.DB_SYSTEM_USER ?? 'stewardpos_system';
+  config.database.systemPassword = process.env.DB_SYSTEM_PASSWORD ?? 'stewardpos_system';
 
   const { Migrator } = await import('../../../../services/migrator');
   const migrator = new Migrator();

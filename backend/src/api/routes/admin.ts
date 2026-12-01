@@ -14,6 +14,7 @@ import {
   type PermissionResource,
 } from '../middleware/authorize';
 import { Seeder } from '../../services/seeder';
+import { resetDemoData } from '../../services/ownerDb';
 import { setPin, clearPin } from '../../services/pins';
 import { ValidationError, NotFoundError, ForbiddenError, ConflictError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
@@ -1096,23 +1097,7 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     const adapterType = config.database.adapter as 'postgres' | 'sqlite';
     
     if (adapterType === 'postgres') {
-      const pool = (adapter as any).pool;
-      // Invoices first: TRUNCATE orders CASCADE would otherwise empty invoice_payments alone and leave
-      // invoices claiming payments they no longer have.
-      await pool.query('TRUNCATE TABLE time_entry_edits, time_breaks, time_entries CASCADE');
-      await pool.query('TRUNCATE TABLE invoice_payments, invoice_lines, invoices, invoice_counters CASCADE');
-      await pool.query('TRUNCATE TABLE purchase_order_lines, purchase_orders, vendors, po_counters CASCADE');
-      // Cards go with the orders: a card left without its ledger would read as a zero balance.
-      await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
-      // Points are earned on orders, so they go too: a balance with no history would be unexplainable.
-      await pool.query('TRUNCATE TABLE loyalty_transactions, customer_loyalty CASCADE');
-      await pool.query('TRUNCATE TABLE order_items CASCADE');
-      await pool.query('TRUNCATE TABLE orders CASCADE');
-      await pool.query('TRUNCATE TABLE product_variants CASCADE');
-      await pool.query('TRUNCATE TABLE products CASCADE');
-      await pool.query('TRUNCATE TABLE user_roles CASCADE');
-      // Keep users and roles, but reset their associations
-      await pool.query('DELETE FROM users WHERE email != $1', ['admin@demo.local']);
+      await resetDemoData();
     } else if (adapterType === 'sqlite') {
       const sqliteDb = (adapter as any).db;
       sqliteDb.exec(`

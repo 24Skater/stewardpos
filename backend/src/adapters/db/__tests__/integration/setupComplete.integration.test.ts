@@ -22,7 +22,7 @@ import bcrypt from 'bcryptjs';
  */
 const scratch = `stewardpos_test_setup_${Math.random().toString(36).slice(2, 8)}`;
 
-const ENV_KEYS = ['DB_ADAPTER', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'] as const;
+const ENV_KEYS = ['DB_ADAPTER', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_OWNER_USER', 'DB_OWNER_PASSWORD', 'DB_SYSTEM_USER', 'DB_SYSTEM_PASSWORD'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
 let admin: Pool;
@@ -34,8 +34,9 @@ function connection(database: string): Pool {
     host: savedEnv.DB_HOST ?? 'localhost',
     port: Number(savedEnv.DB_PORT ?? 5432),
     database,
-    user: savedEnv.DB_USER ?? 'postgres',
-    password: savedEnv.DB_PASSWORD ?? 'postgres',
+    // Owner: creates the scratch database and reads what setup wrote.
+    user: savedEnv.DB_OWNER_USER ?? 'postgres',
+    password: savedEnv.DB_OWNER_PASSWORD ?? 'postgres',
   });
 }
 
@@ -49,8 +50,12 @@ function body(overrides: Record<string, unknown> = {}) {
       host: savedEnv.DB_HOST ?? 'localhost',
       port: Number(savedEnv.DB_PORT ?? 5432),
       name: scratch,
-      user: savedEnv.DB_USER ?? 'postgres',
-      password: savedEnv.DB_PASSWORD ?? 'postgres',
+      user: savedEnv.DB_USER ?? 'stewardpos_app',
+      password: savedEnv.DB_PASSWORD ?? 'stewardpos_app',
+      ownerUser: savedEnv.DB_OWNER_USER ?? 'postgres',
+      ownerPassword: savedEnv.DB_OWNER_PASSWORD ?? 'postgres',
+      systemUser: savedEnv.DB_SYSTEM_USER ?? 'stewardpos_system',
+      systemPassword: savedEnv.DB_SYSTEM_PASSWORD ?? 'stewardpos_system',
     },
     auth: { methods: ['local'] },
     ...overrides,

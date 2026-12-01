@@ -32,6 +32,35 @@ You are looking for `Running database migrations`, then either
 `No new migrations to apply` or a line per migration applied, and then
 `Starting server`.
 
+## Upgrading from a version without database roles
+
+Older installs connected to Postgres as one all-powerful user. The backend now
+connects as an **app role** that owns nothing and cannot change the schema, and
+runs migrations as the **owner** (your existing `POSTGRES_USER`). A third
+**system role** is created for later use. The backend refuses to start if the
+owner and app users are the same.
+
+Before step 3, add two passwords to `.env`, each different from
+`POSTGRES_PASSWORD` and from each other:
+
+```bash
+openssl rand -base64 32   # DB_APP_PASSWORD
+openssl rand -base64 32   # DB_SYSTEM_PASSWORD
+```
+
+Then `up -d --build` as usual. The entrypoint's migrate step runs once as the
+owner, creates both roles, grants them access to every table, and the server
+starts as the app role. Nothing in your data changes, and the owner's password
+does not change. Anything you run by hand against the database (reports,
+`psql`) should use the owner (`POSTGRES_USER`) from now on.
+
+Managed Postgres or your own compose file: set `DB_USER` and `DB_PASSWORD` to a
+new app role, `DB_OWNER_USER` and `DB_OWNER_PASSWORD` to your existing
+administrative user, and `DB_SYSTEM_USER` and `DB_SYSTEM_PASSWORD` to a third
+name. The owner must be a superuser, because the system role is created with
+`BYPASSRLS`. Postgres 15 or newer is assumed, which already stops the app role
+creating tables in the `public` schema.
+
 ## Verifying
 
 ```bash

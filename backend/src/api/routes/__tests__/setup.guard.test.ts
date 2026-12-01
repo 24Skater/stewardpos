@@ -3,8 +3,6 @@ import type { Request, Response, NextFunction } from 'express';
 
 // The setup router pulls in config (which demands a 32-char JWT secret) and the real
 // database service. Both are stubbed so the guard can be exercised in isolation.
-const mockQuery = vi.fn();
-
 vi.mock('../../../config', () => ({
   default: {
     database: { adapter: 'postgres' },
@@ -17,8 +15,16 @@ vi.mock('../../../config', () => ({
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ pool: { query: mockQuery } }),
+    getAdapter: () => ({}),
   },
+}));
+
+const usersTableExists = vi.fn();
+const countAdmins = vi.fn();
+vi.mock('../../../services/ownerDb', () => ({
+  usersTableExists: () => usersTableExists(),
+  countAdmins: () => countAdmins(),
+  createFirstAdmin: vi.fn(),
 }));
 
 vi.mock('../../../utils/logger', () => ({
@@ -48,10 +54,8 @@ function makeRes() {
 
 /** Reply to the schema probe, then to the admin-count probe. */
 function stubDb({ schemaExists, adminCount }: { schemaExists: boolean; adminCount: number }) {
-  mockQuery.mockReset();
-  mockQuery
-    .mockResolvedValueOnce({ rows: [{ exists: schemaExists }] })
-    .mockResolvedValueOnce({ rows: [{ count: String(adminCount) }] });
+  usersTableExists.mockReset().mockResolvedValue(schemaExists);
+  countAdmins.mockReset().mockResolvedValue(adminCount);
 }
 
 describe('rejectIfAlreadySetUp', () => {
@@ -90,8 +94,7 @@ describe('rejectIfAlreadySetUp', () => {
   });
 
   it('allows setup when the database is unreachable', async () => {
-    mockQuery.mockReset();
-    mockQuery.mockRejectedValue(new Error('ECONNREFUSED'));
+    usersTableExists.mockReset().mockRejectedValue(new Error('ECONNREFUSED'));
     const res = makeRes();
     const next = vi.fn() as unknown as NextFunction;
 

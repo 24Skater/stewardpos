@@ -10,6 +10,7 @@ import { PERMISSION_RESOURCES } from '../middleware/authorize';
 import { ValidationError, getErrorMessage } from '../../utils/errors';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
+import { usersTableExists, countAdmins, createFirstAdmin } from '../../services/ownerDb';
 
 const router = Router();
 
@@ -32,11 +33,7 @@ async function getSetupState(): Promise<SetupState> {
   let isInitialized = false;
   try {
     if (config.database.adapter === 'postgres') {
-      const pool = (adapter as any).pool;
-      const result = await pool.query(
-        "SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'users')"
-      );
-      isInitialized = result.rows[0].exists;
+      isInitialized = await usersTableExists();
     } else {
       const sqliteDb = (adapter as any).db;
       const tables = sqliteDb.prepare(
@@ -52,15 +49,7 @@ async function getSetupState(): Promise<SetupState> {
   if (isInitialized) {
     try {
       if (config.database.adapter === 'postgres') {
-        const pool = (adapter as any).pool;
-        const result = await pool.query(
-          `SELECT COUNT(*) as count
-           FROM users u
-           JOIN user_roles ur ON u.id = ur.user_id
-           JOIN roles r ON ur.role_id = r.id
-           WHERE r.system_role = 'admin'`
-        );
-        hasAdminUser = parseInt(result.rows[0].count) > 0;
+        hasAdminUser = (await countAdmins()) > 0;
       } else {
         const sqliteDb = (adapter as any).db;
         const result = sqliteDb.prepare(
@@ -134,6 +123,8 @@ router.post('/test-database', rejectIfAlreadySetUp, async (req: Request, res: Re
       name: z.string().optional(),
       user: z.string().optional(),
       password: z.string().optional(),
+      ownerUser: z.string().optional(),
+      ownerPassword: z.string().optional(),
       filename: z.string().optional(),
     });
 
@@ -147,8 +138,8 @@ router.post('/test-database', rejectIfAlreadySetUp, async (req: Request, res: Re
           host: dbConfig.host,
           port: dbConfig.port,
           database: dbConfig.name,
-          user: dbConfig.user,
-          password: dbConfig.password,
+          user: dbConfig.ownerUser ?? dbConfig.user,
+          password: dbConfig.ownerUser ? dbConfig.ownerPassword : dbConfig.password,
         });
         await pool.query('SELECT 1');
         await pool.end();
@@ -217,6 +208,11 @@ const setupSchema = z.object({
     name: z.string().optional(),
     user: z.string().optional(),
     password: z.string().optional(),
+    // Owner (migrations, schema) and system roles; the app role is created from user and password.
+    ownerUser: z.string().optional(),
+    ownerPassword: z.string().optional(),
+    systemUser: z.string().optional(),
+    systemPassword: z.string().optional(),
     filename: z.string().optional(),
   }),
 
@@ -283,8 +279,8 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
             host: setupData.database.host,
             port: setupData.database.port,
             database: setupData.database.name,
-            user: setupData.database.user,
-            password: setupData.database.password,
+            user: setupData.database.ownerUser ?? setupData.database.user,
+            password: setupData.database.ownerUser ? setupData.database.ownerPassword : setupData.database.password,
           });
           await pool.query('SELECT 1');
           await pool.end();
@@ -313,6 +309,10 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
         if (setupData.database.name) process.env.DB_NAME = setupData.database.name;
         if (setupData.database.user) process.env.DB_USER = setupData.database.user;
         if (setupData.database.password) process.env.DB_PASSWORD = setupData.database.password;
+        if (setupData.database.ownerUser) process.env.DB_OWNER_USER = setupData.database.ownerUser;
+        if (setupData.database.ownerPassword) process.env.DB_OWNER_PASSWORD = setupData.database.ownerPassword;
+        if (setupData.database.systemUser) process.env.DB_SYSTEM_USER = setupData.database.systemUser;
+        if (setupData.database.systemPassword) process.env.DB_SYSTEM_PASSWORD = setupData.database.systemPassword;
         if (setupData.database.filename) process.env.DB_FILENAME = setupData.database.filename;
 
         // Setting the environment is not enough. `config` is built once at
@@ -329,6 +329,10 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
         if (setupData.database.name) config.database.name = setupData.database.name;
         if (setupData.database.user) config.database.user = setupData.database.user;
         if (setupData.database.password) config.database.password = setupData.database.password;
+        if (setupData.database.ownerUser) config.database.ownerUser = setupData.database.ownerUser;
+        if (setupData.database.ownerPassword) config.database.ownerPassword = setupData.database.ownerPassword;
+        if (setupData.database.systemUser) config.database.systemUser = setupData.database.systemUser;
+        if (setupData.database.systemPassword) config.database.systemPassword = setupData.database.systemPassword;
         if (setupData.database.filename) config.database.filename = setupData.database.filename;
 
         // Discard the adapter built against the old config; the next caller
@@ -361,71 +365,17 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
       const passwordHash = await bcrypt.hash(setupData.adminUser.password, BCRYPT_ROUNDS);
 
       if (config.database.adapter === 'postgres') {
-        const pool = (adapter as any).pool;
-        
-        // Get admin role
-        const roleResult = await pool.query(
-          "SELECT id FROM roles WHERE system_role = 'admin'"
-        );
-        
-        if (roleResult.rows.length === 0) {
-          // Create admin role first
-          const newRoleResult = await pool.query(
-            `INSERT INTO roles (name, system_role, permissions)
-             VALUES ($1, $2, $3)
-             RETURNING id`,
-            [
-              'Administrator',
-              'admin',
-              JSON.stringify(fullPermissions()),
-            ]
-          );
-          const roleId = newRoleResult.rows[0].id;
-
-          // Create admin user
-          const userResult = await pool.query(
-            `INSERT INTO users (email, password_hash, name, status)
-             VALUES ($1, $2, $3, $4)
-             RETURNING id`,
-            [setupData.adminUser.email, passwordHash, setupData.adminUser.name, 'active']
-          );
-          const userId = userResult.rows[0].id;
-
-          // Assign admin role
-          await pool.query(
-            `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`,
-            [userId, roleId]
-          );
-        } else {
-          const roleId = roleResult.rows[0].id;
-
-          // Create admin user. Never overwrite an existing account's credentials here —
-          // this route is unauthenticated, so an upsert would let a caller reset any
-          // existing user's password by claiming their email address.
-          const userResult = await pool.query(
-            `INSERT INTO users (email, password_hash, name, status)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (email) DO NOTHING
-             RETURNING id`,
-            [setupData.adminUser.email, passwordHash, setupData.adminUser.name, 'active']
-          );
-
-          if (userResult.rows.length === 0) {
-            return res.status(409).json({
-              success: false,
-              error: 'A user with that email address already exists.',
-            });
-          }
-
-          const userId = userResult.rows[0].id;
-
-          // Assign admin role
-          await pool.query(
-            `INSERT INTO user_roles (user_id, role_id)
-             VALUES ($1, $2)
-             ON CONFLICT DO NOTHING`,
-            [userId, roleId]
-          );
+        const created = await createFirstAdmin({
+          email: setupData.adminUser.email,
+          name: setupData.adminUser.name,
+          passwordHash,
+          adminPermissions: fullPermissions(),
+        });
+        if (created === 'duplicate-email') {
+          return res.status(409).json({
+            success: false,
+            error: 'A user with that email address already exists.',
+          });
         }
       } else {
         const sqliteDb = (adapter as any).db;

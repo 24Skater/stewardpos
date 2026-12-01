@@ -5,6 +5,7 @@ import config from '../config';
 import logger from '../utils/logger';
 import { BCRYPT_ROUNDS } from './hashing';
 import { toCents } from './pricing';
+import { ownerPoolConfig } from './ownerDb';
 
 /**
  * The register PIN the seeded demo administrator signs on to a till with.
@@ -25,13 +26,7 @@ export class Seeder {
     this.adapter = config.database.adapter as 'postgres' | 'sqlite';
     
     if (this.adapter === 'postgres') {
-      this.pgPool = new Pool({
-        host: config.database.host,
-        port: config.database.port,
-        database: config.database.name,
-        user: config.database.user,
-        password: config.database.password,
-      });
+      this.pgPool = new Pool(ownerPoolConfig());
     } else if (this.adapter === 'sqlite') {
       const filename = config.database.filename || './data/stewardpos.db';
       this.sqliteDb = new Database(filename);

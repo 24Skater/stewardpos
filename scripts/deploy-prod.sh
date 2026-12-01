@@ -38,11 +38,15 @@ get() { grep -E "^$1=" .env | head -1 | cut -d= -f2- ; }
 DOMAIN="$(get DOMAIN)"
 JWT_SECRET="$(get JWT_SECRET)"
 POSTGRES_PASSWORD="$(get POSTGRES_PASSWORD)"
+DB_APP_PASSWORD="$(get DB_APP_PASSWORD)"
+DB_SYSTEM_PASSWORD="$(get DB_SYSTEM_PASSWORD)"
 
 missing=""
 [ -z "$DOMAIN" ] && missing="${missing}\n   - DOMAIN"
 [ -z "$JWT_SECRET" ] && missing="${missing}\n   - JWT_SECRET"
 [ -z "$POSTGRES_PASSWORD" ] && missing="${missing}\n   - POSTGRES_PASSWORD"
+[ -z "$DB_APP_PASSWORD" ] && missing="${missing}\n   - DB_APP_PASSWORD"
+[ -z "$DB_SYSTEM_PASSWORD" ] && missing="${missing}\n   - DB_SYSTEM_PASSWORD"
 
 if [ -n "$missing" ]; then
   # shellcheck disable=SC2059
