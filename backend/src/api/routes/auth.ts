@@ -9,6 +9,7 @@ import db from '../../services/database';
 import { burnPasswordComparison, verifyPasswordLogin } from '../../services/passwordLockout';
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
 import { findLoginUser } from '../../services/systemDb';
+import { assertHostMatchesOrg } from '../../services/platform/access';
 import tillRouter from './till';
 
 const router = Router();
@@ -83,6 +84,9 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
       // for the type-checker: it means nothing below can accidentally operate on
       // a row the credential check never looked at.
       const account = attempt.user;
+
+      // Hosted: the host names the tenant, so a user of another org is refused as a wrong password is.
+      await assertHostMatchesOrg(req, found.orgId);
 
       // Check if user is active
       if (account.status !== 'active') {

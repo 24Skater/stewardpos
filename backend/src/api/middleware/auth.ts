@@ -9,6 +9,8 @@ import { getOpenShift, touchShift } from '../../services/registerShifts';
 import { SHIFT_ENDED, REGISTER_INACTIVE } from './registerErrorCodes';
 import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
 import { findApiKeyByPrefix, findLoginUser } from '../../services/systemDb';
+import { isHosted } from '../../services/platform/domain';
+import { assertEntitled, assertHostMatchesOrg } from '../../services/platform/access';
 
 /**
  * How long a shift's idle clock is left untouched before `authenticate`
@@ -204,7 +206,11 @@ async function orgForClaims(claims: TokenClaims): Promise<string> {
     if (!isOrgId(claims.orgId)) throw new AuthenticationError('Not authenticated');
     return claims.orgId;
   }
-  if (claims.registerPrincipal) return DEFAULT_ORG_ID;
+  if (claims.registerPrincipal) {
+    // Hosted, a register token must name its org: the default org is a single-shop fallback.
+    if (isHosted()) throw new AuthenticationError('Not authenticated');
+    return DEFAULT_ORG_ID;
+  }
   const user = await findLoginUser(db.getAdapter(), claims.email);
   if (!user) throw new AuthenticationError('Not authenticated');
   return user.orgId;
@@ -236,6 +242,7 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
     // same `req.user` shape so every downstream permission check is unchanged.
     if (await authenticateApiKey(req)) {
       const keyId = req.apiKey!.id;
+      await assertEntitled(req, req.orgId!);
       return runWithOrg(req.orgId!, () => {
         recordApiKeyUse(keyId);
         next();
@@ -263,6 +270,8 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
     }
 
     const orgId = await orgForClaims(claims);
+    await assertHostMatchesOrg(req, orgId);
+    await assertEntitled(req, orgId);
     await runWithOrg(orgId, async () => {
       await loadSession(req, claims, orgId);
       next();

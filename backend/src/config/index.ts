@@ -30,6 +30,13 @@ const configSchema = z.object({
     filename: z.string().optional(),
   }),
 
+  // Steward platform (hosted, multi-tenant). All unset = a standalone single-shop install.
+  platform: z.object({
+    rootDomain: z.string().optional(),
+    consoleUrl: z.string().optional(),
+    serviceToken: z.string().optional(),
+  }),
+
   // JWT
   jwt: z.object({
     secret: z.string().min(32),
@@ -222,6 +229,12 @@ function buildConfig(): AppConfig {
       filename: process.env.DB_FILENAME,
     },
 
+    platform: {
+      rootDomain: process.env.PLATFORM_ROOT_DOMAIN || undefined,
+      consoleUrl: process.env.PLATFORM_CONSOLE_URL || undefined,
+      serviceToken: process.env.PLATFORM_SERVICE_TOKEN || undefined,
+    },
+
     jwt: {
       secret: process.env.JWT_SECRET || '',
       expiresIn: process.env.JWT_EXPIRES_IN || '24h',
@@ -290,6 +303,9 @@ try {
   const rawConfig = buildConfig();
   config = configSchema.parse(rawConfig);
   assertDistinctDbRoles(config.database);
+  if (config.platform.rootDomain && config.database.adapter !== 'postgres') {
+    throw new Error('PLATFORM_ROOT_DOMAIN needs DB_ADAPTER=postgres: SQLite is single-org and cannot host several tenants.');
+  }
 
   // After the shape is valid, before anything uses it: a production install must
   // not be running on the secrets this repository publishes. The length check

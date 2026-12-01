@@ -118,6 +118,13 @@ export async function orgExists(adapter: DatabaseAdapter, orgId: string): Promis
   return (await rows('SELECT 1 FROM organizations WHERE id = $1', [orgId])).length > 0;
 }
 
+/** Host check: the org a tenant slug names, or null. Standalone (SQLite) has no slugs to match. */
+export async function findOrgIdBySlug(adapter: DatabaseAdapter, slug: string): Promise<string | null> {
+  if (!(adapter instanceof PostgresAdapter)) return null;
+  const [org] = await rows('SELECT id FROM organizations WHERE slug = $1', [slug]);
+  return org ? String(org.id) : null;
+}
+
 /** Every organization, for jobs that sweep each one in turn. */
 export async function listOrgIds(adapter: DatabaseAdapter): Promise<string[]> {
   if (!(adapter instanceof PostgresAdapter)) return [DEFAULT_ORG_ID];
