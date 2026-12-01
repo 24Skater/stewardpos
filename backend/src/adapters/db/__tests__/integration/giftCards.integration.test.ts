@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import type { PoolClient } from 'pg';
 import { connect, type Harness } from './harness';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../../../services/orgContext';
 import { ConflictError, NotFoundError, ValidationError } from '../../../../utils/errors';
 import { generateCode, hashCode } from '../../../../services/giftCards';
 
@@ -102,7 +103,8 @@ describe('gift cards', () => {
   it('makes a second client wait for the first one open transaction, then re-read the balance', async () => {
     const { card } = await issue(10_000);
     const pool = (h.adapter as unknown as { pool: { connect: () => Promise<PoolClient> } }).pool;
-    const a = await pool.connect();
+    // The client takes the org it was checked out in, as the adapter's own transactions do.
+    const a = await runWithOrg(DEFAULT_ORG_ID, () => pool.connect());
     try {
       await a.query('BEGIN');
       await h.adapter.redeemGiftCardTx(a, { cardId: card.id, amountCents: 6_000, orderId: null, actorId: null, nowMs: NOW });
@@ -124,7 +126,8 @@ describe('gift cards', () => {
   it('rolls a redemption back with the caller transaction', async () => {
     const { card } = await issue(5_000);
     const pool = (h.adapter as unknown as { pool: { connect: () => Promise<PoolClient> } }).pool;
-    const a = await pool.connect();
+    // The client takes the org it was checked out in, as the adapter's own transactions do.
+    const a = await runWithOrg(DEFAULT_ORG_ID, () => pool.connect());
     try {
       await a.query('BEGIN');
       await h.adapter.redeemGiftCardTx(a, { cardId: card.id, amountCents: 3_000, orderId: null, actorId: null, nowMs: NOW });

@@ -25,7 +25,7 @@ function due(attempts: number): DueDelivery {
     id: 'd1',
     eventId: 'e1',
     eventType: 'order.created',
-    orgId: 'o1',
+    orgId: '00000000-0000-0000-0000-0000000000a1',
     payload: { total: 10 },
     createdAt: 1_700_000_000_000,
     attempts,
@@ -101,7 +101,7 @@ describe('webhook delivery', () => {
     expect(mark).toMatchObject({ status: 'delivered', attempts: 1, lastStatusCode: 200 });
     const req = callSibling.mock.calls[0][0];
     expect(req.headers['Steward-Signature']).toMatch(/^t=1700000100,v1=[0-9a-f]{64}$/);
-    expect(req.body).toMatchObject({ id: 'e1', type: 'order.created', orgId: 'o1', data: { total: 10 } });
+    expect(req.body).toMatchObject({ id: 'e1', type: 'order.created', orgId: '00000000-0000-0000-0000-0000000000a1', data: { total: 10 } });
   });
 });
 

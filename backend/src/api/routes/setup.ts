@@ -8,6 +8,7 @@ import { Seeder } from '../../services/seeder';
 import config from '../../config';
 import { PERMISSION_RESOURCES } from '../middleware/authorize';
 import { ValidationError, getErrorMessage } from '../../utils/errors';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
 import {
@@ -152,7 +153,12 @@ const setupSchema = z.object({
   }).optional(),
 });
 
-router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Response, next: NextFunction) => {
+/** Setup provisions the default org: its first admin, and (demo) its seed. */
+router.post('/complete', rejectIfAlreadySetUp, (req: Request, res: Response, next: NextFunction) =>
+  runWithOrg(DEFAULT_ORG_ID, () => completeSetup(req, res, next))
+);
+
+async function completeSetup(req: Request, res: Response, next: NextFunction) {
   try {
     const setupData = setupSchema.parse(req.body);
 
@@ -273,7 +279,7 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
       next(error);
     }
   }
-});
+}
 
 export default router;
 

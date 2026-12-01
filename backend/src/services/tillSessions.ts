@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
+import { currentOrgId } from './orgContext';
 import config from '../config';
-import { DEFAULT_ORG_ID } from '../api/middleware/auth';
 
 /**
  * How long an assumed session lives, in seconds.
@@ -71,7 +71,7 @@ export function mintSession(input: MintSessionInput): { token: string; expiresIn
       roleIds: input.user.roleIds,
       // Carried so a consumer can read the tenant without a lookup. The
       // middleware still prefers the stored value; see there for why.
-      orgId: input.user.orgId ?? DEFAULT_ORG_ID,
+      orgId: input.user.orgId ?? currentOrgId(),
       ...(input.shiftId ? { shiftId: input.shiftId } : {}),
       ...(input.registerId ? { registerId: input.registerId } : {}),
       ...(input.assumed ? { assumed: true } : {}),

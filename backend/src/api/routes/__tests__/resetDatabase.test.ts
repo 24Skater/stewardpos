@@ -15,6 +15,13 @@ vi.mock('../../../services/database', () => ({
 const resetDemoData = vi.fn();
 vi.mock('../../../services/ownerDb', () => ({ resetDemoData: () => resetDemoData() }));
 
+const ONE_ORG = ['00000000-0000-0000-0000-000000000001'];
+const listOrgIds = vi.fn();
+vi.mock('../../../services/systemDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/systemDb')>()),
+  listOrgIds: () => listOrgIds(),
+}));
+
 vi.mock('../../../services/seeder', () => ({
   Seeder: class {
     seed = seed;
@@ -38,6 +45,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   seed.mockResolvedValue(undefined);
   close.mockResolvedValue(undefined);
+  listOrgIds.mockResolvedValue(ONE_ORG);
   getUserByEmail.mockResolvedValue({
     id: 'u1',
     email: 'admin@example.com',
@@ -124,6 +132,27 @@ describe('POST /api/admin/reset-database', () => {
       expect(response.status).toBe(200);
       expect(resetDemoData).toHaveBeenCalledTimes(1);
       expect(resetDemoData.mock.invocationCallOrder[0]).toBeLessThan(seed.mock.invocationCallOrder[0]);
+    } finally {
+      Object.assign(config.database, original);
+    }
+  });
+
+  it('refuses with 409, touching nothing, when the database holds more than one organization', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = { ...config.database };
+    config.database.adapter = 'postgres';
+    config.database.ownerUser = 'shop_owner';
+    listOrgIds.mockResolvedValue([...ONE_ORG, '22222222-2222-4222-8222-222222222222']);
+    try {
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(409);
+      expect(response.body.error).toMatch(/more than one organization/);
+      expect(resetDemoData).not.toHaveBeenCalled();
+      expect(seed).not.toHaveBeenCalled();
     } finally {
       Object.assign(config.database, original);
     }

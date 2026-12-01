@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { appPoolConfig, systemPoolConfig, withPool } from './dbPools';
+import { currentOrgId } from './orgContext';
 
 export interface SetupState {
   isInitialized: boolean;
@@ -64,6 +65,8 @@ export function createFirstAdmin(input: FirstAdminInput): Promise<FirstAdminResu
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      // Its own pool, so it sets the org itself, as the adapter's wrapper would: the caller's (setup's).
+      await client.query("SELECT set_config('app.org_id', $1, true)", [currentOrgId()]);
       await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [SETUP_LOCK_KEY]);
 
       const { hasAdminUser } = await readPostgresSetupState();

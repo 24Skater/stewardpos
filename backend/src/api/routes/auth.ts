@@ -2,11 +2,13 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import logger from '../../utils/logger';
 import { ValidationError, AuthenticationError, ForbiddenError } from '../../utils/errors';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { ACCOUNT_LOCKED, SHIFT_ENDED, USE_PIN_AT_TILL } from '../middleware/registerErrorCodes';
 import { mintSession } from '../../services/tillSessions';
 import db from '../../services/database';
-import { verifyPasswordLogin } from '../../services/passwordLockout';
+import { burnPasswordComparison, verifyPasswordLogin } from '../../services/passwordLockout';
+import { currentOrgId, runWithOrg } from '../../services/orgContext';
+import { findLoginUser } from '../../services/systemDb';
 import tillRouter from './till';
 
 const router = Router();
@@ -33,100 +35,110 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     // Validate input
     const { email, password } = loginSchema.parse(req.body);
 
-    // Get user from database
-    const adapter = db.getAdapter();
-    const user = await adapter.getUserByEmail(email);
-
-    /**
-     * One call owns the whole credential question: whether the password is
-     * right, whether the account is locked, the failure bookkeeping, and the
-     * decoy comparison that keeps a missing account costing what a real one
-     * does. See `services/passwordLockout.ts`.
-     *
-     * It replaces three checks that used to live here. Keeping them inline
-     * would have meant the lockout counter being incremented from the route,
-     * and a second sign-in surface would sooner or later have grown its own
-     * slightly different version - the exact drift `services/pins.ts` avoids by
-     * owning PIN lockout in one function.
-     */
-    const attempt = await verifyPasswordLogin(adapter, user, password);
-
-    if (attempt.outcome === 'locked') {
-      // Reached only when the password was CORRECT, so this leaks nothing an
-      // attacker does not already have. Telling the person how long is left
-      // beats leaving them to wonder whether they have forgotten it.
-      const minutes = Math.max(1, Math.ceil((attempt.until - Date.now()) / 60_000));
-      logger.warn(`Refused sign-in for locked account ${email}`);
-      throw new AuthenticationError(
-        `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
-        ACCOUNT_LOCKED
-      );
-    }
-
-    if (attempt.outcome !== 'ok') {
+    // The system path finds the account's org; everything after it runs in that org. An unknown
+    // address costs what a wrong password does and answers the same.
+    const found = await findLoginUser(db.getAdapter(), email);
+    if (!found) {
+      await burnPasswordComparison(password);
       throw new AuthenticationError('Invalid credentials');
     }
 
-    // From here on, the account is the one the check actually verified. Reading
-    // it off the result rather than off the outer `user` is not only narrowing
-    // for the type-checker: it means nothing below can accidentally operate on
-    // a row the credential check never looked at.
-    const account = attempt.user;
+    await runWithOrg(found.orgId, async () => {
+      // Get user from database
+      const adapter = db.getAdapter();
+      const user = await adapter.getUserByEmail(email);
 
-    // Check if user is active
-    if (account.status !== 'active') {
-      throw new AuthenticationError('Account is inactive');
-    }
+      /**
+       * One call owns the whole credential question: whether the password is
+       * right, whether the account is locked, the failure bookkeeping, and the
+       * decoy comparison that keeps a missing account costing what a real one
+       * does. See `services/passwordLockout.ts`.
+       *
+       * It replaces three checks that used to live here. Keeping them inline
+       * would have meant the lockout counter being incremented from the route,
+       * and a second sign-in surface would sooner or later have grown its own
+       * slightly different version - the exact drift `services/pins.ts` avoids by
+       * owning PIN lockout in one function.
+       */
+      const attempt = await verifyPasswordLogin(adapter, user, password);
 
-    /**
-     * The password form is the back-office door; the till has its own.
-     *
-     * Deliberately after the password comparison: refusing earlier would turn
-     * this endpoint into an oracle for which addresses belong to cashiers.
-     *
-     * "Every role is `standard`" rather than "any role is `standard`" — a
-     * cashier who is also a Reporter has back-office work to do, and a user
-     * with no roles has no business here either way.
-     */
-    const roles = (account.roles as { systemRole?: string }[]) ?? [];
-    const isTillOnly = roles.length === 0 || roles.every((role) => role.systemRole === 'standard');
-    if (isTillOnly) {
-      logger.info(`Refused password login for till-only user ${email}`);
-      throw new ForbiddenError('Use your PIN at the till.', USE_PIN_AT_TILL);
-    }
+      if (attempt.outcome === 'locked') {
+        // Reached only when the password was CORRECT, so this leaks nothing an
+        // attacker does not already have. Telling the person how long is left
+        // beats leaving them to wonder whether they have forgotten it.
+        const minutes = Math.max(1, Math.ceil((attempt.until - Date.now()) / 60_000));
+        logger.warn(`Refused sign-in for locked account ${email}`);
+        throw new AuthenticationError(
+          `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+          ACCOUNT_LOCKED
+        );
+      }
 
-    // Update last login
-    await adapter.updateUserLastLogin(String(account.id));
+      if (attempt.outcome !== 'ok') {
+        throw new AuthenticationError('Invalid credentials');
+      }
 
-    const { token, expiresIn } = mintSession({
-      user: {
-        id: String(account.id),
-        email: String(account.email),
-        roleIds: (account.roleIds as string[]) ?? [],
-        orgId: account.orgId as string | undefined,
-      },
-    });
+      // From here on, the account is the one the check actually verified. Reading
+      // it off the result rather than off the outer `user` is not only narrowing
+      // for the type-checker: it means nothing below can accidentally operate on
+      // a row the credential check never looked at.
+      const account = attempt.user;
 
-    logger.info(`User logged in: ${email}`);
+      // Check if user is active
+      if (account.status !== 'active') {
+        throw new AuthenticationError('Account is inactive');
+      }
 
-    res.json({
-      success: true,
-      data: {
-        token,
-        // The client cannot read the token's `exp` without decoding it, and it
-        // used to assume a 7-day lifetime regardless of what the server issued.
-        // Deployed without JWT_EXPIRES_IN the server signs for 24h, so that
-        // assumption left the client sitting on a dead token for six days,
-        // never refreshing, 401ing on every call. Say it explicitly instead.
-        expiresIn,
+      /**
+       * The password form is the back-office door; the till has its own.
+       *
+       * Deliberately after the password comparison: refusing earlier would turn
+       * this endpoint into an oracle for which addresses belong to cashiers.
+       *
+       * "Every role is `standard`" rather than "any role is `standard`" — a
+       * cashier who is also a Reporter has back-office work to do, and a user
+       * with no roles has no business here either way.
+       */
+      const roles = (account.roles as { systemRole?: string }[]) ?? [];
+      const isTillOnly = roles.length === 0 || roles.every((role) => role.systemRole === 'standard');
+      if (isTillOnly) {
+        logger.info(`Refused password login for till-only user ${email}`);
+        throw new ForbiddenError('Use your PIN at the till.', USE_PIN_AT_TILL);
+      }
+
+      // Update last login
+      await adapter.updateUserLastLogin(String(account.id));
+
+      const { token, expiresIn } = mintSession({
         user: {
-          id: account.id,
-          email: account.email,
-          name: account.name,
-          roleIds: account.roleIds,
-          roles: account.roles,
+          id: String(account.id),
+          email: String(account.email),
+          roleIds: (account.roleIds as string[]) ?? [],
+          orgId: found.orgId,
         },
-      },
+      });
+
+      logger.info(`User logged in: ${email}`);
+
+      res.json({
+        success: true,
+        data: {
+          token,
+          // The client cannot read the token's `exp` without decoding it, and it
+          // used to assume a 7-day lifetime regardless of what the server issued.
+          // Deployed without JWT_EXPIRES_IN the server signs for 24h, so that
+          // assumption left the client sitting on a dead token for six days,
+          // never refreshing, 401ing on every call. Say it explicitly instead.
+          expiresIn,
+          user: {
+            id: account.id,
+            email: account.email,
+            name: account.name,
+            roleIds: account.roleIds,
+            roles: account.roles,
+          },
+        },
+      });
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -212,7 +224,7 @@ router.post('/refresh', authenticate, async (req: AuthRequest, res: Response, ne
         id: req.user.id,
         email: req.user.email,
         roleIds: req.user.roleIds,
-        orgId: req.orgId ?? DEFAULT_ORG_ID,
+        orgId: currentOrgId(),
       },
       shiftId: req.tillSession?.shiftId,
       registerId: req.tillSession?.registerId,

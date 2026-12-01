@@ -30,13 +30,17 @@ vi.mock('../../../services/database', () => ({
 
 const { default: config } = await import('../../../config');
 const { authenticate, optionalAuth, DEFAULT_ORG_ID } = await import('../auth');
+const { currentOrgId } = await import('../../../services/orgContext');
 type Req = Parameters<typeof authenticate>[0];
+
+const DB_ORG = '22222222-2222-4222-8222-222222222222';
+const OTHER_ORG = '33333333-3333-4333-8333-333333333333';
 
 const USER = {
   id: 'u1',
   email: 'cashier@example.com',
   status: 'active',
-  orgId: 'org-from-db',
+  orgId: DB_ORG,
   roleIds: ['r1'],
   roles: [{ id: 'r1', name: 'Standard' }],
 };
@@ -94,28 +98,35 @@ describe('authenticate', () => {
     getUserByEmail.mockResolvedValueOnce({ ...USER, status: 'suspended' });
     getUserByEmail.mockResolvedValueOnce(null);
 
-    expect(await run(authenticate, reqWith(sign({})))).toEqual(status401('Not authenticated'));
-    expect(await run(authenticate, reqWith(sign({})))).toEqual(status401('Not authenticated'));
+    expect(await run(authenticate, reqWith(sign({ orgId: DB_ORG })))).toEqual(status401('Not authenticated'));
+    expect(await run(authenticate, reqWith(sign({ orgId: DB_ORG })))).toEqual(status401('Not authenticated'));
   });
 
-  it('takes the org from the database over the token, and roles from the database too', async () => {
-    const req = reqWith(sign({ orgId: 'org-from-token' }));
+  it('takes the org from the token, and roles from the database, then runs the chain in that org', async () => {
+    const req = reqWith(sign({ orgId: DB_ORG }));
+    let orgInNext: string | undefined;
 
-    expect(await run(authenticate, req)).toBeUndefined();
-    expect(req.orgId).toBe('org-from-db');
+    await authenticate(req, {} as Response, () => {
+      orgInNext = currentOrgId();
+    });
+
+    expect(orgInNext).toBe(DB_ORG);
+    expect(req.orgId).toBe(DB_ORG);
     expect(req.user).toEqual({ id: 'u1', email: USER.email, roleIds: ['r1'], roles: USER.roles });
     expect(req.tillSession).toBeUndefined();
   });
 
-  it('falls back to the token’s org, then the default org, when the user row has none', async () => {
+  it('refuses a token whose org is no longer the user’s, or is not a UUID', async () => {
+    expect(await run(authenticate, reqWith(sign({ orgId: OTHER_ORG })))).toEqual(status401('Not authenticated'));
+    expect(await run(authenticate, reqWith(sign({ orgId: 'org-1' })))).toEqual(status401('Not authenticated'));
+  });
+
+  it('looks up the org of a token minted before orgs existed, defaulting a user who has none', async () => {
     getUserByEmail.mockResolvedValue({ ...USER, orgId: undefined, roleIds: undefined, roles: undefined });
-    const withClaim = reqWith(sign({ orgId: 'org-from-token' }));
     const without = reqWith(sign({}));
 
-    await run(authenticate, withClaim);
     await run(authenticate, without);
 
-    expect(withClaim.orgId).toBe('org-from-token');
     expect(without.orgId).toBe(DEFAULT_ORG_ID);
     expect(without.user).toMatchObject({ roleIds: [], roles: [] });
   });
@@ -198,7 +209,7 @@ describe('optionalAuth', () => {
 
     expect(await run(optionalAuth, req)).toBeUndefined();
     expect(req.user).toMatchObject({ id: 'u1', roles: USER.roles });
-    expect(req.orgId).toBe('org-from-db');
+    expect(req.orgId).toBe(DB_ORG);
   });
 
   it('leaves a suspended user anonymous rather than rejecting', async () => {

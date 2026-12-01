@@ -1,5 +1,20 @@
 import { Pool } from 'pg';
 import { PostgresAdapter } from '../../PostgresAdapter';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../../../services/orgContext';
+
+/**
+ * Every adapter call made by a test runs as the default org, the way a request runs as its own: the
+ * adapter refuses a statement with no org context. The real adapter is still `instanceof` itself.
+ */
+function inDefaultOrg(adapter: PostgresAdapter): PostgresAdapter {
+  return new Proxy(adapter, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => runWithOrg(DEFAULT_ORG_ID, () => value.apply(target, args));
+    },
+  });
+}
 
 /**
  * Integration-test harness: a real Postgres, real SQL, no mocks.
@@ -83,7 +98,7 @@ export async function connect(): Promise<Harness> {
   await adapter.testConnection();
 
   return {
-    adapter,
+    adapter: inDefaultOrg(adapter),
     query: (text, params) => pool.query(text, params),
     close: async () => {
       await Promise.all([pool.end(), adapter.close()]);

@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import type { DbRow } from '../adapters/db/types';
 import type { DatabaseAdapter } from './database';
 import { BCRYPT_ROUNDS } from './hashing';
+import { runWithOrg } from './orgContext';
+import { findDisplayCredentialsByPrefix } from './systemDb';
 import {
   DUMMY_HASH,
   PAIRING_CODE_GROUP_SIZE,
@@ -76,7 +78,7 @@ export async function redeemDisplayCode(
   const code = normalizePairingCode(rawCode);
   const candidates =
     code.length === PAIRING_CODE_LENGTH
-      ? await adapter.getCustomerDisplaysByPairingPrefix(code.slice(0, PAIRING_CODE_GROUP_SIZE))
+      ? await findDisplayCredentialsByPrefix(adapter, 'pairing', code.slice(0, PAIRING_CODE_GROUP_SIZE))
       : [];
 
   let matched: DbRow | null = null;
@@ -92,18 +94,21 @@ export async function redeemDisplayCode(
   if (matched.enrolledAt != null) return 'already_redeemed';
   if (Number(matched.pairingExpiresAt) <= Date.now()) return 'expired';
 
-  const register = await adapter.getRegisterById(String(matched.registerId));
-  if (!register) return 'unknown';
-  if (register.status === 'retired') return 'retired';
+  const display = matched;
+  return runWithOrg(String(display.orgId), async (): Promise<RedeemDisplayCodeResult> => {
+    const register = await adapter.getRegisterById(String(display.registerId));
+    if (!register) return 'unknown';
+    if (register.status === 'retired') return 'retired';
 
-  const { token, prefix, hash } = generateDisplayToken();
-  const redeemed = await adapter.redeemCustomerDisplay(String(matched.id), {
-    tokenPrefix: prefix,
-    tokenHash: hash,
-    enrolledAt: Date.now(),
+    const { token, prefix, hash } = generateDisplayToken();
+    const redeemed = await adapter.redeemCustomerDisplay(String(display.id), {
+      tokenPrefix: prefix,
+      tokenHash: hash,
+      enrolledAt: Date.now(),
+    });
+    if (!redeemed) return 'already_redeemed';
+    return { token, display: redeemed };
   });
-  if (!redeemed) return 'already_redeemed';
-  return { token, display: redeemed };
 }
 
 export interface VerifiedDisplay {
@@ -119,7 +124,7 @@ export async function verifyDisplayToken(
   rawToken: string
 ): Promise<VerifiedDisplay | null> {
   const prefix = rawToken.split('_').slice(0, 2).join('_');
-  const candidates = await adapter.getCustomerDisplaysByTokenPrefix(prefix);
+  const candidates = await findDisplayCredentialsByPrefix(adapter, 'token', prefix);
 
   let matched: DbRow | null = null;
   for (const candidate of candidates) {
@@ -132,7 +137,8 @@ export async function verifyDisplayToken(
   }
   if (matched.revokedAt != null) return null;
 
-  const register = await adapter.getRegisterById(String(matched.registerId));
+  const display = matched;
+  const register = await runWithOrg(String(display.orgId), () => adapter.getRegisterById(String(display.registerId)));
   if (!register || register.status === 'retired') return null;
 
   return {

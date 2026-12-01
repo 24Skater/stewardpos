@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
+import { currentOrgId } from '../../services/orgContext';
 import { z } from 'zod';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError, ConflictError } from '../../utils/errors';
 import db from '../../services/database';
@@ -62,7 +63,7 @@ function asValidationError(error: unknown): unknown {
  */
 router.get('/', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const locations = await db.getAdapter().getLocations(orgId);
 
     res.json({ success: true, data: locations });
@@ -80,7 +81,7 @@ router.get('/', requirePermission('registers', 'read'), async (req: AuthRequest,
  */
 router.get('/:id', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const location = await db.getAdapter().getLocationById(req.params.id);
 
     if (!location || String(location.orgId) !== orgId) {
@@ -99,7 +100,7 @@ router.get('/:id', requirePermission('registers', 'read'), async (req: AuthReque
 router.post('/', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = createSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const slug = body.slug ?? slugify(body.name);
 
     if (!slug) {
@@ -137,7 +138,7 @@ router.post('/', requirePermission('registers', 'write'), async (req: AuthReques
 router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = updateSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
 
     const existing = await db.getAdapter().getLocationById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {

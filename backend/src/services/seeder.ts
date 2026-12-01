@@ -6,6 +6,8 @@ import logger from '../utils/logger';
 import { BCRYPT_ROUNDS } from './hashing';
 import { toCents } from './pricing';
 import { ownerPoolConfig } from './ownerDb';
+import { orgScopedPool, type OrgScopedPool } from '../adapters/db/orgScopedPool';
+import { DEFAULT_ORG_ID, runWithOrg } from './orgContext';
 
 /**
  * The register PIN the seeded demo administrator signs on to a till with.
@@ -19,14 +21,15 @@ export const DEMO_PIN = '112358';
 
 export class Seeder {
   private adapter: 'postgres' | 'sqlite';
-  private pgPool?: Pool;
+  private pgPool?: OrgScopedPool;
   private sqliteDb?: Database.Database;
 
   constructor() {
     this.adapter = config.database.adapter as 'postgres' | 'sqlite';
     
     if (this.adapter === 'postgres') {
-      this.pgPool = new Pool(ownerPoolConfig());
+      // Scoped like the adapter: the seed is the bootstrap of the default org.
+      this.pgPool = orgScopedPool(new Pool(ownerPoolConfig()));
     } else if (this.adapter === 'sqlite') {
       const filename = config.database.filename || './data/stewardpos.db';
       this.sqliteDb = new Database(filename);
@@ -78,7 +81,11 @@ export class Seeder {
    * refusal**, because there is no caller for which creating a publicly-known
    * administrator on a live install is the right outcome.
    */
-  async seed(force = false): Promise<void> {
+  seed(force = false): Promise<void> {
+    return runWithOrg(DEFAULT_ORG_ID, () => this.seedDefaultOrg(force));
+  }
+
+  private async seedDefaultOrg(force: boolean): Promise<void> {
     if (config.nodeEnv === 'production') {
       logger.warn(
         'Refusing to seed a production database: the seed creates admin@demo.local with a ' +
