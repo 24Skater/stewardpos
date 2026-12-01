@@ -5,6 +5,7 @@ import db from '../../services/database';
 import { verifyDeviceToken } from '../../services/registerEnrolment';
 import { REGISTER_TOKEN_INVALID } from './registerErrorCodes';
 import { runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 
 /**
  * Device-credential authentication.
@@ -56,6 +57,8 @@ export async function requireRegisterToken(
       );
     }
 
+    // A device is a credential of its org like any session: the host and the subscription apply.
+    await assertTenantAccess(req, String(result.register.orgId));
     req.tokenRegister = result.register;
     // No session here: the device's own register decides the org the rest of the request runs in.
     runWithOrg(String(result.register.orgId), next);

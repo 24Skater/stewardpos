@@ -11,6 +11,7 @@ import { asValidationError } from '../../utils/zod';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
@@ -61,6 +62,7 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
     if (result === 'already_redeemed') throw new AuthenticationError('That pairing code has already been used');
     if (result === 'retired') throw new UnprocessableEntityError('That register has been retired');
 
+    await assertTenantAccess(req, String(result.display.orgId));
     logger.info(`Customer display ${result.display.id} paired to register ${result.display.registerId}`);
     // No session: the paired display's org is the one this audit row belongs to.
     await runWithOrg(String(result.display.orgId), () =>

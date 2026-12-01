@@ -10,7 +10,8 @@ import config from '../../config';
 /** This application's label in the console's host scheme: `{slug}-<label>.app.<root>`. */
 export const APP_LABEL = 'stewardpos';
 
-const SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+/** The console's slug rule, so a host this app derives is one the console could have issued. */
+const SLUG = /^[a-z][a-z0-9-]{1,30}$/;
 
 /** The platform root domain, or null on a standalone install. Null is not an error. */
 export function rootDomain(): string | null {
@@ -25,7 +26,7 @@ export function isHosted(): boolean {
 
 /** Whether `slug` is one the console could have issued. */
 export function isValidSlug(slug: string): boolean {
-  return slug.length <= 63 && SLUG.test(slug);
+  return SLUG.test(slug);
 }
 
 /**

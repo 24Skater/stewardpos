@@ -4,13 +4,13 @@ import bcrypt from 'bcryptjs';
 import config from '../../config';
 import logger from '../../utils/logger';
 import db from '../../services/database';
-import { AuthenticationError } from '../../utils/errors';
+import { AuthenticationError, ForbiddenError } from '../../utils/errors';
 import { getOpenShift, touchShift } from '../../services/registerShifts';
 import { SHIFT_ENDED, REGISTER_INACTIVE } from './registerErrorCodes';
 import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
 import { findApiKeyByPrefix, findLoginUser } from '../../services/systemDb';
 import { isHosted } from '../../services/platform/domain';
-import { assertEntitled, assertHostMatchesOrg } from '../../services/platform/access';
+import { assertTenantAccess } from '../../services/platform/access';
 
 /**
  * How long a shift's idle clock is left untouched before `authenticate`
@@ -25,6 +25,9 @@ import { assertEntitled, assertHostMatchesOrg } from '../../services/platform/ac
  * idle window measured in minutes, not milliseconds.
  */
 const ACTIVITY_BUMP_THROTTLE_MS = 30_000;
+
+/** What an account that must change its password may still call. */
+const PASSWORD_CHANGE_ALLOWED = /^\/api\/auth\/(password|logout|session)\/?(\?|$)/;
 
 /** A role as it hangs off the authenticated user. */
 export interface AuthRole {
@@ -242,7 +245,7 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
     // same `req.user` shape so every downstream permission check is unchanged.
     if (await authenticateApiKey(req)) {
       const keyId = req.apiKey!.id;
-      await assertEntitled(req, req.orgId!);
+      await assertTenantAccess(req, req.orgId!);
       return runWithOrg(req.orgId!, () => {
         recordApiKeyUse(keyId);
         next();
@@ -270,8 +273,7 @@ export async function authenticate(req: AuthRequest, _res: Response, next: NextF
     }
 
     const orgId = await orgForClaims(claims);
-    await assertHostMatchesOrg(req, orgId);
-    await assertEntitled(req, orgId);
+    await assertTenantAccess(req, orgId);
     await runWithOrg(orgId, async () => {
       await loadSession(req, claims, orgId);
       next();
@@ -304,6 +306,11 @@ async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string)
     const user = await db.getAdapter().getUserByEmail(claims.email);
     if (!user || user.status !== 'active') {
       throw new AuthenticationError('Not authenticated');
+    }
+
+    // A provisioned administrator changes the temporary password before anything else.
+    if (user.mustChangePassword === true && !PASSWORD_CHANGE_ALLOWED.test(req.originalUrl)) {
+      throw new ForbiddenError('Change your password to continue.', 'PASSWORD_CHANGE_REQUIRED');
     }
 
     // A token outlives a change, so a user moved to another org since it was
@@ -379,6 +386,7 @@ export async function optionalAuth(req: AuthRequest, _res: Response, next: NextF
 
     const claims = jwt.verify(token, config.jwt.secret) as TokenClaims;
     const orgId = await orgForClaims(claims);
+    await assertTenantAccess(req, orgId);
     const user = await runWithOrg(orgId, () => db.getAdapter().getUserByEmail(claims.email));
 
     if (user && user.status === 'active' && String(user.orgId) === orgId) {

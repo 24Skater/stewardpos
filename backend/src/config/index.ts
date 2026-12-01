@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { assertProductionSecrets } from './secrets';
 import { assertDistinctDbRoles } from './dbRoles';
+import { assertPlatformConfig } from './platform';
 
 // Load environment variables
 dotenv.config();
@@ -303,6 +304,7 @@ try {
   const rawConfig = buildConfig();
   config = configSchema.parse(rawConfig);
   assertDistinctDbRoles(config.database);
+  assertPlatformConfig(config.platform, config.nodeEnv);
   if (config.platform.rootDomain && config.database.adapter !== 'postgres') {
     throw new Error('PLATFORM_ROOT_DOMAIN needs DB_ADAPTER=postgres: SQLite is single-org and cannot host several tenants.');
   }

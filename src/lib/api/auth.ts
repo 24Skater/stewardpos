@@ -25,6 +25,8 @@ export interface AssumedTillSession extends Omit<TillSession, 'user'> {
 /** Auth endpoints (`backend/src/api/routes/auth.ts`, `backend/src/api/routes/till.ts`). */
 export const authApi = {
   login: (body: LoginRequest) => apiClient.post<LoginResponse>('/api/auth/login', body),
+  changePassword: (body: { currentPassword: string; newPassword: string }) =>
+    apiClient.post<void>('/api/auth/password', body),
   logout: () => apiClient.post<void>('/api/auth/logout'),
   session: () => apiClient.get<SessionResponse>('/api/auth/session'),
   refresh: () => apiClient.post<{ token: string; expiresIn?: string }>('/api/auth/refresh'),

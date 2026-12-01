@@ -65,6 +65,8 @@ export interface LoginResponse {
    * predating this field.
    */
   expiresIn?: string;
+  /** A provisioned account on its temporary password: nothing else works until it is changed. */
+  mustChangePassword?: boolean;
   user: {
     id: string;
     email: string;

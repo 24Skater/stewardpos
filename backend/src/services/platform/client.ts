@@ -132,20 +132,24 @@ export class PlatformClient {
     });
     if (!response.ok) throw new Error(`Entitlement request failed with ${response.status}.`);
 
-    const body = (await response.json()) as { token: string; issuer: string };
+    const body = (await response.json()) as { token: string };
     const kid = decodeProtectedHeader(body.token).kid;
     let jwks = await this.getJwks(false);
     // A kid never seen means the console rotated its key: refetch once.
     if (kid && !jwks.keys.some((key) => key.kid === kid)) jwks = await this.getJwks(true);
 
     const { payload } = await jwtVerify(body.token, createLocalJWKSet(jwks), {
-      issuer: body.issuer,
+      // The configured console, never the issuer the response names for itself.
+      issuer: this.consoleUrl,
+      requiredClaims: ['exp'],
       audience: TOKEN_AUDIENCE,
       algorithms: [SIGNING_ALGORITHM],
       currentDate: new Date(this.now()),
       clockTolerance: 30,
     });
     const claims = payload as unknown as { org: OrgSnapshot; entitlements: Entitlements };
+    // A token minted for another org must never answer for this one.
+    if (claims.org?.id !== orgId) throw new Error('Entitlement token names a different organization.');
     return { org: claims.org, entitlements: claims.entitlements, fetchedAt: this.now() };
   }
 

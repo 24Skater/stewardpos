@@ -4,6 +4,7 @@ import db from '../../services/database';
 import { verifyDisplayToken, type VerifiedDisplay } from '../../services/customerDisplays';
 import { DISPLAY_TOKEN_INVALID } from './registerErrorCodes';
 import { runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 
 export interface DisplayRequest extends Request {
   /** The display the presented `X-Display-Token` proves; set by {@link requireDisplayToken}. */
@@ -26,6 +27,7 @@ export async function requireDisplayToken(req: DisplayRequest, _res: Response, n
     if (!display) {
       throw new AuthenticationError('X-Display-Token is missing, invalid, or has been revoked', DISPLAY_TOKEN_INVALID);
     }
+    await assertTenantAccess(req, display.orgId);
     req.display = display;
     // The display's org: its stream re-reads the sale every few seconds, and each read runs here.
     runWithOrg(display.orgId, next);

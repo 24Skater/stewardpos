@@ -20,6 +20,7 @@ import db from '../../services/database';
 import config from '../../config';
 import logger from '../../utils/logger';
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 import { audit } from '../../services/audit';
 import {
   createRegister as createRegisterService,
@@ -148,6 +149,8 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
       throw new UnprocessableEntityError('That register has been retired');
     }
 
+    // Refused here, after redeeming, so the token is never handed to a wrong-host or lapsed caller.
+    await assertTenantAccess(req, String(result.register.orgId));
     logger.info(`Register ${result.register.displayCode} (${result.register.id}) paired`);
     // No req.user — this endpoint has no session — but a credential going
     // live is exactly what an audit log is for, even with no human actor to

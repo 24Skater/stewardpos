@@ -19,6 +19,7 @@ const { clearHostOrgCache } = await import('../../../../services/platform/access
 const TOKEN = 'stw_svc_pos_integration-secret';
 const ROOT = 'platform.test';
 const mark = tag();
+const NEW_PASS = 'A-chosen-passphrase-42';
 const ORG_A = '00000000-0000-4000-8000-0000000052a1';
 const ORG_B = '00000000-0000-4000-8000-0000000052b2';
 const slugA = `a${mark}`;
@@ -82,12 +83,29 @@ describe('provisioning a second org', () => {
     const settings = await h.query('SELECT store_name FROM settings WHERE org_id = $1', [ORG_A]);
     expect(settings.rows).toEqual([{ store_name: `Grace ${mark}` }]);
 
+    // The emailed password is temporary: it signs in, but nothing else works until it is replaced.
     const signedIn = await login(slugA, owner, passwordFor(owner));
     expect(signedIn.status).toBe(200);
+    expect(signedIn.body.data.mustChangePassword).toBe(true);
+    const token = signedIn.body.data.token as string;
+    const asTemp = (method: 'get' | 'post', path: string) =>
+      request(app)[method](path).set('Host', hostOf(slugA)).set('Authorization', `Bearer ${token}`);
+
+    const blocked = await asTemp('get', '/api/products');
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
+    const wrong = await asTemp('post', '/api/auth/password').send({ currentPassword: 'nope', newPassword: NEW_PASS });
+    expect(wrong.status).toBe(401);
+    const changed = await asTemp('post', '/api/auth/password').send({ currentPassword: passwordFor(owner), newPassword: NEW_PASS });
+    expect(changed.status).toBe(200);
+    expect((await asTemp('get', '/api/products')).status).toBe(200);
+
+    const again = await login(slugA, owner, NEW_PASS);
+    expect(again.body.data.mustChangePassword).toBe(false);
   });
 
   it('shows the new admin only its own org', async () => {
-    const token = (await login(slugA, owner, passwordFor(owner))).body.data.token as string;
+    const token = (await login(slugA, owner, NEW_PASS)).body.data.token as string;
     const asA = (path: string) => request(app).get(path).set('Host', hostOf(slugA)).set('Authorization', `Bearer ${token}`);
 
     const products = await asA(`/api/products?q=${mark}`);
@@ -96,7 +114,7 @@ describe('provisioning a second org', () => {
     expect((await asA('/api/admin/settings')).body.data.storeName).toBe(`Grace ${mark}`);
   });
 
-  it('is idempotent on the console org id: a replay changes nothing and sends nothing', async () => {
+  it('is idempotent on the console org id: a replay changes nothing and sends nothing once the password is chosen', async () => {
     const sent = sendEmail.mock.calls.length;
     const res = await provision({ orgId: ORG_A, slug: slugA, organizationName: 'Renamed since', ownerEmail: owner });
     expect(res.status).toBe(200);
@@ -106,6 +124,12 @@ describe('provisioning a second org', () => {
     expect(rows.rows[0]).toEqual({ users: 1, name: `Grace ${mark}` });
   });
 
+  it('refuses a replay under a different slug', async () => {
+    const res = await provision({ orgId: ORG_A, slug: `z${mark}`, organizationName: 'Grace' });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('slug_mismatch');
+  });
+
   it('refuses a slug another org holds, as a permanent 409', async () => {
     const res = await provision({ orgId: ORG_B, slug: slugA, organizationName: 'B' });
     expect(res.status).toBe(409);
@@ -113,14 +137,20 @@ describe('provisioning a second org', () => {
     expect((await h.query('SELECT 1 FROM organizations WHERE id = $1', [ORG_B])).rows).toHaveLength(0);
   });
 
-  it('creates nothing when the owner email cannot be delivered, so the console can retry', async () => {
+  it('answers 502 when the owner email cannot be sent, and a retry mails a fresh password', async () => {
+    const ownerB = `b-${mark}@example.com`;
     sendEmail.mockResolvedValueOnce({ status: 'logged', detail: 'console adapter' });
-    const res = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: `b-${mark}@example.com` });
+    const res = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
     expect(res.status).toBe(502);
-    expect((await h.query('SELECT 1 FROM organizations WHERE id = $1', [ORG_B])).rows).toHaveLength(0);
+    const lost = passwordFor(ownerB);
 
-    const retry = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: `b-${mark}@example.com` });
-    expect(retry.status).toBe(201);
+    const retry = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
+    expect(retry.status).toBe(200);
+    const fresh = sendEmail.mock.calls.filter((c) => c[0].to === ownerB).at(-1)![0].text as string;
+    const freshPassword = /Temporary password: (\S+)/.exec(fresh)![1];
+    expect(freshPassword).not.toBe(lost);
+    expect((await login(slugB, ownerB, lost)).status).toBe(401);
+    expect((await login(slugB, ownerB, freshPassword)).status).toBe(200);
   });
 
   it('refuses an owner address already used by another org', async () => {
@@ -135,14 +165,14 @@ describe('the host decides the tenant', () => {
   const owner = `owner-${mark}@example.com`;
 
   it("refuses an org's user on another org's host, or on a non-tenant host, as a wrong password", async () => {
-    const pass = passwordFor(owner);
+    const pass = NEW_PASS;
     expect((await login(slugB, owner, pass)).status).toBe(401);
     const bare = await request(app).post('/api/auth/login').set('Host', 'localhost:3000').send({ email: owner, password: pass });
     expect(bare.status).toBe(401);
   });
 
   it("refuses a session token used on another org's host", async () => {
-    const pass = passwordFor(owner);
+    const pass = NEW_PASS;
     const token = (await login(slugA, owner, pass)).body.data.token as string;
     const res = await request(app).get('/api/products').set('Host', hostOf(slugB)).set('Authorization', `Bearer ${token}`);
     expect(res.status).toBe(401);
@@ -151,7 +181,7 @@ describe('the host decides the tenant', () => {
   it('leaves a standalone install alone: hosts are ignored with no root domain', async () => {
     config.platform.rootDomain = undefined;
     try {
-      const pass = passwordFor(owner);
+      const pass = NEW_PASS;
       expect((await request(app).post('/api/auth/login').set('Host', 'anything.test').send({ email: owner, password: pass })).status).toBe(200);
       expect((await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B' })).status).toBe(404);
     } finally {
@@ -165,7 +195,7 @@ describe('entitlement states, against a real session', () => {
   const fake = (state: string | undefined) => ({ getState: vi.fn().mockResolvedValue(state) }) as never;
 
   async function asOwner() {
-    const pass = passwordFor(owner);
+    const pass = NEW_PASS;
     const token = (await login(slugA, owner, pass)).body.data.token as string;
     return (method: 'get' | 'post', path: string) => request(app)[method](path).set('Host', hostOf(slugA)).set('Authorization', `Bearer ${token}`);
   }

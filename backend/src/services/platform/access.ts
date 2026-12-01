@@ -8,14 +8,15 @@ import { checkEntitlement, isMutationMethod, platformClient } from './entitlemen
 const CACHE_TTL_MS = 60_000;
 /** More tenants than one replica serves; a bound, not a tuning knob. */
 const MAX_CACHED = 5_000;
-const cache = new Map<string, { orgId: string; expiresAt: number }>();
+/** A miss is cached too (orgId null), so a stream of random hosts costs one lookup per slug a minute. */
+const cache = new Map<string, { orgId: string | null; expiresAt: number }>();
 
 /** Test seam, and after a provision on this replica. */
 export function clearHostOrgCache(): void {
   cache.clear();
 }
 
-/** The org a Host header names, or null (not a tenant host, or no such org). Only real orgs are cached. */
+/** The org a Host header names, or null (not a tenant host, or no such org). */
 async function hostOrgId(host: string | undefined): Promise<string | null> {
   const slug = extractTenantSlug(host);
   if (!slug) return null;
@@ -23,10 +24,8 @@ async function hostOrgId(host: string | undefined): Promise<string | null> {
   if (hit && hit.expiresAt > Date.now()) return hit.orgId;
 
   const orgId = await findOrgIdBySlug(db.getAdapter(), slug);
-  if (orgId) {
-    if (cache.size >= MAX_CACHED) cache.clear();
-    cache.set(slug, { orgId, expiresAt: Date.now() + CACHE_TTL_MS });
-  }
+  if (cache.size >= MAX_CACHED) cache.clear();
+  cache.set(slug, { orgId, expiresAt: Date.now() + CACHE_TTL_MS });
   return orgId;
 }
 
@@ -43,8 +42,8 @@ export async function assertHostMatchesOrg(req: Request, orgId: string): Promise
 /** READ_ONLY refuses writes, REVOKED and never-subscribed refuse everything: 403, never 401, so a till keeps its session. */
 export async function assertEntitled(req: Request, orgId: string): Promise<void> {
   if (!platformClient()) return; // standalone: nothing to ask
-  // Sessions (logout, refresh) are not shop data: a lapsed shop must still be able to sign out.
-  const isMutation = isMutationMethod(req.method) && !req.originalUrl.startsWith('/api/auth/');
+  // Only signing out and refreshing a session are exempt: a lapsed shop must still be able to sign out.
+  const isMutation = isMutationMethod(req.method) && !/^\/api\/auth\/(logout|refresh)\/?(\?|$)/.test(req.originalUrl);
   const decision = await checkEntitlement(orgId, isMutation);
   if (decision.allow) return;
   const message =
@@ -52,4 +51,10 @@ export async function assertEntitled(req: Request, orgId: string): Promise<void>
       ? 'This subscription is read-only: renew it to make changes.'
       : 'StewardPOS is not active for this organization.';
   throw new ForbiddenError(message, `SUBSCRIPTION_${decision.reason.toUpperCase()}`);
+}
+
+/** Host, then subscription: every credential that names an org (session, API key, register, display) passes both. */
+export async function assertTenantAccess(req: Request, orgId: string): Promise<void> {
+  await assertHostMatchesOrg(req, orgId);
+  await assertEntitled(req, orgId);
 }

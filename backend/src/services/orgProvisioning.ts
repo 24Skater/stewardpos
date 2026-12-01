@@ -14,7 +14,7 @@ import { isValidSlug } from './platform/domain';
  */
 export const provisionSchema = z.object({
   orgId: z.string().uuid(),
-  slug: z.string().min(2).max(63),
+  slug: z.string().min(2).max(31),
   organizationName: z.string().trim().min(1).max(200),
   ownerEmail: z.string().email().optional(),
 });
@@ -27,27 +27,42 @@ export type ProvisionResult =
 /** Arbitrary constant; one provisioning per org at a time, so a retry racing the first call waits. */
 const LOCK_KEY = 4_740_002;
 const UNIQUE_VIOLATION = '23505';
+const SLUG_CONSTRAINT = 'organizations_slug_key';
+const EMAIL_CONSTRAINT = 'users_email_key';
 
-/** Meets `passwordPolicy` (12+): a one-time credential for the console's owner, to be changed at first sign-in. */
+/** Meets `passwordPolicy` (12+): a one-time credential for the console's owner, replaced at first sign-in. */
 function temporaryPassword(): string {
   return crypto.randomBytes(18).toString('base64url');
 }
 
-/**
- * Creates an org: its row, default roles, settings, and (when the console names an owner) a first admin.
- * One transaction, run as the new org so the app role's row-level security lets it in: the organizations
- * policy admits exactly the row whose id is the current org. Idempotent on the console's org id: a replay
- * changes nothing about an existing org, and only gives an owner to one that has no users at all.
- *
- * The owner's temporary password goes out by email before COMMIT, and only a delivered ('sent') email
- * lets the transaction commit: an undeliverable credential must not leave a church nobody can enter.
- * `users.email` is unique across orgs (see the T-49 notes), so an owner address in use elsewhere is a 409.
- */
-export function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult> {
-  const slug = request.slug.trim().toLowerCase();
-  if (!isValidSlug(slug)) return Promise.resolve({ ok: false, status: 400, error: 'invalid_slug' });
+type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
-  return runWithOrg(request.orgId, () =>
+/** What the transaction decided about the owner: a credential to mail, or nothing to send. */
+interface OwnerOutcome {
+  failure?: ProvisionResult;
+  mail?: { to: string; password: string };
+}
+
+/**
+ * Creates an org: its row, default roles, settings, and (when the console names an owner) a first admin
+ * flagged `must_change_password`. One transaction, run as the new org so the app role's row-level
+ * security lets it in: the organizations policy admits exactly the row whose id is the current org.
+ * Idempotent on the console's org id: a replay changes nothing about an existing org (a different slug
+ * is a 409), except that an owner who has never changed the temporary password gets a fresh one.
+ *
+ * The temporary password is mailed after COMMIT. A send that fails answers 502, the console retries, and
+ * the replay mails a fresh password again, so a lost mail never strands a church. `users.email` is unique
+ * across orgs (see the T-49 notes), so an owner address used in another org is a 409.
+ */
+export async function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult> {
+  const slug = request.slug.trim().toLowerCase();
+  if (!isValidSlug(slug)) return { ok: false, status: 400, error: 'invalid_slug' };
+
+  // Hashed before the transaction opens: bcrypt must not hold a connection and the advisory lock.
+  const password = request.ownerEmail ? temporaryPassword() : null;
+  const passwordHash = password ? await bcrypt.hash(password, BCRYPT_ROUNDS) : null;
+
+  const outcome = await runWithOrg(request.orgId, () =>
     withPool(appPoolConfig(), async (pool) => {
       const client = await pool.connect();
       try {
@@ -60,6 +75,13 @@ export function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult
           [request.orgId, request.organizationName, slug]
         );
         const created = inserted.rows.length > 0;
+        if (!created) {
+          const [existing] = (await client.query('SELECT slug FROM organizations WHERE id = $1', [request.orgId])).rows;
+          if (existing?.slug !== slug) {
+            await client.query('ROLLBACK');
+            return { result: { ok: false, status: 409, error: 'slug_mismatch' } as const };
+          }
+        }
 
         for (const role of DEFAULT_ROLES) {
           await client.query(
@@ -71,55 +93,82 @@ export function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult
           request.organizationName,
         ]);
 
-        const users = await client.query('SELECT COUNT(*)::int AS count FROM users');
-        if (request.ownerEmail && users.rows[0].count === 0) {
-          const failure = await grantOwner(client, request.ownerEmail, request.organizationName);
-          if (failure) {
-            await client.query('ROLLBACK');
-            return failure;
-          }
+        const owner: OwnerOutcome =
+          request.ownerEmail && password && passwordHash
+            ? await grantOwner(client, request.ownerEmail, passwordHash, password)
+            : {};
+        if (owner.failure) {
+          await client.query('ROLLBACK');
+          return { result: owner.failure };
         }
         await client.query('COMMIT');
-        return { ok: true, created } as const;
+        return { result: { ok: true, created } as ProvisionResult, mail: owner.mail };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
-        // Only the slug can collide here: the id has ON CONFLICT, and the email insert is guarded below.
-        if ((error as { code?: string }).code === UNIQUE_VIOLATION) {
-          return { ok: false, status: 409, error: 'slug_taken' } as const;
-        }
+        const failure = uniqueViolation(error);
+        if (failure) return { result: failure };
         throw error;
       } finally {
         client.release();
       }
     })
   );
+
+  if (outcome.mail && outcome.result.ok) {
+    const delivered = await mailOwner(request.orgId, outcome.mail, request.organizationName);
+    if (!delivered) return { ok: false, status: 502, error: 'owner_email_undeliverable' };
+  }
+  return outcome.result;
 }
 
-type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
+/** Only the two constraints this transaction can race on map to a 409; anything else is a real failure. */
+function uniqueViolation(error: unknown): ProvisionResult | null {
+  const { code, constraint } = error as { code?: string; constraint?: string };
+  if (code !== UNIQUE_VIOLATION) return null;
+  if (constraint === SLUG_CONSTRAINT) return { ok: false, status: 409, error: 'slug_taken' };
+  if (constraint === EMAIL_CONSTRAINT) return { ok: false, status: 409, error: 'owner_email_taken' };
+  return null;
+}
 
-async function grantOwner(client: Client, email: string, orgName: string): Promise<ProvisionResult | null> {
-  const password = temporaryPassword();
-  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  const user = await client.query(
-    `INSERT INTO users (email, password_hash, name, status) VALUES ($1, $2, $3, 'active')
-     ON CONFLICT (email) DO NOTHING RETURNING id`,
-    [email.trim().toLowerCase(), passwordHash, email.split('@')[0]]
+/**
+ * A new org's first admin, or a fresh temporary password for an owner who has not yet replaced the last
+ * one. An org whose users have all chosen their own passwords is left alone, so a replay cannot reset or
+ * re-promote anyone.
+ */
+async function grantOwner(client: Client, rawEmail: string, passwordHash: string, password: string): Promise<OwnerOutcome> {
+  const email = rawEmail.trim().toLowerCase();
+  const users = await client.query('SELECT email, must_change_password FROM users');
+
+  if (users.rows.length === 0) {
+    const user = await client.query(
+      `INSERT INTO users (email, password_hash, name, status, must_change_password) VALUES ($1, $2, $3, 'active', true)
+       ON CONFLICT (email) DO NOTHING RETURNING id`,
+      [email, passwordHash, email.split('@')[0]]
+    );
+    if (user.rows.length === 0) return { failure: { ok: false, status: 409, error: 'owner_email_taken' } };
+    await client.query(
+      `INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE system_role = 'admin'`,
+      [user.rows[0].id]
+    );
+    return { mail: { to: email, password } };
+  }
+
+  const pending = users.rows.length === 1 && users.rows[0].email === email && users.rows[0].must_change_password === true;
+  if (!pending) return {};
+  await client.query('UPDATE users SET password_hash = $1 WHERE email = $2', [passwordHash, email]);
+  return { mail: { to: email, password } };
+}
+
+async function mailOwner(orgId: string, mail: { to: string; password: string }, orgName: string): Promise<boolean> {
+  const sent = await runWithOrg(orgId, () =>
+    sendEmail({
+      to: mail.to,
+      subject: `Your ${orgName} StewardPOS account`,
+      text: `Your StewardPOS administrator account is ready.\n\nEmail: ${mail.to}\nTemporary password: ${mail.password}\n\nYou will be asked to choose a new password when you sign in.`,
+      template: 'provisioning',
+      sensitive: true,
+    })
   );
-  if (user.rows.length === 0) return { ok: false, status: 409, error: 'owner_email_taken' };
-
-  await client.query(
-    `INSERT INTO user_roles (user_id, role_id)
-     SELECT $1, id FROM roles WHERE system_role = 'admin'`,
-    [user.rows[0].id]
-  );
-
-  const sent = await sendEmail({
-    to: email,
-    subject: `Your ${orgName} StewardPOS account`,
-    text: `Your StewardPOS administrator account is ready.\n\nEmail: ${email}\nTemporary password: ${password}\n\nSign in and change this password.`,
-    template: 'provisioning',
-    sensitive: true,
-  });
   // 'logged' means the console adapter wrote it to a log, which delivered nothing.
-  return sent.status === 'sent' ? null : { ok: false, status: 502, error: 'owner_email_undeliverable' };
+  return sent.status === 'sent';
 }

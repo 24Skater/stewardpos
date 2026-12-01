@@ -3,6 +3,7 @@ import config from '../../config';
 import logger from '../../utils/logger';
 import { rootDomain } from '../../services/platform/domain';
 import { isPlatformRequest } from '../../services/platform/serviceToken';
+import { clearHostOrgCache } from '../../services/platform/access';
 import { provisionOrg, provisionSchema } from '../../services/orgProvisioning';
 
 const router = Router();
@@ -32,6 +33,7 @@ router.post('/provision', async (req: Request, res: Response) => {
 
   try {
     const result = await provisionOrg(parsed.data);
+    clearHostOrgCache(); // this replica may have cached the new host as unknown
     if (!result.ok) return res.status(result.status).json({ state: 'failed', error: result.error });
     return res.status(result.created ? 201 : 200).json({ state: 'ready', orgId: parsed.data.orgId, created: result.created });
   } catch (error) {

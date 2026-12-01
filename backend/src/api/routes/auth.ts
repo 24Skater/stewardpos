@@ -10,6 +10,10 @@ import { burnPasswordComparison, verifyPasswordLogin } from '../../services/pass
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
 import { findLoginUser } from '../../services/systemDb';
 import { assertHostMatchesOrg } from '../../services/platform/access';
+import bcrypt from 'bcryptjs';
+import { BCRYPT_ROUNDS } from '../../services/hashing';
+import { audit } from '../../services/audit';
+import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import tillRouter from './till';
 
 const router = Router();
@@ -134,6 +138,8 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
           // assumption left the client sitting on a dead token for six days,
           // never refreshing, 401ing on every call. Say it explicitly instead.
           expiresIn,
+          // Hosted provisioning: the client sends the user to change the password before anything else.
+          mustChangePassword: account.mustChangePassword === true,
           user: {
             id: account.id,
             email: account.email,
@@ -150,6 +156,35 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     } else {
       next(error);
     }
+  }
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: passwordSchema,
+});
+
+/**
+ * POST /api/auth/password
+ * Change your own password. A provisioned administrator (`mustChangePassword`) can do nothing else
+ * until this succeeds: `authenticate` refuses every other route with PASSWORD_CHANGE_REQUIRED.
+ */
+router.post('/password', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
+    const adapter = db.getAdapter();
+    const user = req.user && (await adapter.getUserByEmail(req.user.email));
+    if (!user || !(await bcrypt.compare(currentPassword, String(user.passwordHash)))) {
+      throw new AuthenticationError('Current password is incorrect');
+    }
+    const problems = findPasswordProblems(newPassword, { email: String(user.email), name: String(user.name) });
+    if (problems.length > 0) throw new ValidationError(problems[0]);
+
+    await adapter.updateUser(String(user.id), { passwordHash: await bcrypt.hash(newPassword, BCRYPT_ROUNDS) });
+    await audit(req, { action: 'update', entity: 'user', entityId: String(user.id), after: { passwordChanged: true } });
+    res.json({ success: true, message: 'Password changed' });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
   }
 });
 

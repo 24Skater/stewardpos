@@ -21,8 +21,8 @@ The console treats any 4xx but 429 as permanent and retries 5xx with backoff. PO
 | 400 | `invalid_request`, `invalid_slug` | malformed |
 | 401 | `unauthorized` | missing or wrong service token |
 | 404 | `not_hosted` | `PLATFORM_ROOT_DOMAIN` unset, or SQLite |
-| 409 | `slug_taken`, `owner_email_taken` | permanent, for an operator |
-| 502 | `owner_email_undeliverable` | nothing was created; retried |
+| 409 | `slug_taken`, `slug_mismatch`, `owner_email_taken` | permanent, for an operator. `slug_mismatch`: the org exists under a different slug |
+| 502 | `owner_email_undeliverable` | the org exists but the owner's email was not sent; retried |
 | 500 | `internal` | retried |
 
 The console makes no deprovision or suspend call to any app today, so POS has none. Access ends through
@@ -30,15 +30,18 @@ the entitlement states below.
 
 ## Provisioning
 
-One transaction, run as the new org: the `organizations` row, the four default roles (`services/defaultRoles.ts`,
+Slugs follow the console's rule, `^[a-z][a-z0-9-]{1,30}$`. One transaction, run as the new org: the `organizations` row, the four default roles (`services/defaultRoles.ts`,
 shared with the seeder), the `settings` row (store name = `organizationName`), and, when `ownerEmail` is sent, an
-active administrator. Idempotent on `orgId`: a replay changes nothing and sends nothing, and only gives an
-owner to an org with no users.
+active administrator. Idempotent on `orgId`: a replay changes nothing about the org (a different slug is a 409)
+and gives an owner only to an org with no users.
 
 POS has no Steward ID sign-in yet, so the administrator gets a random temporary password, emailed to
-`ownerEmail` before the transaction commits. If the mail adapter cannot deliver (`EMAIL_ADAPTER=console`
-counts as not delivered) the whole call rolls back with 502. A hosted deployment therefore needs
-`EMAIL_ADAPTER=smtp` or `resend`. `users.email` is unique across orgs, so an owner address already used
+`ownerEmail` after the transaction commits. The account is flagged `must_change_password` (migration 058 on Postgres, 056 on SQLite, whose chain has no RLS migrations):
+sign-in answers `mustChangePassword: true`, every route except `POST /api/auth/password`, session and logout
+answers 403 `PASSWORD_CHANGE_REQUIRED`, and the flag clears when the password changes. If the mail is not
+`sent` (`EMAIL_ADAPTER=console` counts as not sent) the call answers 502; the console retries, and while the
+owner has not yet changed the password a replay issues and mails a fresh one. A hosted deployment therefore
+needs `EMAIL_ADAPTER=smtp` or `resend`. `users.email` is unique across orgs, so an owner address already used
 in another POS org is a 409.
 
 ## Host check and tokens
@@ -51,10 +54,19 @@ org. All answer 401, so a caller learns nothing about which org an account is in
 
 ## Entitlements
 
-Checked per authenticated request, keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
-and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. A console
-outage keeps the last answer for 24 hours, then clamps to READ_ONLY; with nothing cached the request is
-allowed. Needs `PLATFORM_CONSOLE_URL` and `PLATFORM_SERVICE_TOKEN`.
+Checked on every credential that names an org: sessions, API keys, register tokens, display tokens (the
+stream included) and pairing. Keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
+and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open:** the last
+answer is kept for 24 hours, then states clamp to READ_ONLY (REVOKED stays revoked); and if the console has
+never been reachable for an org (nothing cached), its requests are allowed rather than refused, the same as
+steward-display. A church is never locked out of its till by a billing outage. Needs `PLATFORM_CONSOLE_URL` and `PLATFORM_SERVICE_TOKEN`. The token is verified with the configured
+console URL as its issuer, and must name the org that was asked about.
+
+## Startup refuses
+
+`PLATFORM_ROOT_DOMAIN` without `PLATFORM_CONSOLE_URL` and `PLATFORM_SERVICE_TOKEN`; a service token that is not
+`stw_svc_pos_` plus at least 32 characters; a console URL that is not https (http only for localhost or
+outside production); `PLATFORM_ROOT_DOMAIN` on SQLite.
 
 ## Not done here
 

@@ -8,7 +8,7 @@ own server? Skip this page: leave every variable below unset and nothing changes
 | Variable | Value |
 |---|---|
 | `PLATFORM_ROOT_DOMAIN` | The platform root, with no scheme. Shops are served at `{slug}-stewardpos.app.<root>`. Needs Postgres. |
-| `PLATFORM_SERVICE_TOKEN` | This app's token, `stw_svc_pos_<secret>`. The console holds the same value as `SERVICE_TOKEN_POS`. |
+| `PLATFORM_SERVICE_TOKEN` | This app's token, `stw_svc_pos_` plus a secret of at least 32 characters. The console holds the same value as `SERVICE_TOKEN_POS`. |
 | `PLATFORM_CONSOLE_URL` | The console's base URL, for subscription checks. |
 | `EMAIL_ADAPTER` | `smtp` or `resend`. Provisioning emails the new administrator a temporary password. |
 
@@ -17,7 +17,7 @@ organization with its roles, settings and first administrator.
 
 ## What each shop sees
 
-- Its administrator signs in at its own host, with the emailed password, and sees only its own data.
+- Its administrator signs in at its own host with the emailed temporary password, is asked to choose a new one, and then sees only its own data.
 - The same account on another shop's host is refused like a wrong password.
 - A lapsed subscription (READ_ONLY) lets staff look but not change anything; a cancelled one stops
   access. The shop's data is kept.

@@ -1,12 +1,13 @@
 import { timingSafeEqual } from 'node:crypto';
 import config from '../../config';
+import { SERVICE_TOKEN_PREFIX } from '../../config/platform';
 
 /**
  * Verifying calls from the Steward console. It authenticates to this app as a machine:
  * `Authorization: Bearer stw_svc_pos_<secret>`. This app holds exactly one such secret, its own, so a
  * token issued to another product is not accepted here.
  */
-const EXPECTED_PREFIX = 'stw_svc_pos_';
+const EXPECTED_PREFIX = SERVICE_TOKEN_PREFIX;
 
 /** timingSafeEqual throws on a length mismatch, so unequal lengths return first; a length is not a secret. */
 function constantTimeEquals(a: string, b: string): boolean {
