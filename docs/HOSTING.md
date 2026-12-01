@@ -28,28 +28,29 @@ That is entirely separate from the Stripe and Square integrations POS uses for a
 store's *own* money, which are ordinary application configuration and belong in
 the encrypted settings row where they already live.
 
-## Not yet: multi-tenancy
+## How tenancy is enforced
 
-StewardPOS is single-tenant. `org_id` exists on 20 of 42 tables and **no query
-filters on it**, which is worse than not having the column: it looks like
-tenancy and enforces nothing. Treat one deployment as belonging to one
-organization, because that is what it is.
+On Postgres, one database can serve many organizations, and Postgres enforces
+the isolation with row-level security rather than a query-layer guard. There is
+no ORM to hook: raw SQL across two adapters, with inserts that never name
+`org_id`. RLS makes those queries correct without rewriting them, including the
+ones nobody has written yet.
 
-The plan when that changes is Postgres Row-Level Security rather than a
-query-layer guard, and the reason is specific to this codebase. There is no ORM
-to hook — 42 tables of raw SQL, with 44 `INSERT` statements across two adapters,
-none of which name `org_id`. Rewriting every query by hand is weeks of work with
-a permanent risk that the forty-fifth insert forgets. RLS makes the queries
-correct without rewriting them, including the ones nobody has written yet.
+- Every tenant table has `org_id NOT NULL`, defaulting to the request's org, and
+  `ENABLE` plus `FORCE ROW LEVEL SECURITY` with one `tenant_isolation` policy
+  (migrations 056 and 057). `FORCE` binds a table owner too, unless it is a
+  superuser or has `BYPASSRLS`.
+- The org is set **transaction-locally** (`set_config(..., true)`) by a wrapper
+  around the app's pool, so it cannot leak to the next request on a pooled
+  connection. A statement with no org fails rather than guessing one.
+- The server connects as an app role that is not a superuser, does not bypass
+  RLS and owns nothing. Pre-org lookups (login, API keys, pairing) use a separate
+  `BYPASSRLS` system role through a handful of named functions.
+- The server refuses to start if the app role is privileged or if any tenant
+  table is missing RLS, `FORCE` or the policy, and names the tables.
 
-Two things to know before that lands, both already documented in
-`docs/guides/multi-tenant.md`:
-
-- The org context must be set **transaction-locally** (`set_config(..., true)`).
-  A plain `SET` survives on a pooled connection and leaks into the next
-  request — which is the whole failure this is meant to prevent.
-- `FORCE ROW LEVEL SECURITY` is required, not just `ENABLE`. Without it, any
-  connection made as the table owner bypasses every policy.
+Details, roles and known limits: `docs/guides/multi-tenant.md`. Provisioning a
+second organization from the console is not built yet (T-52).
 
 **SQLite is single-organization, development and test only, permanently.** It
 has neither `ALTER COLUMN` nor row-level security.

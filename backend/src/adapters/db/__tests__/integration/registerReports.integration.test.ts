@@ -156,6 +156,7 @@ beforeAll(async () => {
     `${mark}-org`,
   ]);
   orgId = String(org.rows[0].id);
+  h.actAs(orgId);
 
   approverUserId = await makeUser('approver');
 }, 30_000);

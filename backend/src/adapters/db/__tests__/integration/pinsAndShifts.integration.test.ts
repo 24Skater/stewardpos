@@ -42,6 +42,8 @@ beforeAll(async () => {
     `${mark}-org`,
   ]);
   orgId = String(org.rows[0].id);
+  // The register, its shifts and their cashiers live in this org (row-level security keeps them there).
+  h.actAs(orgId);
 
   const location = await h.query(
     'INSERT INTO locations (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id',
@@ -65,14 +67,21 @@ afterAll(async () => {
   await h.query('DELETE FROM register_shifts WHERE register_id = $1', [registerId]);
   await h.query('DELETE FROM registers WHERE id = $1', [registerId]);
   await h.query('DELETE FROM locations WHERE id = $1', [locationId]);
-  await h.query('DELETE FROM organizations WHERE id = $1', [orgId]);
   if (userIds.length > 0) {
     await h.query('DELETE FROM users WHERE id = ANY($1)', [userIds]);
   }
+  await h.query('DELETE FROM organizations WHERE id = $1', [orgId]);
   await h.close();
 });
 
 describe('PIN columns', () => {
+  // These are about the default org, the one a single-shop install has.
+  beforeAll(() => {
+    h.actAs(DEFAULT_ORG_ID);
+  });
+  afterAll(() => {
+    h.actAs(orgId);
+  });
   it('setUserPin stores a hash and never returns it', async () => {
     const userId = await makeUser(`${mark}-a@example.com`);
 

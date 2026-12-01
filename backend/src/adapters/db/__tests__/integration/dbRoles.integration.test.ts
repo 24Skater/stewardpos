@@ -231,6 +231,22 @@ describe('the startup self-check', () => {
       await h.query('DROP ROLE t47_member2');
     }
   });
+
+  it('refuses a database where a tenant table is not forced or lacks the policy, naming it (T-50)', async () => {
+    await h.query('ALTER TABLE quick_keys NO FORCE ROW LEVEL SECURITY');
+    await h.query('DROP POLICY tenant_isolation ON organizations');
+    try {
+      await expect(check()).rejects.toThrow(/Row-level security is not in force on: organizations, quick_keys\./);
+    } finally {
+      await h.query('ALTER TABLE quick_keys FORCE ROW LEVEL SECURITY');
+      await h.query(
+        `CREATE POLICY tenant_isolation ON organizations FOR ALL
+           USING (id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+           WITH CHECK (id = NULLIF(current_setting('app.org_id', true), '')::uuid)`
+      );
+    }
+    await expect(check()).resolves.toBeUndefined();
+  });
 });
 
 describe('the configured roles', () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { connect, tag, type Harness } from './harness';
+import { DEFAULT_ORG_ID } from '../../../../services/orgContext';
 
 /**
  * The field-by-field update methods behind the admin screens — users, quotes,
@@ -158,6 +159,13 @@ describe('updateQuote', () => {
 });
 
 describe('updateLocation', () => {
+  // Locations and registers live in this file's own org; row-level security shows them only there.
+  beforeAll(() => {
+    h.actAs(orgId);
+  });
+  afterAll(() => {
+    h.actAs(DEFAULT_ORG_ID);
+  });
   it('updates NOT NULL fields, skips a null for them, and clears nullable ones on null', async () => {
     const loc = await makeLocation('edit');
     await h.adapter.updateLocation(String(loc.id), { address: '1 High St', city: 'Town', state: 'ST', zip: '12345' });
@@ -201,6 +209,13 @@ describe('updateLocation', () => {
 });
 
 describe('updateRegister', () => {
+  // Locations and registers live in this file's own org; row-level security shows them only there.
+  beforeAll(() => {
+    h.actAs(orgId);
+  });
+  afterAll(() => {
+    h.actAs(DEFAULT_ORG_ID);
+  });
   it('updates capability flags and clears terminal pairing on null', async () => {
     const loc = await makeLocation('tills');
     const reg = await h.adapter.createRegister({

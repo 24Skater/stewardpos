@@ -74,6 +74,7 @@ const eventCount = async (type: string, id: string) =>
 beforeAll(async () => {
   h = await connect();
   orgId = String((await h.query('INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id', [`${mark} org`, `${mark}-org`])).rows[0].id);
+  h.actAs(orgId);
   locationId = String(
     (await h.query('INSERT INTO locations (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id', [orgId, `${mark} loc`, `${mark}-loc`])).rows[0].id
   );
