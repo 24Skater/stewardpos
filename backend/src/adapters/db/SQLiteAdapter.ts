@@ -449,6 +449,23 @@ function mapRegister(row: DbRow): DbRow {
   };
 }
 
+/** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
+function mapCustomerDisplay(row: DbRow): DbRow {
+  return {
+    id: String(row.id),
+    orgId: String(row.org_id),
+    registerId: String(row.register_id),
+    isTouch: Boolean(row.is_touch),
+    pairingCodeHash: row.pairing_code_hash,
+    pairingExpiresAt: Number(row.pairing_expires_at),
+    tokenHash: row.token_hash ?? null,
+    enrolledAt: row.enrolled_at == null ? null : Number(row.enrolled_at),
+    createdBy: row.created_by ?? null,
+    createdAt: Number(row.created_at),
+    revokedAt: row.revoked_at == null ? null : Number(row.revoked_at),
+  };
+}
+
 /**
  * Turn a `register_credentials` row into the camelCase DTO the service layer
  * consumes. Includes the hash columns — this is an internal shape used only
@@ -7656,6 +7673,134 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error revoking register credential:', error);
       throw new DatabaseError('Failed to revoke register credential');
+    }
+  }
+
+  /** A display's pairing code row; org comes from the register so a display can never sit in another org. */
+  async createCustomerDisplay(payload: {
+    registerId: string;
+    isTouch: boolean;
+    pairingCodePrefix: string;
+    pairingCodeHash: string;
+    pairingExpiresAt: number;
+    createdBy: string | null;
+  }): Promise<DbRow | null> {
+    try {
+      const id = crypto.randomUUID();
+      const result = this.db
+        .prepare(
+          `INSERT INTO customer_displays
+            (id, org_id, register_id, is_touch, pairing_code_prefix, pairing_code_hash, pairing_expires_at, created_by, created_at)
+           SELECT ?, org_id, id, ?, ?, ?, ?, ?, ? FROM registers WHERE id = ?`
+        )
+        .run(
+          id,
+          payload.isTouch ? 1 : 0,
+          payload.pairingCodePrefix,
+          payload.pairingCodeHash,
+          payload.pairingExpiresAt,
+          payload.createdBy,
+          Date.now(),
+          payload.registerId
+        );
+      if (result.changes === 0) return null;
+      const row = this.db.prepare('SELECT * FROM customer_displays WHERE id = ?').get(id) as DbRow;
+      return mapCustomerDisplay(row);
+    } catch (error) {
+      logger.error('Error creating customer display:', error);
+      throw new DatabaseError('Failed to create customer display');
+    }
+  }
+
+  async getCustomerDisplayById(id: string): Promise<DbRow | null> {
+    try {
+      const row = this.db.prepare('SELECT * FROM customer_displays WHERE id = ?').get(id) as DbRow | undefined;
+      return row ? mapCustomerDisplay(row) : null;
+    } catch (error) {
+      logger.error('Error getting customer display:', error);
+      throw new DatabaseError('Failed to get customer display');
+    }
+  }
+
+  /** Displays not yet revoked, newest first: paired ones and ones still waiting on a code. */
+  async listCustomerDisplays(registerId: string): Promise<DbRow[]> {
+    try {
+      const rows = this.db
+        .prepare('SELECT * FROM customer_displays WHERE register_id = ? AND revoked_at IS NULL ORDER BY created_at DESC')
+        .all(registerId) as DbRow[];
+      return rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error listing customer displays:', error);
+      throw new DatabaseError('Failed to list customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByPairingPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const rows = this.db
+        .prepare('SELECT * FROM customer_displays WHERE pairing_code_prefix = ?')
+        .all(prefix) as DbRow[];
+      return rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by pairing prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByTokenPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const rows = this.db.prepare('SELECT * FROM customer_displays WHERE token_prefix = ?').all(prefix) as DbRow[];
+      return rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by token prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  /** Guarded so two redemptions of one code can mint only one token. */
+  async redeemCustomerDisplay(
+    id: string,
+    payload: { tokenPrefix: string; tokenHash: string; enrolledAt: number }
+  ): Promise<DbRow | null> {
+    try {
+      const result = this.db
+        .prepare(
+          `UPDATE customer_displays SET token_prefix = ?, token_hash = ?, enrolled_at = ?
+           WHERE id = ? AND enrolled_at IS NULL AND revoked_at IS NULL`
+        )
+        .run(payload.tokenPrefix, payload.tokenHash, payload.enrolledAt, id);
+      if (result.changes === 0) return null;
+      return mapCustomerDisplay(this.db.prepare('SELECT * FROM customer_displays WHERE id = ?').get(id) as DbRow);
+    } catch (error) {
+      logger.error('Error redeeming customer display:', error);
+      throw new DatabaseError('Failed to redeem customer display');
+    }
+  }
+
+  async setCustomerDisplayTouch(id: string, isTouch: boolean): Promise<DbRow | null> {
+    try {
+      const result = this.db
+        .prepare('UPDATE customer_displays SET is_touch = ? WHERE id = ? AND revoked_at IS NULL')
+        .run(isTouch ? 1 : 0, id);
+      if (result.changes === 0) return null;
+      return mapCustomerDisplay(this.db.prepare('SELECT * FROM customer_displays WHERE id = ?').get(id) as DbRow);
+    } catch (error) {
+      logger.error('Error updating customer display:', error);
+      throw new DatabaseError('Failed to update customer display');
+    }
+  }
+
+  /** Guarded on `revoked_at IS NULL` so revoking twice is a no-op. */
+  async revokeCustomerDisplay(id: string, revokedBy: string | null): Promise<DbRow | null> {
+    try {
+      const result = this.db
+        .prepare('UPDATE customer_displays SET revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked_at IS NULL')
+        .run(Date.now(), revokedBy, id);
+      if (result.changes === 0) return null;
+      return mapCustomerDisplay(this.db.prepare('SELECT * FROM customer_displays WHERE id = ?').get(id) as DbRow);
+    } catch (error) {
+      logger.error('Error revoking customer display:', error);
+      throw new DatabaseError('Failed to revoke customer display');
     }
   }
 

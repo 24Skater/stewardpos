@@ -33,9 +33,9 @@ import { BCRYPT_ROUNDS } from './hashing';
  * not practical.
  */
 const PAIRING_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-const PAIRING_CODE_LENGTH = 8;
-const PAIRING_CODE_GROUP_SIZE = 4;
-const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
+export const PAIRING_CODE_LENGTH = 8;
+export const PAIRING_CODE_GROUP_SIZE = 4;
+export const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
 
 
 
@@ -51,7 +51,7 @@ const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
  * take bcrypt's ~100ms, and that timing gap is exactly the side channel that
  * lets an attacker enumerate which prefixes exist.
  */
-const DUMMY_HASH = bcrypt.hashSync('no-such-credential', BCRYPT_ROUNDS);
+export const DUMMY_HASH = bcrypt.hashSync('no-such-credential', BCRYPT_ROUNDS);
 
 /** A code as the operator types it back: strip separators/whitespace, uppercase. */
 export function normalizePairingCode(input: string): string {

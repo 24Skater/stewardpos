@@ -90,7 +90,7 @@ const orderItemSchema = z.object({
 });
 
 /** A discount the register says it applied. Its value is resolved server-side. */
-const appliedDiscountSchema = z.object({
+export const appliedDiscountSchema = z.object({
   source: z.enum(['quick_discount', 'promo_code', 'manual', 'employee']),
   id: z.string().optional(),
   code: z.string().optional(),
@@ -120,22 +120,21 @@ function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[] }): b
   return cart.items.length + cart.giftCards.length > 0;
 }
 
+/** One line of a cart to price: the same shape the quote and the customer display take. */
+export const quoteItemSchema = z.object({
+  productId: z.string(),
+  variantId: z.preprocess(
+    (val) => (val === null || val === undefined || val === '' ? undefined : val),
+    z.string().optional()
+  ),
+  quantity: z.number().int().min(1),
+  notes: z.string().max(NOTES_MAX).optional(),
+  modifierOptionIds: modifierOptionIds.optional(),
+  openPriceCents: z.number().int().min(1).optional(),
+});
+
 const quoteSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        productId: z.string(),
-        variantId: z.preprocess(
-          (val) => (val === null || val === undefined || val === '' ? undefined : val),
-          z.string().optional()
-        ),
-        quantity: z.number().int().min(1),
-        notes: z.string().max(NOTES_MAX).optional(),
-        modifierOptionIds: modifierOptionIds.optional(),
-        openPriceCents: z.number().int().min(1).optional(),
-      })
-    )
-    .default([]),
+  items: z.array(quoteItemSchema).default([]),
   giftCards: giftCardSalesSchema.default([]),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),

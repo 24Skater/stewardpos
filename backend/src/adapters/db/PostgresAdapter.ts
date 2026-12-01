@@ -437,6 +437,23 @@ function mapRegisterCredential(row: DbRow): DbRow {
   };
 }
 
+/** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
+function mapCustomerDisplay(row: DbRow): DbRow {
+  return {
+    id: String(row.id),
+    orgId: String(row.org_id),
+    registerId: String(row.register_id),
+    isTouch: Boolean(row.is_touch),
+    pairingCodeHash: row.pairing_code_hash,
+    pairingExpiresAt: new Date(row.pairing_expires_at as string).getTime(),
+    tokenHash: row.token_hash ?? null,
+    enrolledAt: row.enrolled_at == null ? null : new Date(row.enrolled_at as string).getTime(),
+    createdBy: row.created_by ?? null,
+    createdAt: new Date(row.created_at as string).getTime(),
+    revokedAt: row.revoked_at == null ? null : new Date(row.revoked_at as string).getTime(),
+  };
+}
+
 /**
  * The organization every row implicitly belongs to when `org_id` is NULL —
  * see migration 014's note on `users.org_id`. Filtering PIN candidates by org
@@ -7976,6 +7993,127 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error revoking register credential:', error);
       throw new DatabaseError('Failed to revoke register credential');
+    }
+  }
+
+  /** A display's pairing code row; org comes from the register so a display can never sit in another org. */
+  async createCustomerDisplay(payload: {
+    registerId: string;
+    isTouch: boolean;
+    pairingCodePrefix: string;
+    pairingCodeHash: string;
+    pairingExpiresAt: number;
+    createdBy: string | null;
+  }): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO customer_displays
+          (org_id, register_id, is_touch, pairing_code_prefix, pairing_code_hash, pairing_expires_at, created_by)
+         SELECT org_id, id, $2, $3, $4, $5, $6 FROM registers WHERE id = $1
+         RETURNING *`,
+        [
+          payload.registerId,
+          payload.isTouch,
+          payload.pairingCodePrefix,
+          payload.pairingCodeHash,
+          new Date(payload.pairingExpiresAt),
+          payload.createdBy,
+        ]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error creating customer display:', error);
+      throw new DatabaseError('Failed to create customer display');
+    }
+  }
+
+  async getCustomerDisplayById(id: string): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE id = $1', [id]);
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error getting customer display:', error);
+      throw new DatabaseError('Failed to get customer display');
+    }
+  }
+
+  /** Displays not yet revoked, newest first: paired ones and ones still waiting on a code. */
+  async listCustomerDisplays(registerId: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query(
+        'SELECT * FROM customer_displays WHERE register_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC',
+        [registerId]
+      );
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error listing customer displays:', error);
+      throw new DatabaseError('Failed to list customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByPairingPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE pairing_code_prefix = $1', [prefix]);
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by pairing prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByTokenPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE token_prefix = $1', [prefix]);
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by token prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  /** Guarded so two redemptions of one code can mint only one token. */
+  async redeemCustomerDisplay(
+    id: string,
+    payload: { tokenPrefix: string; tokenHash: string; enrolledAt: number }
+  ): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE customer_displays SET token_prefix = $2, token_hash = $3, enrolled_at = $4
+         WHERE id = $1 AND enrolled_at IS NULL AND revoked_at IS NULL
+         RETURNING *`,
+        [id, payload.tokenPrefix, payload.tokenHash, new Date(payload.enrolledAt)]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error redeeming customer display:', error);
+      throw new DatabaseError('Failed to redeem customer display');
+    }
+  }
+
+  async setCustomerDisplayTouch(id: string, isTouch: boolean): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE customer_displays SET is_touch = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING *',
+        [id, isTouch]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error updating customer display:', error);
+      throw new DatabaseError('Failed to update customer display');
+    }
+  }
+
+  /** Guarded on `revoked_at IS NULL` so revoking twice is a no-op. */
+  async revokeCustomerDisplay(id: string, revokedBy: string | null): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE customer_displays SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING *',
+        [id, revokedBy]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error revoking customer display:', error);
+      throw new DatabaseError('Failed to revoke customer display');
     }
   }
 
