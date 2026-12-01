@@ -2,6 +2,7 @@ import config from './config';
 import logger from './utils/logger';
 import db from './services/database';
 import { verifyStorage } from './storage';
+import { assertAppRoleIsSafe } from './services/dbSelfCheck';
 import app from './app';
 import { warnIfCredentialsUnprotected } from './services/credentialCrypto';
 
@@ -28,6 +29,9 @@ const startServer = async () => {
     }
 
     logger.info('✅ Database connection successful');
+
+    // Refuses to start when DB_USER is a superuser, bypasses RLS, or owns anything.
+    await assertAppRoleIsSafe();
 
     // Before the port opens, not on the first upload: a bucket that does not
     // exist or a volume mounted read-only is a configuration mistake, and the

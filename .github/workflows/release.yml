@@ -52,8 +52,13 @@ jobs:
       DB_HOST: localhost
       DB_PORT: 5432
       DB_NAME: stewardpos_test
-      DB_USER: postgres
-      DB_PASSWORD: postgres
+      # Tests run as the unprivileged app role; the migrator runs as the owner and creates it.
+      DB_USER: stewardpos_app
+      DB_PASSWORD: ci_app_password
+      DB_OWNER_USER: postgres
+      DB_OWNER_PASSWORD: postgres
+      DB_SYSTEM_USER: stewardpos_system
+      DB_SYSTEM_PASSWORD: ci_system_password
       JWT_SECRET: test-secret-min-32-characters-long-for-ci
     steps:
       - uses: actions/checkout@v4

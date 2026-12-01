@@ -20,8 +20,9 @@ if [ "$DB_ADAPTER" = "postgres" ]; then
       host: process.env.DB_HOST || 'postgres',
       port: parseInt(process.env.DB_PORT || '5432'),
       database: process.env.DB_NAME || 'stewardpos',
-      user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD,
+      // The owner: the app role may not exist yet on a first start, and this container migrates as it.
+      user: process.env.DB_OWNER_USER,
+      password: process.env.DB_OWNER_PASSWORD,
     });
     pool.query('SELECT 1')
       .then(() => {
@@ -40,7 +41,7 @@ if [ "$DB_ADAPTER" = "postgres" ]; then
     # slow boot. Five minutes is longer than any cold Postgres start.
     if [ "$attempt" -ge 150 ]; then
       echo "❌ PostgreSQL did not become reachable after 5 minutes."
-      echo "   Check DB_HOST, DB_NAME, DB_USER and DB_PASSWORD, and that the database container is healthy."
+      echo "   Check DB_HOST, DB_NAME, DB_OWNER_USER and DB_OWNER_PASSWORD, and that the database container is healthy."
       exit 1
     fi
     sleep 2
@@ -48,7 +49,8 @@ if [ "$DB_ADAPTER" = "postgres" ]; then
   echo "✅ PostgreSQL is ready"
 fi
 
-# Run migrations.
+# Run migrations, as the database owner (DB_OWNER_USER). The same step creates the app and system
+# roles and re-applies their grants, so the server below can connect as a role that owns nothing.
 #
 # A failure here is fatal, and that is a deliberate change: this used to print
 # "Migration failed, but continuing..." and start the server anyway. The server
@@ -88,5 +90,13 @@ if [ "$AUTO_SEED" = "true" ]; then
   fi
 fi
 
+# The owner credentials did their job above (migrate, seed). The server runs as the app role and
+# does not need them, so they are removed from its environment: a compromised server then cannot
+# alter the schema or truncate tables. The demo's reset button is the one thing that does need
+# them, so a demo stack opts in explicitly with DEMO_KEEP_OWNER_CREDENTIALS=true.
 echo "🚀 Starting server..."
-exec node dist/server.js
+if [ "$DEMO_KEEP_OWNER_CREDENTIALS" = "true" ]; then
+  echo "⚠️  DEMO_KEEP_OWNER_CREDENTIALS is set; the server keeps the database owner's credentials."
+  exec node dist/server.js
+fi
+exec env -u DB_OWNER_USER -u DB_OWNER_PASSWORD node dist/server.js

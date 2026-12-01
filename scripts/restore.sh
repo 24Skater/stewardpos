@@ -69,6 +69,9 @@ fi
 echo "⏸  Stopping the backend so nothing writes during the restore..."
 compose stop backend >/dev/null 2>&1 || true
 
+# Runs as the database OWNER (POSTGRES_USER): the dump DROPs and recreates tables, which the app
+# role cannot do. The dump carries no grants (backup.sh uses --no-acl); the backend re-creates the
+# app and system roles and their grants on its next start, when it migrates.
 echo "📥 Restoring the database..."
 gunzip -c "${SOURCE}/database.sql.gz" \
   | compose exec -T postgres psql --username "$DB_USER" --dbname "$DB_NAME" --quiet

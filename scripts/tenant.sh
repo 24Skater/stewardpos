@@ -158,7 +158,11 @@ cmd_new() {
     echo
     echo "POSTGRES_DB=stewardpos"
     echo "POSTGRES_USER=stewardpos_user"
+    echo "# POSTGRES_USER/PASSWORD are the database OWNER: it runs migrations and backups."
     echo "POSTGRES_PASSWORD=$(generate_secret)"
+    echo "# The app connects as a separate role that owns nothing; the backend creates it on start."
+    echo "DB_APP_PASSWORD=$(generate_secret)"
+    echo "DB_SYSTEM_PASSWORD=$(generate_secret)"
     echo
     echo "# Signs this customer's session tokens. Rotating it signs everyone out:"
     echo "#   ./scripts/tenant.sh rotate-jwt $slug"
@@ -358,7 +362,8 @@ cmd_backup() {
     db_user="${db_user:-stewardpos_user}"
     db_name="${db_name:-stewardpos}"
 
-    tc "$slug" exec -T postgres pg_dump -U "$db_user" "$db_name" | gzip > "$dest/database.sql.gz"
+    # db_user is the owner; --no-acl because the app/system roles are recreated by the backend on start.
+    tc "$slug" exec -T postgres pg_dump --no-acl -U "$db_user" "$db_name" | gzip > "$dest/database.sql.gz"
     tc "$slug" exec -T backend tar czf - -C /app uploads > "$dest/uploads.tar.gz" 2>/dev/null || true
     cp "$(tenant_env "$slug")" "$dest/env.txt"
     chmod 600 "$dest/env.txt"

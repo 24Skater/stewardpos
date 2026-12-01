@@ -5,12 +5,15 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const seed = vi.fn();
 const close = vi.fn();
-const poolQuery = vi.fn();
 const sqliteExec = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getDisplayState: async () => null, pool: { query: poolQuery }, db: { exec: sqliteExec } }) },
+  default: { getAdapter: () => ({ getUserByEmail, getDisplayState: async () => null, db: { exec: sqliteExec } }) },
 }));
+
+// The TRUNCATEs run as the database owner; their order is asserted in ownerDb.test.ts.
+const resetDemoData = vi.fn();
+vi.mock('../../../services/ownerDb', () => ({ resetDemoData: () => resetDemoData() }));
 
 vi.mock('../../../services/seeder', () => ({
   Seeder: class {
@@ -90,20 +93,10 @@ describe('POST /api/admin/reset-database', () => {
 
   it('proceeds in development with the confirmation', async () => {
     (config as { nodeEnv: string }).nodeEnv = 'development';
-
-    const response = await request(app)
-      .post('/api/admin/reset-database')
-      .set('Authorization', `Bearer ${token()}`)
-      .send({ confirm: 'RESET' });
-
-    expect(response.status).toBe(200);
-    expect(seed).toHaveBeenCalled();
-  });
-
-  it('empties the invoice tables before orders so no invoice keeps payments it lost', async () => {
-    (config as { nodeEnv: string }).nodeEnv = 'development';
-    const original = config.database.adapter;
+    // Own configuration, not whatever the environment happens to hold.
+    const original = { ...config.database };
     config.database.adapter = 'postgres';
+    config.database.ownerUser = 'shop_owner';
     try {
       const response = await request(app)
         .post('/api/admin/reset-database')
@@ -111,27 +104,47 @@ describe('POST /api/admin/reset-database', () => {
         .send({ confirm: 'RESET' });
 
       expect(response.status).toBe(200);
-      const statements = poolQuery.mock.calls.map((call) => String(call[0]));
-      const invoices = statements.findIndex((s) => s.includes('invoice_payments') && s.includes('invoice_counters'));
-      const orders = statements.findIndex((s) => s.includes('TRUNCATE TABLE orders'));
-      expect(invoices).toBeGreaterThanOrEqual(0);
-      expect(invoices).toBeLessThan(orders);
+      expect(seed).toHaveBeenCalled();
     } finally {
-      config.database.adapter = original;
+      Object.assign(config.database, original);
     }
   });
 
-  it('removes paired displays and their stored sales on Postgres', async () => {
+  it('resets through the owner-role service on Postgres, before reseeding', async () => {
     (config as { nodeEnv: string }).nodeEnv = 'development';
-    const original = config.database.adapter;
+    const original = { ...config.database };
     config.database.adapter = 'postgres';
+    config.database.ownerUser = 'shop_owner';
     try {
-      await request(app).post('/api/admin/reset-database').set('Authorization', `Bearer ${token()}`).send({ confirm: 'RESET' });
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
 
-      const statements = poolQuery.mock.calls.map((call) => String(call[0]));
-      expect(statements.some((s) => s.includes('TRUNCATE') && s.includes('display_states') && s.includes('customer_displays'))).toBe(true);
+      expect(response.status).toBe(200);
+      expect(resetDemoData).toHaveBeenCalledTimes(1);
+      expect(resetDemoData.mock.invocationCallOrder[0]).toBeLessThan(seed.mock.invocationCallOrder[0]);
     } finally {
-      config.database.adapter = original;
+      Object.assign(config.database, original);
+    }
+  });
+
+  it('refuses with a clear message when the server has no owner credentials', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = { ...config.database };
+    config.database.adapter = 'postgres';
+    config.database.ownerUser = undefined;
+    try {
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error).toMatch(/DEMO_KEEP_OWNER_CREDENTIALS/);
+      expect(resetDemoData).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(config.database, original);
     }
   });
 

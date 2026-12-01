@@ -32,6 +32,54 @@ You are looking for `Running database migrations`, then either
 `No new migrations to apply` or a line per migration applied, and then
 `Starting server`.
 
+## Upgrading from a version without database roles
+
+Older installs connected to Postgres as one all-powerful user. The backend now
+connects as an **app role** that owns nothing and cannot change the schema, and
+runs migrations as the **owner** (your existing `POSTGRES_USER`). A third
+**system role** is created for later use. The backend refuses to start if the
+owner and app users are the same.
+
+Before step 3, add two passwords to `.env`, each different from
+`POSTGRES_PASSWORD` and from each other:
+
+```bash
+openssl rand -base64 32   # DB_APP_PASSWORD
+openssl rand -base64 32   # DB_SYSTEM_PASSWORD
+```
+
+With Postgres, `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` must all be
+set (the backend no longer falls back to the driver's defaults), and
+`DB_SYSTEM_USER` / `DB_SYSTEM_PASSWORD` must stay set on the running server: the
+first-run check reads through the system role and answers 503 without it. At
+start the backend also refuses a `DB_USER` that is a superuser, bypasses
+row-level security, belongs to another role or owns anything.
+
+Then `up -d --build` as usual. The entrypoint's migrate step runs once as the
+owner, creates both roles, grants them access to every table, and the server
+starts as the app role. Nothing in your data changes, and the owner's password
+does not change. Anything you run by hand against the database (reports,
+`psql`) should use the owner (`POSTGRES_USER`) from now on.
+
+Managed Postgres or your own compose file: set `DB_USER` and `DB_PASSWORD` to a
+new app role, `DB_OWNER_USER` and `DB_OWNER_PASSWORD` to your existing
+administrative user, and `DB_SYSTEM_USER` and `DB_SYSTEM_PASSWORD` to a third
+name. The owner needs superuser-equivalent rights: `CREATEROLE` to create the
+two roles, and permission to grant `BYPASSRLS`, which Postgres only lets a
+superuser do. The bundled Postgres container's user is a superuser, so the
+Compose stacks need nothing more.
+
+**Managed Postgres (RDS, Cloud SQL and similar).** The administrative user these
+services hand you is usually not a true superuser (RDS's `rds_superuser`, Cloud
+SQL's `cloudsqlsuperuser`), and some providers refuse `BYPASSRLS` altogether.
+If the migrate step fails creating a role, create the app and system roles
+yourself with the attributes in `docs/guides/deploy-alternatives.md`; the
+migrator then only re-applies grants, and the owner needs just ownership of the
+tables. The migrator also refuses an existing app or system role that belongs
+to another role or owns anything, so pick fresh names rather than reusing a
+privileged user. Passwords are sent to Postgres as SCRAM-SHA-256 verifiers, not
+plaintext.
+
 ## Verifying
 
 ```bash

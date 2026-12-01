@@ -136,8 +136,14 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${POSTGRES_DB:-stewardpos}
-      DB_USER: ${POSTGRES_USER:-stewardpos_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      # Owner (the Postgres container's user) runs migrations; the app runs as a role that owns nothing
+      # and cannot alter the schema. The migrator creates the app and system roles on every start.
+      DB_USER: ${DB_APP_USER:-stewardpos_app}
+      DB_PASSWORD: ${DB_APP_PASSWORD:?DB_APP_PASSWORD must be set}
+      DB_OWNER_USER: ${POSTGRES_USER:-stewardpos_user}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      DB_SYSTEM_USER: ${DB_SYSTEM_USER:-stewardpos_system}
+      DB_SYSTEM_PASSWORD: ${DB_SYSTEM_PASSWORD:?DB_SYSTEM_PASSWORD must be set}
 
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set to a value you generated}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}

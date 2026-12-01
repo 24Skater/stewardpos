@@ -1,3 +1,4 @@
+import { Pool } from 'pg';
 import { PostgresAdapter } from '../../PostgresAdapter';
 
 /**
@@ -39,7 +40,11 @@ function assertTestDatabase(name: string | undefined): asserts name is string {
 
 export interface Harness {
   adapter: PostgresAdapter;
-  /** Direct SQL, for arranging state the adapter has no method to create. */
+  /**
+   * Direct SQL, for arranging state the adapter has no method to create. Runs as the database OWNER:
+   * the adapter itself connects as the unprivileged app role, so arranging through its pool would hide
+   * a missing grant and could not TRUNCATE or alter anything.
+   */
   query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
   close: () => Promise<void>;
 }
@@ -55,25 +60,34 @@ export async function connect(): Promise<Harness> {
   const name = process.env.DB_NAME;
   assertTestDatabase(name);
 
-  const adapter = new PostgresAdapter({
+  const connection = {
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT ?? 5432),
     database: name,
-    user: process.env.DB_USER ?? 'postgres',
-    password: process.env.DB_PASSWORD ?? 'postgres',
+  };
+  // The adapter is the system under test, so it gets exactly the privileges production gives it.
+  const adapter = new PostgresAdapter({
+    ...connection,
+    user: process.env.DB_USER ?? 'stewardpos_app',
+    password: process.env.DB_PASSWORD ?? 'stewardpos_app',
   });
-
-  const pool = (adapter as unknown as { pool: { query: Harness['query']; end: () => Promise<void> } })
-    .pool;
+  const pool = new Pool({
+    ...connection,
+    user: process.env.DB_OWNER_USER ?? 'postgres',
+    password: process.env.DB_OWNER_PASSWORD ?? 'postgres',
+  });
 
   // Fail here rather than inside the first test, so an unreachable database
   // reads as "no database" rather than as a broken query.
   await pool.query('SELECT 1');
+  await adapter.testConnection();
 
   return {
     adapter,
     query: (text, params) => pool.query(text, params),
-    close: () => pool.end(),
+    close: async () => {
+      await Promise.all([pool.end(), adapter.close()]);
+    },
   };
 }
 

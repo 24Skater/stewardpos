@@ -82,6 +82,8 @@ placeholders into something that merely looks random:
 ```bash
 openssl rand -base64 32   # JWT_SECRET
 openssl rand -base64 32   # POSTGRES_PASSWORD
+openssl rand -base64 32   # DB_APP_PASSWORD
+openssl rand -base64 32   # DB_SYSTEM_PASSWORD
 openssl rand -base64 32   # S3_SECRET_ACCESS_KEY
 ```
 
@@ -92,8 +94,21 @@ Then edit `.env` and set:
 | `DOMAIN` | `pos.yourchurch.org` — no `https://`, no trailing slash |
 | `ACME_EMAIL` | A mailbox someone reads; it gets certificate-expiry warnings |
 | `JWT_SECRET` | The first generated value |
-| `POSTGRES_PASSWORD` | The second |
-| `S3_SECRET_ACCESS_KEY` | The third |
+| `POSTGRES_PASSWORD` | The second: the database owner, which runs migrations and backups |
+| `DB_APP_PASSWORD` | The third: the role the app connects as. It owns nothing and cannot change the schema |
+| `DB_SYSTEM_PASSWORD` | The fourth: a second role, created now and used by later releases |
+| `S3_SECRET_ACCESS_KEY` | The fifth |
+
+The backend creates the app and system roles itself on every start, so there is
+nothing to set up in Postgres by hand.
+
+**What the running server holds.** The container migrates as the owner, then
+starts the server with the owner's credentials removed from its environment. A
+compromised server therefore holds only the app role: it can read and write rows
+but cannot alter the schema or truncate tables. The one exception is the demo
+stack, whose reset button needs `TRUNCATE`; `docker-compose.demo.yml` sets
+`DEMO_KEEP_OWNER_CREDENTIALS=true` to keep them. Never set that on a production
+install, where the reset is refused anyway.
 
 ```bash
 chmod 600 .env
@@ -125,6 +140,12 @@ Open `https://pos.yourchurch.org`.
 The **setup wizard** runs on first visit. It creates your organisation, your
 first administrator, the default roles and the store settings, and then locks
 itself — it cannot be re-run to create a second admin.
+
+The wizard does not ask for database details and refuses any it is sent
+(HTTP 400). It sets up the database the server is already configured for through
+the `DB_*` variables in `.env`, listed above. To use a different database,
+change those and restart; the container migrates it on start. If the database is
+unreachable when you open the wizard it answers 503 rather than offering setup.
 
 Use a real email address and a real password. There is no demo account on a
 production install; the seed that creates one refuses to run when

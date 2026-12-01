@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { assertProductionSecrets } from './secrets';
+import { assertDistinctDbRoles } from './dbRoles';
 
 // Load environment variables
 dotenv.config();
@@ -20,6 +21,12 @@ const configSchema = z.object({
     name: z.string().optional(),
     user: z.string().optional(),
     password: z.string().optional(),
+    // The owner runs migrations, the seeder and the demo reset; `user` is the unprivileged app role
+    // and `systemUser` is the BYPASSRLS role that T-48's narrow system path will use.
+    ownerUser: z.string().optional(),
+    ownerPassword: z.string().optional(),
+    systemUser: z.string().optional(),
+    systemPassword: z.string().optional(),
     filename: z.string().optional(),
   }),
 
@@ -208,6 +215,10 @@ function buildConfig(): AppConfig {
       name: process.env.DB_NAME,
       user: process.env.DB_USER,
       password: process.env.DB_PASSWORD,
+      ownerUser: process.env.DB_OWNER_USER,
+      ownerPassword: process.env.DB_OWNER_PASSWORD,
+      systemUser: process.env.DB_SYSTEM_USER,
+      systemPassword: process.env.DB_SYSTEM_PASSWORD,
       filename: process.env.DB_FILENAME,
     },
 
@@ -278,6 +289,7 @@ let config: AppConfig;
 try {
   const rawConfig = buildConfig();
   config = configSchema.parse(rawConfig);
+  assertDistinctDbRoles(config.database);
 
   // After the shape is valid, before anything uses it: a production install must
   // not be running on the secrets this repository publishes. The length check

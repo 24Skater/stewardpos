@@ -100,8 +100,17 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_NAME: ${DB_NAME:-stewardpos}
-      DB_USER: ${DB_USER:-stewardpos_user}
-      DB_PASSWORD: ${DB_PASSWORD:-demo_password_123}
+      # Owner (the Postgres container's user) migrates and resets the demo; the app runs as a role that
+      # owns nothing. The migrator creates the app and system roles from these passwords.
+      DB_USER: ${DB_APP_USER:-stewardpos_app}
+      DB_PASSWORD: ${DB_APP_PASSWORD:-demo_app_password_123}
+      DB_OWNER_USER: ${POSTGRES_USER:-stewardpos_user}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:-demo_password_123}
+      # The demo's reset button TRUNCATEs tables, which only the owner may do, so the demo alone keeps
+      # the owner's credentials in the running server. Every other stack drops them after migrating.
+      DEMO_KEEP_OWNER_CREDENTIALS: "true"
+      DB_SYSTEM_USER: ${DB_SYSTEM_USER:-stewardpos_system}
+      DB_SYSTEM_PASSWORD: ${DB_SYSTEM_PASSWORD:-demo_system_password_123}
       
       # JWT
       JWT_SECRET: ${JWT_SECRET:-demo_jwt_secret_min_32_characters_long_change_me}

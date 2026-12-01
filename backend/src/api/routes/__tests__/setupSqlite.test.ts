@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 
 /**
- * The setup wizard on a SQLite install, and its connection test.
+ * The setup wizard on a SQLite install.
  *
  * The SQLite native binding does not build everywhere, so the adapter's `db`
  * handle is a fake that follows better-sqlite3's contract: `run()` returns
@@ -16,9 +16,16 @@ const sqlite = vi.hoisted(() => ({
   usersTableExists: true,
   adminCount: 0,
   emailTaken: false,
+  countThrows: false,
+  /** Admin count answers: first the guard's read, then the re-check inside the transaction. */
+  countSequence: undefined as number[] | undefined,
+  execs: [] as string[],
 }));
 
 const fakeDb = {
+  exec: (sql: string) => {
+    sqlite.execs.push(sql);
+  },
   prepare: (sql: string) => ({
     get: (...args: unknown[]) => {
       if (/RETURNING id/.test(sql)) {
@@ -27,7 +34,10 @@ const fakeDb = {
         return conflict ? undefined : { id: `hex-${sqlite.runs.length}` };
       }
       if (/sqlite_master/.test(sql)) return sqlite.usersTableExists ? { name: 'users' } : undefined;
-      if (/COUNT\(\*\)/.test(sql)) return { count: sqlite.adminCount };
+      if (/COUNT\(\*\)/.test(sql)) {
+        if (sqlite.countThrows) throw new Error('database is locked');
+        return { count: sqlite.countSequence ? (sqlite.countSequence.shift() ?? 1) : sqlite.adminCount };
+      }
       if (/SELECT id FROM roles/.test(sql)) return sqlite.adminRole;
       return undefined;
     },
@@ -41,8 +51,6 @@ const fakeDb = {
 
 const reset = vi.fn();
 const runMigrations = vi.fn();
-const poolQuery = vi.fn();
-const sqliteOpen = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: { getAdapter: () => ({ db: fakeDb }), reset },
@@ -59,23 +67,6 @@ vi.mock('../../../services/seeder', () => ({
     close = vi.fn();
   },
 }));
-vi.mock('pg', () => ({
-  Pool: class {
-    query = poolQuery;
-    end = vi.fn();
-  },
-}));
-vi.mock('better-sqlite3', () => ({
-  default: class {
-    constructor(filename: string) {
-      sqliteOpen(filename);
-    }
-    prepare() {
-      return { get: () => ({ 1: 1 }) };
-    }
-    close() {}
-  },
-}));
 
 const { default: app } = await import('../../../app');
 const { default: config } = await import('../../../config');
@@ -84,7 +75,7 @@ const original = { ...config.database };
 
 const SETUP = {
   adminUser: { name: 'Owner', email: 'owner@shop.test', password: 'CorrectHorse1!' },
-  database: { adapter: 'sqlite' as const, filename: './data/shop.db' },
+  database: { adapter: 'sqlite' as const },
   auth: { methods: ['local' as const] },
   environment: 'production' as const,
   demoMode: false,
@@ -100,6 +91,9 @@ beforeEach(() => {
   sqlite.usersTableExists = true;
   sqlite.adminCount = 0;
   sqlite.emailTaken = false;
+  sqlite.countThrows = false;
+  sqlite.countSequence = undefined;
+  sqlite.execs = [];
   config.database.adapter = 'sqlite';
   runMigrations.mockResolvedValue(undefined);
 });
@@ -132,16 +126,39 @@ describe('GET /api/setup/status on SQLite', () => {
 
     expect(body.data).toMatchObject({ isInitialized: true, hasAdminUser: true, needsSetup: false });
   });
+  it('fails closed with 503 when the admin count cannot be read', async () => {
+    sqlite.countThrows = true;
+
+    const status = await request(app).get('/api/setup/status');
+    const complete = await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(status.status).toBe(503);
+    expect(complete.status).toBe(503);
+    expect(inserts('users')).toHaveLength(0);
+  });
 });
 
 describe('POST /api/setup/complete on SQLite', () => {
-  it('opens the named file to check it, creates the admin role and the admin, and links them', async () => {
+  it('creates the admin inside BEGIN IMMEDIATE and commits', async () => {
+    await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(sqlite.execs).toEqual(['BEGIN IMMEDIATE', 'COMMIT']);
+  });
+
+  it('answers 409 and rolls back when another setup created an admin after the guard passed', async () => {
+    sqlite.countSequence = [0, 1];
+
+    const response = await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(response.status).toBe(409);
+    expect(sqlite.execs).toEqual(['BEGIN IMMEDIATE', 'ROLLBACK']);
+    expect(inserts('users')).toHaveLength(0);
+  });
+  it('creates the admin role and the admin, and links them', async () => {
     const response = await request(app).post('/api/setup/complete').send(SETUP);
 
     expect(response.status).toBe(200);
-    expect(sqliteOpen).toHaveBeenCalledWith('./data/shop.db');
-    expect(config.database.filename).toBe('./data/shop.db');
-    expect(reset).toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
     expect(inserts('roles')).toHaveLength(1);
     const [email, hash, name, status] = inserts('users')[0].args as string[];
     expect({ email, name, status }).toEqual({ email: 'owner@shop.test', name: 'Owner', status: 'active' });
@@ -183,38 +200,29 @@ describe('POST /api/setup/complete on SQLite', () => {
   });
 });
 
-describe('POST /api/setup/test-database', () => {
-  beforeEach(() => {
-    sqlite.usersTableExists = false;
-  });
-
-  it('reports a reachable Postgres', async () => {
-    poolQuery.mockResolvedValue({ rows: [] });
-
-    const response = await request(app)
-      .post('/api/setup/test-database')
-      .send({ adapter: 'postgres', host: 'db', port: '5432', name: 'shop', user: 'u', password: 'p' });
-
-    expect(response.body).toEqual({ success: true, message: 'Database connection successful' });
-  });
-
-  it('reports an unreachable Postgres as a 400 with the reason', async () => {
-    poolQuery.mockRejectedValue(new Error('ECONNREFUSED'));
-
-    const response = await request(app).post('/api/setup/test-database').send({ adapter: 'postgres', host: 'db' });
+describe('setup no longer repoints the server at another database', () => {
+  it.each([
+    ['a SQLite file', { adapter: 'sqlite', filename: './data/other.db' }],
+    ['a Postgres host and credentials', { adapter: 'sqlite', host: 'db', user: 'u', password: 'p' }],
+  ])('rejects %s with a pointer to the DB_* variables', async (_label, database) => {
+    const response = await request(app).post('/api/setup/complete').send({ ...SETUP, database });
 
     expect(response.status).toBe(400);
-    expect(response.body.error).toBe('Database connection failed: ECONNREFUSED');
+    expect(response.body.error).toMatch(/DB_\* variables/);
+    expect(runMigrations).not.toHaveBeenCalled();
+    expect(inserts('users')).toHaveLength(0);
   });
 
-  it('opens a SQLite file, defaulting the path', async () => {
-    const response = await request(app).post('/api/setup/test-database').send({ adapter: 'sqlite' });
+  it('rejects an adapter that differs from the server’s own DB_ADAPTER', async () => {
+    const response = await request(app)
+      .post('/api/setup/complete')
+      .send({ ...SETUP, database: { adapter: 'postgres' } });
 
-    expect(response.body.success).toBe(true);
-    expect(sqliteOpen).toHaveBeenCalledWith('./data/stewardpos.db');
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/DB_ADAPTER/);
   });
 
-  it('rejects an unknown adapter', async () => {
-    expect((await request(app).post('/api/setup/test-database').send({ adapter: 'mysql' })).status).toBe(400);
+  it('no longer offers a connection test', async () => {
+    expect((await request(app).post('/api/setup/test-database').send({ adapter: 'sqlite' })).status).toBe(404);
   });
 });
