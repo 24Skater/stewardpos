@@ -18,7 +18,7 @@ import {
   type DueDelivery,
 } from '../webhookDelivery';
 import { startJob } from '../jobs';
-import { EVENT_CATALOG, enqueueEvent } from '../outbox';
+import { EVENT_CATALOG, enqueueEvent, withOrderCreatedData, type OrderCreatedData } from '../outbox';
 
 function due(attempts: number): DueDelivery {
   return {
@@ -135,5 +135,25 @@ describe('enqueueEvent', () => {
     expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['loyalty.earned', 'loyalty.redeemed', 'timeclock.clocked_in', 'timeclock.clocked_out']));
     expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['purchase_order.sent', 'purchase_order.received']));
     expect(Object.keys(EVENT_CATALOG)).toHaveLength(16);
+  });
+
+  it('withOrderCreatedData adds the kitchen and store fields and keeps the order fields', () => {
+    const data: OrderCreatedData = withOrderCreatedData({
+      id: 'o1', total: 20, externalSource: 'shop', externalId: 'A-1', fulfillmentStatus: 'SUBMITTED',
+      pickupCode: 'K7M2QX', paid: false, customerName: 'Ada',
+      items: [
+        { nameSnapshot: 'Tee', quantity: 1, notes: '', lineTotal: 20, modifiers: [{ name: 'Gift wrap' }] },
+      ],
+    });
+    expect(data).toMatchObject({
+      orderId: 'o1', total: 20, source: 'shop', pickupCode: 'K7M2QX', paid: false, customer: { name: 'Ada' },
+    });
+    expect(data.lines).toEqual([{ name: 'Tee', quantity: 1, modifiers: [{ name: 'Gift wrap' }], note: null, lineTotal: 20 }]);
+  });
+
+  it('withOrderCreatedData defaults a register sale to source pos, paid, and no lines when items are absent', () => {
+    expect(withOrderCreatedData({ id: 'o2' })).toMatchObject({
+      source: 'pos', externalSource: null, pickupCode: null, paid: true, customer: { name: null }, lines: [],
+    });
   });
 });

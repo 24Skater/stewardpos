@@ -122,6 +122,7 @@ import {
   type OrderTaxLineInput,
 } from './types';
 import { toCents } from '../../services/pricing';
+import { withOrderCreatedData } from '../../services/outbox';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
 import type {
   DeliveryMark,
@@ -2061,7 +2062,7 @@ export class PostgresAdapter {
         giftCardsRedeemed,
         giftCardsIssued,
       };
-      await insertOutboxEvent(client, 'order.created', created);
+      await insertOutboxEvent(client, 'order.created', withOrderCreatedData(created));
 
       await client.query('COMMIT');
 
