@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import { ValidationError } from './errors';
+
+/** A Zod failure is the caller's mistake: report it as a 400, not a 500. */
+export function asValidationError(error: unknown): unknown {
+  if (error instanceof z.ZodError) {
+    return new ValidationError(error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', '));
+  }
+  return error;
+}
 
 /**
  * `schema.partial()` for update bodies, minus the create schema's defaults.

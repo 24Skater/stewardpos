@@ -37,6 +37,7 @@ export type AuditEntity =
   | 'location'
   | 'register'
   | 'register_credential'
+  | 'customer_display'
   | 'register_shift'
   | 'register_override'
   | 'time_entry'

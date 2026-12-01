@@ -94,3 +94,6 @@ export const USE_PIN_AT_TILL = 'USE_PIN_AT_TILL';
  * actively misleading advice to somebody who just typed the right one.
  */
 export const ACCOUNT_LOCKED = 'ACCOUNT_LOCKED';
+
+/** A customer display's `X-Display-Token` is missing, unknown, or revoked. */
+export const DISPLAY_TOKEN_INVALID = 'DISPLAY_TOKEN_INVALID';

@@ -11,6 +11,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Customer-facing display (needs `features.customerDisplay`): a second screen paired to a register with its own revocable token, showing the server-priced sale over a live stream, and on touch screens a tip choice the server validates. Admin pairs, switches touch and revokes from Registers. See `docs/guides/customer-display.md`.
 - Time clock screens (needs `features.timeClock`): clock in, clock out and breaks from the register lock screen with the PIN pad, an Admin Time Clock page with hours by person (weekly overtime), by event and volunteer, supervised edits with a reason, and a client-side CSV export that neutralises formula cells. See `docs/guides/time-clock.md`.
 - Loyalty screens (feature `loyalty`): a Loyalty admin screen for the program rules and tiers (`/admin/loyalty`, `discounts.write`), points, tier and a Redeem box on the register once a customer is picked (internal provider only; the discount shown is the server's quote, and a lost race at checkout drops the redemption), a Loyalty points line in the cart, the customer sent with each sale so it earns, and a member id field on the customer form for the external provider. See `docs/guides/loyalty.md`.
 - Purchase order and vendor screens, suggested purchase orders from low stock, purchase order PDF and email, and a margin by product report (no recorded cost shows as unknown).

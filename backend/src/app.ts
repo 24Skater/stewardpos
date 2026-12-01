@@ -41,6 +41,8 @@ import setupRoutes from './api/routes/setup';
 import terminalRoutes from './api/routes/terminal';
 import locationsRoutes from './api/routes/locations';
 import registersRoutes from './api/routes/registers';
+import registerDisplaysRoutes from './api/routes/registerDisplays';
+import displayRoutes from './api/routes/display';
 
 /**
  * Builds the Express application.
@@ -98,6 +100,7 @@ app.use(cors({
     'Authorization',
     'X-Register-Id',
     'X-Register-Token',
+    'X-Display-Token',
     'X-Override-Token',
     'X-Api-Key',
   ],
@@ -161,6 +164,8 @@ const pairLimiter = rateLimit({
   legacyHeaders: false,
 });
 app.use('/api/registers/pair', pairLimiter);
+// A display pairing code is guessed the same way, so it gets the same budget on its own path.
+app.use('/api/display/pair', pairLimiter);
 
 /**
  * Stripe webhooks, mounted ahead of the JSON parser.
@@ -253,7 +258,9 @@ app.use('/api/admin/modifiers', modifierRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/terminal', terminalRoutes);
 app.use('/api/locations', locationsRoutes);
+app.use('/api/registers', registerDisplaysRoutes);
 app.use('/api/registers', registersRoutes);
+app.use('/api/display', displayRoutes);
 app.use('/api/quick-keys', quickKeysRoutes);
 
 // 404 handler

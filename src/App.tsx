@@ -25,6 +25,7 @@ import Login from "./pages/Login";
 
 const Setup = lazy(() => import("./pages/Setup"));
 const PairRegister = lazy(() => import("./pages/PairRegister"));
+const CustomerDisplay = lazy(() => import("./pages/CustomerDisplay"));
 const Inventory = lazy(() => import("./pages/Inventory"));
 const Settings = lazy(() => import("./pages/Settings"));
 const ServicesPos = lazy(() => import("./pages/ServicesPos"));
@@ -88,6 +89,8 @@ const App = () => (
               <Route path="/login" element={<Login />} />
               {/* No RequireAuth: the device has no user session when it pairs — see PairRegister.tsx. */}
               <Route path="/pair" element={<PairRegister />} />
+              {/* No RequireAuth: a display holds its own token and no user session — see CustomerDisplay.tsx. */}
+              <Route path="/display" element={<CustomerDisplay />} />
               <Route path="/" element={<RequireTill><POS /></RequireTill>} />
               <Route path="/pos" element={<RequireTill><POS /></RequireTill>} />
               <Route path="/inventory" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><Inventory /></RequireAuth>} />
