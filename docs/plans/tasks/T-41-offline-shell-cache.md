@@ -9,3 +9,6 @@ Tier: sonnet. Review: Y (offline). Branch: feat/T-41-offline-shell. Depends: T-0
 
 ## Tests
 Cache refresh replaces stale version; shell loads with network off (Playwright, `context.setOffline(true)`).
+
+## Tenancy (V11-TENANCY.md finding 26)
+- Key the IndexedDB stores by `orgId` and user. Clear them on logout and whenever the signed-in org changes.

@@ -10,3 +10,8 @@ Tier: sonnet. Review: Y (recurring billing). Branch: feat/T-36-memberships. Depe
 
 ## Tests
 Running the job twice creates one invoice; pause skips; dunning schedule; cancel stops renewal.
+
+## Tenancy (V11-TENANCY.md finding 21)
+- Also depends on T-57 and T-55. `runRenewals` runs as `startJob(..., () => forEachOrg('membership-renewals', runRenewals, { requires: 'active' }))`. It never reads across orgs.
+- Every new table uses the context `org_id` default (STANDARDS 5). The migration takes the next free number at merge time; "046" above is stale, and 058 is taken by T-52.
+- Each org computes `next_renewal_at` and the -3/0/+3/+7 reminder days in its own `settings.timezone`, as `storeToday` does (`services/invoices.ts`).

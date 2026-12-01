@@ -20,6 +20,7 @@ Foundations first, as hinted. Changes: T-08 (ReceiptDialog fakes "sent") goes fi
 11. Memberships: T-36 -> {T-37, T-38}
 12. Accounting: T-39 -> T-40
 13. Offline: T-41 -> T-42 -> T-43
+14. Tenancy follow-ups (after T-51 and T-52 merge): {T-53, T-54, T-57} -> T-55 -> T-56. T-57 goes before T-36, T-38 and T-40.
 
 ## Tasks
 
@@ -62,17 +63,30 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-33 | Inbound order endpoint | sonnet | M | T-02, T-11 | Y |
 | T-34 | Pickup screen | sonnet | M | T-33, T-07 | N |
 | T-35 | order.created shape, kitchen and e-commerce notes | haiku | S | T-02 | N |
-| T-36 | Memberships, renewal job (manual pay) | sonnet | L | T-23, T-05 | Y |
+| T-36 | Memberships, renewal job (manual pay) | sonnet | L | T-23, T-05, T-55, T-57 | Y |
 | T-37 | Membership benefits at the register | sonnet | M | T-36 | Y |
-| T-38 | Card renewals via RecurringPort (Stripe) | sonnet | M | T-36, T-04 | Y |
+| T-38 | Card renewals via RecurringPort (Stripe) | sonnet | M | T-36, T-04, T-51, T-57 | Y |
 | T-39 | Accounting port, mapping, journal CSV | sonnet | L | T-13, T-14, T-21, T-23 | Y |
-| T-40 | QuickBooks Online adapter | sonnet | L | T-39 | Y |
+| T-40 | QuickBooks Online adapter | sonnet | L | T-39, T-51, T-52, T-57 | Y |
 | T-41 | Offline 1: PWA shell, catalog cache | sonnet | M | T-01 | Y |
 | T-42 | Offline 2: queued sales, re-pricing | sonnet | L | T-41 | Y |
 | T-43 | Offline 3: sync state, close gate, e2e | sonnet | M | T-42 | Y |
 | T-44 | Money to cents: catalog, orders, payments | sonnet | L | - | Y |
 | T-45 | Money to cents: returns, store credit, drawer | sonnet | M | T-44 | Y |
 | T-46 | Money to cents: quotes, discounts, archive | sonnet | M | T-44 | Y |
+| T-53 | Display stream cap and access re-check | sonnet | S | T-52 | Y |
+| T-54 | Hosted guards: TRUST_PROXY, legacy webhook path | sonnet | S | T-51, T-52 | Y |
+| T-55 | Tenant mail when hosted (owner decision first) | sonnet | M | T-52 | Y |
+| T-56 | First admin by one-time invite link | sonnet | M | T-52, T-55 | Y |
+| T-57 | Jobs honour the org's entitlement | sonnet | S | T-52 | Y |
+
+## Multi-tenancy impact on v1.1
+
+Full review, with file:line evidence for each finding: [V11-TENANCY.md](./V11-TENANCY.md) (2026-12-01, `main` at 12c3f7b; T-51 #153 and T-52 #154 still open).
+
+- **OK (14):** every v1.1 table, job, SSE timer, webhook and email/SMS path carries the org. The catalogue test and the startup self-check enforce forced RLS on every table that has `org_id`. Invoice and PO numbers are per org. The remaining global uniques and the display hub keys are UUIDs. In T-52, READ_ONLY blocks writes in all four credential middlewares.
+- **FIX:** display streams have no per-token cap (MEDIUM, T-53; T-52 already ends them on REVOKED). IP-keyed rate limits and the gift-card lockout are shared across tenants because hosted mode does not require `TRUST_PROXY` (MEDIUM, T-54). The default-org webhook path stays open when hosted (LOW, T-54).
+- **RESPEC:** hosted tenant mail falls back to the platform's SMTP (T-55, owner decision). Admin bootstrap mails a plaintext password and depends on mail (T-56). Jobs ignore entitlements, which billing jobs must not (T-57). T-36 to T-42 each gain a "Tenancy" section: per-org jobs and timezones, `org_id` on new tables, per-org Stripe webhooks, an org-bound OAuth `state` for QuickBooks (HIGH), and offline queues keyed by org.
 
 ## Coverage
 
@@ -101,4 +115,4 @@ Tip pooling and payout; Xero, QuickBooks Desktop, bill sync; combos, bundles, we
 2. Open price: allowed only on registers an admin marks "Yard sale: allow manual prices", within product bounds, audited (T-17).
 3. Display tips: the display may send a tip choice only when tips are on and it was paired as a touch screen (T-32).
 4. Server PDFs: `pdfkit` is allowed in the backend (T-25, T-31).
-5. RLS takes the next free migration number when it lands. The multi-tenancy plan (T-47 to T-52) is [RLS.md](./RLS.md); v1.1 pauses after T-32 until T-50 merges.
+5. RLS takes the next free migration number when it lands. The multi-tenancy plan (T-47 to T-52) is [RLS.md](./RLS.md); v1.1 paused after T-32 until T-50 merged. That happened, and T-33 to T-35 have landed since. Phases 11-13 start once the tenancy follow-ups their tasks list are in.

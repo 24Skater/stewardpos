@@ -9,3 +9,7 @@ Tier: sonnet. Review: Y (offline sync and re-pricing). Branch: feat/T-42-offline
 
 ## Tests
 Replaying the same key twice creates one order; price change between sale and sync is flagged, not silently changed; card refused offline with Manual/Stripe adapters.
+
+## Tenancy (V11-TENANCY.md finding 26)
+- Each queued sale stores `orgId`. The server refuses a replay whose `orgId` differs from `req.orgId` (409) and keeps it in the queue for a manager.
+- A sync refused with 403 `SUBSCRIPTION_READ_ONLY` or `SUBSCRIPTION_REVOKED` (T-52) leaves the queue intact and shows the reason. The sale is never dropped.

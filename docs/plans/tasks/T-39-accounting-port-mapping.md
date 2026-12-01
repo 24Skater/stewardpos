@@ -13,3 +13,7 @@ Summary balances for a day with cash, card, gift card sale and redemption, tip, 
 
 ## Docs
 `docs/guides/accounting.md`.
+
+## Tenancy (V11-TENANCY.md finding 24)
+- `buildDailySummary` reads the timezone from the current org's settings; the caller never passes it.
+- Add `UNIQUE (org_id, source_kind, source_id)` on `account_mappings`. Both tables use the context `org_id` default. The migration number is taken at merge time ("047" is stale).
