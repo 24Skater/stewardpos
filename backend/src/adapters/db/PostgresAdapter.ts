@@ -83,6 +83,7 @@ import {
   type GiftCardRef,
   type NewGiftCard,
 } from './giftCardLedger';
+import { customerDisplayFromRow, type CustomerDisplay, type NewCustomerDisplay } from './customerDisplays';
 import { entriesWithBreaks, type NewTimeEntry, type TimeEntry, type TimeEntryEditInput, type TimeEntryFilter } from './timeClock';
 import {
   DbRow,
@@ -8169,6 +8170,119 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error resetting password failures:', error);
       throw new DatabaseError('Failed to reset password failures');
+    }
+  }
+
+  // ===== Customer displays (migration 053) =====
+
+  async createCustomerDisplay(input: NewCustomerDisplay): Promise<CustomerDisplay> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO customer_displays
+           (org_id, register_id, is_touch, pairing_code_prefix, pairing_code_hash, pairing_expires_at, created_by, created_at)
+         VALUES ($1, $2, $3, $4, $5, to_timestamp($6 / 1000.0), $7, to_timestamp($8 / 1000.0)) RETURNING *`,
+        [input.orgId, input.registerId, input.isTouch, input.pairingCodePrefix, input.pairingCodeHash, input.pairingExpiresAt, input.createdBy, input.nowMs]
+      );
+      return customerDisplayFromRow(result.rows[0]);
+    } catch (error) {
+      logger.error('Error creating customer display:', error);
+      throw new DatabaseError('Failed to create customer display');
+    }
+  }
+
+  /** Live (not revoked) displays of one org, optionally for one register. */
+  async listCustomerDisplays(orgId: string, registerId?: string): Promise<CustomerDisplay[]> {
+    try {
+      const params: unknown[] = [orgId];
+      let where = 'org_id = $1 AND revoked_at IS NULL';
+      if (registerId) where += ` AND register_id = $${params.push(registerId)}`;
+      const result = await this.pool.query(`SELECT * FROM customer_displays WHERE ${where} ORDER BY created_at`, params);
+      return result.rows.map(customerDisplayFromRow);
+    } catch (error) {
+      logger.error('Error listing customer displays:', error);
+      throw new DatabaseError('Failed to list customer displays');
+    }
+  }
+
+  async getCustomerDisplay(orgId: string, id: string): Promise<CustomerDisplay | null> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE org_id = $1 AND id = $2', [orgId, id]);
+      return result.rows[0] ? customerDisplayFromRow(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error getting customer display:', error);
+      throw new DatabaseError('Failed to get customer display');
+    }
+  }
+
+  /**
+   * System path (unauthenticated pairing): the caller has no org yet, so this one lookup is
+   * deliberately cross-org. Candidates only; the service compares the hash.
+   */
+  async findCustomerDisplaysByPairingPrefix(prefix: string): Promise<CustomerDisplay[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE pairing_code_prefix = $1', [prefix]);
+      return result.rows.map(customerDisplayFromRow);
+    } catch (error) {
+      logger.error('Error finding customer displays by pairing prefix:', error);
+      throw new DatabaseError('Failed to find customer display');
+    }
+  }
+
+  /** System path (display token auth): cross-org by design, like the pairing lookup above. */
+  async findCustomerDisplaysByTokenPrefix(prefix: string): Promise<CustomerDisplay[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE token_prefix = $1', [prefix]);
+      return result.rows.map(customerDisplayFromRow);
+    } catch (error) {
+      logger.error('Error finding customer displays by token prefix:', error);
+      throw new DatabaseError('Failed to find customer display');
+    }
+  }
+
+  /** Null when the code was already redeemed or revoked (a race can only mint one token). */
+  async redeemCustomerDisplay(
+    orgId: string,
+    id: string,
+    payload: { tokenPrefix: string; tokenHash: string; enrolledAtMs: number }
+  ): Promise<CustomerDisplay | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE customer_displays SET token_prefix = $3, token_hash = $4, enrolled_at = to_timestamp($5 / 1000.0)
+         WHERE org_id = $1 AND id = $2 AND enrolled_at IS NULL AND revoked_at IS NULL RETURNING *`,
+        [orgId, id, payload.tokenPrefix, payload.tokenHash, payload.enrolledAtMs]
+      );
+      return result.rows[0] ? customerDisplayFromRow(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error redeeming customer display:', error);
+      throw new DatabaseError('Failed to pair customer display');
+    }
+  }
+
+  async setCustomerDisplayTouch(orgId: string, id: string, isTouch: boolean): Promise<CustomerDisplay | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE customer_displays SET is_touch = $3 WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING *',
+        [orgId, id, isTouch]
+      );
+      return result.rows[0] ? customerDisplayFromRow(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error updating customer display:', error);
+      throw new DatabaseError('Failed to update customer display');
+    }
+  }
+
+  /** Null when it was already revoked or is not this org's. */
+  async revokeCustomerDisplay(orgId: string, id: string, revokedBy: string | null, nowMs: number): Promise<CustomerDisplay | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE customer_displays SET revoked_at = to_timestamp($4 / 1000.0), revoked_by = $3
+         WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL RETURNING *`,
+        [orgId, id, revokedBy, nowMs]
+      );
+      return result.rows[0] ? customerDisplayFromRow(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error revoking customer display:', error);
+      throw new DatabaseError('Failed to revoke customer display');
     }
   }
 

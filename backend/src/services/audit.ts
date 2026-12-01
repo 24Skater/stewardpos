@@ -22,6 +22,7 @@ export type AuditEntity =
   | 'invoice'
   | 'vendor'
   | 'purchase_order'
+  | 'customer_display'
   | 'discount'
   | 'loyalty_program'
   | 'promo_code'
