@@ -79,6 +79,8 @@ const configSchema = z.object({
      * protection exists for.
      */
     maxPairAttempts: z.coerce.number().default(10),
+    /** Inbound orders per window per API key, so one leaked or looping key cannot flood the order book. */
+    maxInboundOrders: z.coerce.number().default(300),
     /**
      * Attempts against `POST /api/registers/:id/shifts` per window per IP.
      * Successes do not count. A six-digit PIN, typed at a till any employee
@@ -236,6 +238,7 @@ function buildConfig(): AppConfig {
       maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '3000', 10),
       maxLoginAttempts: parseInt(process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS || '10', 10),
       maxPairAttempts: parseInt(process.env.RATE_LIMIT_MAX_PAIR_ATTEMPTS || '10', 10),
+      maxInboundOrders: parseInt(process.env.RATE_LIMIT_MAX_INBOUND_ORDERS || '300', 10),
       maxShiftAttempts: parseInt(process.env.RATE_LIMIT_MAX_SHIFT_ATTEMPTS || '10', 10),
       maxOverrideAttempts: parseInt(process.env.RATE_LIMIT_MAX_OVERRIDE_ATTEMPTS || '10', 10),
       maxGiftCardLookups: parseInt(process.env.RATE_LIMIT_MAX_GIFT_CARD_LOOKUPS || '60', 10),

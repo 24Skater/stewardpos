@@ -299,6 +299,30 @@ export function buildProductModifierGroups(rows: DbRow[], options: DbRow[]): Pro
   });
 }
 
+export const DUPLICATE_EXTERNAL_ORDER = 'DUPLICATE_EXTERNAL_ORDER';
+
+/** True when a driver error is the (org, source, external id) unique index refusing a second copy of an inbound order. */
+export function isDuplicateExternalOrder(error: unknown): boolean {
+  const e = error as { code?: string; constraint?: string; message?: string } | null;
+  return e?.code === '23505'
+    ? e.constraint === 'uq_orders_external'
+    : e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(e.message).includes('orders.external_id');
+}
+
+/** The columns migration 055 added to `orders`; the same shape for both adapters (SQLite stores booleans as 0/1). */
+export function mapInboundOrderFields(r: DbRow): DbRow {
+  return {
+    externalSource: r.external_source ?? null,
+    externalId: r.external_id ?? null,
+    customerName: r.customer_name ?? null,
+    fulfillmentStatus: r.fulfillment_status ?? null,
+    pickupCode: r.pickup_code ?? null,
+    paid: r.paid === undefined || r.paid === null ? true : Boolean(r.paid),
+    externalPaidCents: r.external_paid_cents == null ? null : Number(r.external_paid_cents),
+    priceMismatch: Boolean(r.price_mismatch),
+  };
+}
+
 export function mapOrderItemModifierRow(r: DbRow): OrderItemModifier {
   return { optionId: r.option_id ?? null, name: r.name, priceDelta: centsToDollars(r.price_delta_cents) };
 }

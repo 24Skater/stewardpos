@@ -188,6 +188,9 @@ import {
   buildProductModifierGroups,
   mapModifierOption,
   mapOrderItemModifierRow,
+  mapInboundOrderFields,
+  isDuplicateExternalOrder,
+  DUPLICATE_EXTERNAL_ORDER,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -305,6 +308,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     overrideByUserId: order.override_by_user_id ?? null,
     taxExemptCertificate: order.tax_exempt_certificate ?? null,
     taxExemptReason: order.tax_exempt_reason ?? null,
+    ...mapInboundOrderFields(order),
   };
 }
 
@@ -1633,8 +1637,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1659,7 +1663,16 @@ export class SQLiteAdapter {
           toCents(Number(order.tip || 0)),
           order.taxExemptCertificate ?? null,
           order.taxExemptReason ?? null,
-          Number(order.giftCardSoldCents || 0)
+          Number(order.giftCardSoldCents || 0),
+          order.orgId ?? null,
+          order.externalSource ?? null,
+          order.externalId ?? null,
+          order.customerName ?? null,
+          order.fulfillmentStatus ?? null,
+          order.pickupCode ?? null,
+          order.paid === false ? 0 : 1,
+          order.externalPaidCents ?? null,
+          order.priceMismatch === true ? 1 : 0
         );
 
       const createdOrder = this.db
@@ -1842,10 +1855,39 @@ export class SQLiteAdapter {
       return transaction()();
     } catch (error) {
       // A stock, gift card or other caller-facing conflict stays a 4xx.
+      if (isDuplicateExternalOrder(error)) {
+        throw new ConflictError('That external order was already received', DUPLICATE_EXTERNAL_ORDER);
+      }
       if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
+    }
+  }
+
+  /** The order an inbound sender already created under this id, or null (the unique index makes it at most one). */
+  async getOrderByExternalId(orgId: string, source: string, externalId: string): Promise<any | null> {
+    try {
+      const row = this.db
+        .prepare('SELECT id FROM orders WHERE org_id = ? AND external_source = ? AND external_id = ?')
+        .get(orgId, source, externalId) as { id: string } | undefined;
+      return row ? await this.getOrderById(row.id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by external id:', error);
+      throw new DatabaseError('Failed to get order by external id');
+    }
+  }
+
+  /** Enabled variants with this exact SKU; two or more means the SKU is ambiguous and the caller must refuse it. */
+  async findVariantsBySku(sku: string): Promise<Array<{ productId: string; variantId: string }>> {
+    try {
+      const rows = this.db
+        .prepare('SELECT id, product_id FROM product_variants WHERE sku = ? AND enabled != 0 LIMIT 2')
+        .all(sku) as DbRow[];
+      return rows.map((r) => ({ productId: r.product_id, variantId: r.id }));
+    } catch (error) {
+      logger.error('Error trying to find variants by sku:', error);
+      throw new DatabaseError('Failed to find variants by sku');
     }
   }
 
