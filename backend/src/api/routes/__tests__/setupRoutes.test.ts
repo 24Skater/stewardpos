@@ -103,20 +103,18 @@ describe('rejectIfAlreadySetUp', () => {
     expect(response.body.error).toMatch(/already been completed/i);
   });
 
-  it('is mounted on /test-database too', async () => {
-    // Otherwise it is an unauthenticated port scanner: point it at any host and
-    // the error message reports whether a database answered.
+  it('has no /test-database probe any more, so it cannot be used as a port scanner', async () => {
     const response = await request(app)
       .post('/api/setup/test-database')
       .send({ adapter: 'postgres', host: '10.0.0.1', port: 5432, name: 'x', user: 'y', password: 'z' });
 
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(404);
   });
 
   it('lets a genuinely fresh instance through to validation', async () => {
     provisioned(false);
 
-    const response = await request(app).post('/api/setup/test-database').send({});
+    const response = await request(app).post('/api/setup/complete').send({});
 
     // Past the guard, so this is the schema's complaint rather than the
     // guard's — which is what distinguishes "not allowed" from "not valid".

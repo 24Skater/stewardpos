@@ -3,19 +3,17 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 /**
- * The first-run wizard: six steps, a database step that disappears when there
- * is nothing to configure, and client-side validation that has to stop a bad
+ * The first-run wizard: six steps, a database step that only explains where the
+ * connection comes from (the server's DB_* variables), and client-side validation that has to stop a bad
  * submission before it reaches `POST /api/setup/complete`.
  */
 
 const status = vi.fn();
-const testDatabase = vi.fn();
 const complete = vi.fn();
 
 vi.mock('@/lib/api', () => ({
   setupApi: {
     status: (...args: unknown[]) => status(...args),
-    testDatabase: (...args: unknown[]) => testDatabase(...args),
     complete: (...args: unknown[]) => complete(...args),
   },
 }));
@@ -73,7 +71,6 @@ function advanceToReview() {
 beforeEach(() => {
   vi.clearAllMocks();
   status.mockResolvedValue(NEEDS_SETUP);
-  testDatabase.mockResolvedValue({ ok: true });
   complete.mockResolvedValue({});
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
@@ -101,43 +98,31 @@ describe('Setup wizard', () => {
     expect(screen.getByText('Step 1 of 6')).toBeInTheDocument();
   });
 
-  it('shows the database form in production mode and tests the connection', async () => {
+  it('shows a note about the DB_* variables instead of a connection form', async () => {
     renderSetup();
     await waitFor(() => expect(status).toHaveBeenCalled());
 
     click('Continue');
-    expect(screen.getByText('Database Configuration')).toBeInTheDocument();
-    type('localhost or database server IP', 'db.internal');
-    fireEvent.change(screen.getByPlaceholderText('5432'), { target: { value: 'abc' } });
-    type('stewardpos', 'pos');
-    type('postgres', 'pos_user');
-    click(/test connection/i);
 
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'Success' }))
-    );
-    // A non-numeric port falls back to the default rather than NaN.
-    expect(testDatabase).toHaveBeenCalledWith(
-      expect.objectContaining({ adapter: 'postgres', host: 'db.internal', port: 5432, name: 'pos', user: 'pos_user' })
-    );
+    expect(screen.getByText(/PostgreSQL database this server is configured for/)).toBeInTheDocument();
+    expect(screen.getByText(/DB_\* environment variables/)).toBeInTheDocument();
+    // Custom host and credential entry is gone: the server refuses a body that carries them.
+    expect(screen.queryByText('Database Configuration')).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText('localhost or database server IP')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /test connection/i })).not.toBeInTheDocument();
   });
 
-  it('reports a failed connection test with the server message', async () => {
-    testDatabase.mockRejectedValue(new Error('ECONNREFUSED'));
+  it('names the adapter the server reports', async () => {
+    status.mockResolvedValue({ ...NEEDS_SETUP, isInitialized: true, databaseAdapter: 'sqlite' });
     renderSetup();
     await waitFor(() => expect(status).toHaveBeenCalled());
 
     click('Continue');
-    click(/test connection/i);
 
-    await waitFor(() =>
-      expect(toastSpy).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Connection Failed', description: 'ECONNREFUSED', variant: 'destructive' })
-      )
-    );
+    expect(await screen.findByText(/SQLite database this server is configured for/)).toBeInTheDocument();
   });
 
-  it('skips the database form in demo mode and says why', async () => {
+  it('says demo mode uses the existing database', async () => {
     renderSetup();
     await waitFor(() => expect(status).toHaveBeenCalled());
 
@@ -145,25 +130,14 @@ describe('Setup wizard', () => {
     expect(screen.getByText(/load sample data. You'll still need/)).toBeInTheDocument();
     click('Continue');
 
-    expect(screen.queryByText('Database Configuration')).not.toBeInTheDocument();
     expect(screen.getByText(/Demo mode will use the existing database configuration and load sample data. You still/)).toBeInTheDocument();
 
     click('Continue');
-    // Back from the admin step returns to step 1, not the skipped step 2.
+    click('Back');
+    expect(screen.getByText(/Demo mode will use the existing database/)).toBeInTheDocument();
     click('Back');
     expect(screen.getByText('Choose Setup Mode')).toBeInTheDocument();
   });
-
-  it('skips the database form when the server already has a migrated database', async () => {
-    status.mockResolvedValue({ ...NEEDS_SETUP, isInitialized: true, databaseAdapter: 'sqlite' });
-    renderSetup();
-    await waitFor(() => expect(status).toHaveBeenCalled());
-
-    click('Continue');
-
-    expect(await screen.findByText(/already connected to a SQLite database/)).toBeInTheDocument();
-  });
-
   it('refuses to submit with missing admin fields', async () => {
     renderSetup();
     await reachAdminStep();
@@ -203,27 +177,10 @@ describe('Setup wizard', () => {
     expect(complete).not.toHaveBeenCalled();
   });
 
-  it('requires PostgreSQL connection details when configuring a new database', async () => {
-    renderSetup();
-    await reachAdminStep();
-    fillAdmin();
-    advanceToReview();
-
-    click(/complete setup/i);
-
-    expect(toastSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'Please fill in all PostgreSQL connection details' })
-    );
-    expect(complete).not.toHaveBeenCalled();
-  });
-
   it('submits the full configuration and redirects to login after a pause', async () => {
     renderSetup();
     await waitFor(() => expect(status).toHaveBeenCalled());
     click('Continue');
-    type('localhost or database server IP', 'db.internal');
-    type('stewardpos', 'pos');
-    type('postgres', 'pos_user');
     click('Continue');
     fillAdmin();
     click('Continue');
@@ -251,7 +208,7 @@ describe('Setup wizard', () => {
     await waitFor(() => expect(complete).toHaveBeenCalled());
     expect(complete).toHaveBeenCalledWith({
       adminUser: { name: 'Pat Owner', email: 'pat@shop.test', password: GOOD_PASSWORD },
-      database: expect.objectContaining({ adapter: 'postgres', host: 'db.internal', name: 'pos', user: 'pos_user' }),
+      database: { adapter: 'postgres' },
       auth: {
         methods: ['google', 'oidc'],
         google: { clientId: 'g-id', clientSecret: 'g-secret' },
@@ -306,7 +263,7 @@ describe('Setup wizard', () => {
     click('Back');
     expect(screen.getByText('Create Admin Account')).toBeInTheDocument();
     click('Back');
-    expect(screen.getByText('Database Configuration')).toBeInTheDocument();
+    expect(screen.getByText(/PostgreSQL database this server is configured for/)).toBeInTheDocument();
     click('Back');
     expect(screen.getByText('Choose Setup Mode')).toBeInTheDocument();
   });

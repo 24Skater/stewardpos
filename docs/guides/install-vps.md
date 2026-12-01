@@ -141,6 +141,12 @@ The **setup wizard** runs on first visit. It creates your organisation, your
 first administrator, the default roles and the store settings, and then locks
 itself — it cannot be re-run to create a second admin.
 
+The wizard does not ask for database details and refuses any it is sent
+(HTTP 400). It sets up the database the server is already configured for through
+the `DB_*` variables in `.env`, listed above. To use a different database,
+change those and restart; the container migrates it on start. If the database is
+unreachable when you open the wizard it answers 503 rather than offering setup.
+
 Use a real email address and a real password. There is no demo account on a
 production install; the seed that creates one refuses to run when
 `NODE_ENV=production`, precisely because its password is published in this

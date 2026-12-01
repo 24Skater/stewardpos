@@ -114,62 +114,6 @@ router.get('/status', async (_req: Request, res: Response) => {
   });
 });
 
-// Test database connection
-router.post('/test-database', rejectIfAlreadySetUp, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const schema = z.object({
-      adapter: z.enum(['postgres', 'sqlite']),
-      host: z.string().optional(),
-      port: z.coerce.number().optional(),
-      name: z.string().optional(),
-      user: z.string().optional(),
-      password: z.string().optional(),
-      ownerUser: z.string().optional(),
-      ownerPassword: z.string().optional(),
-      filename: z.string().optional(),
-    });
-
-    const dbConfig = schema.parse(req.body);
-
-    try {
-      // Test connection based on adapter
-      if (dbConfig.adapter === 'postgres') {
-        const { Pool } = await import('pg');
-        const pool = new Pool({
-          host: dbConfig.host,
-          port: dbConfig.port,
-          database: dbConfig.name,
-          user: dbConfig.ownerUser ?? dbConfig.user,
-          password: dbConfig.ownerUser ? dbConfig.ownerPassword : dbConfig.password,
-        });
-        await pool.query('SELECT 1');
-        await pool.end();
-      } else {
-        const Database = (await import('better-sqlite3')).default;
-        const db = new Database(dbConfig.filename || './data/stewardpos.db');
-        db.prepare('SELECT 1').get();
-        db.close();
-      }
-
-      res.json({
-        success: true,
-        message: 'Database connection successful',
-      });
-    } catch (error: unknown) {
-      res.status(400).json({
-        success: false,
-        error: `Database connection failed: ${getErrorMessage(error)}`,
-      });
-    }
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      next(new ValidationError(error.issues[0].message));
-    } else {
-      next(error);
-    }
-  }
-});
-
 // Complete setup
 /**
  * Every resource, granted outright — the administrator's permission object.
@@ -201,21 +145,8 @@ const setupSchema = z.object({
     password: passwordSchema,
   }),
 
-  // Database configuration
-  database: z.object({
-    adapter: z.enum(['postgres', 'sqlite']),
-    host: z.string().optional(),
-    port: z.coerce.number().optional(),
-    name: z.string().optional(),
-    user: z.string().optional(),
-    password: z.string().optional(),
-    // Owner (migrations, schema) and system roles; the app role is created from user and password.
-    ownerUser: z.string().optional(),
-    ownerPassword: z.string().optional(),
-    systemUser: z.string().optional(),
-    systemPassword: z.string().optional(),
-    filename: z.string().optional(),
-  }),
+  // Which database: informational only, and it must match the server's own DB_ADAPTER.
+  database: z.object({ adapter: z.enum(['postgres', 'sqlite']) }),
 
   // Authentication methods
   auth: z.object({
@@ -249,98 +180,28 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
   try {
     const setupData = setupSchema.parse(req.body);
 
-    // Step 1: Test database connection — but only when the operator actually
-    // supplied connection details to test. Two flows reach this point without
-    // any:
-    //
-    //   - Demo mode, which by definition reuses the server's existing
-    //     configuration rather than taking a fresh one from the form.
-    //   - A stack that is already wired to a database and migrated — a Docker
-    //     Compose deployment, say — where the wizard's only remaining job is to
-    //     create the founding administrator.
-    //
-    // The old code probed unconditionally, building a `pg.Pool` out of
-    // all-undefined fields. libpq then falls back to its own defaults
-    // (localhost, the OS user), so on a containerised backend this failed to
-    // reach a database that was in fact healthy and one service away — and
-    // setup could get no further. A genuine connectivity problem still
-    // surfaces: the migrator below opens its own connection and a failure
-    // there is reported as a 500.
-    const suppliedConnectionDetails =
-      setupData.database.adapter === 'postgres'
-        ? Boolean(setupData.database.host)
-        : Boolean(setupData.database.filename);
-
-    if (!setupData.demoMode && suppliedConnectionDetails) {
-      logger.info('Testing database connection...');
-      try {
-        if (setupData.database.adapter === 'postgres') {
-          const { Pool } = await import('pg');
-          const pool = new Pool({
-            host: setupData.database.host,
-            port: setupData.database.port,
-            database: setupData.database.name,
-            user: setupData.database.ownerUser ?? setupData.database.user,
-            password: setupData.database.ownerUser ? setupData.database.ownerPassword : setupData.database.password,
-          });
-          await pool.query('SELECT 1');
-          await pool.end();
-        } else {
-          const Database = (await import('better-sqlite3')).default;
-          const db = new Database(setupData.database.filename || './data/stewardpos.db');
-          db.prepare('SELECT 1').get();
-          db.close();
-        }
-      } catch (error: unknown) {
-        return res.status(400).json({
-          success: false,
-          error: `Database connection failed: ${getErrorMessage(error)}`,
-        });
-      }
+    // Setup provisions the database this server is already configured with (DB_* variables), nothing
+    // else. A body naming a host, credentials or file used to repoint the running process at another
+    // database; that is gone, and refusing loudly beats silently ignoring what the operator typed.
+    const extraDatabaseFields = Object.keys(req.body?.database ?? {}).filter((key) => key !== 'adapter');
+    if (extraDatabaseFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error:
+          'Setup no longer accepts database connection details. Set the DB_* variables (see docs/guides/install-vps.md) ' +
+          'and restart the server; setup then uses that database.',
+      });
+    }
+    if (setupData.database.adapter !== config.database.adapter) {
+      return res.status(400).json({
+        success: false,
+        error: `This server is configured for ${config.database.adapter} (DB_ADAPTER). Change DB_ADAPTER and restart to use ${setupData.database.adapter}.`,
+      });
     }
 
     // Step 2: Run migrations
     logger.info('Running database migrations...');
     try {
-      // Only update config if not in demo mode (demo uses existing env vars)
-      if (!setupData.demoMode) {
-        process.env.DB_ADAPTER = setupData.database.adapter;
-        if (setupData.database.host) process.env.DB_HOST = setupData.database.host;
-        if (setupData.database.port) process.env.DB_PORT = setupData.database.port.toString();
-        if (setupData.database.name) process.env.DB_NAME = setupData.database.name;
-        if (setupData.database.user) process.env.DB_USER = setupData.database.user;
-        if (setupData.database.password) process.env.DB_PASSWORD = setupData.database.password;
-        if (setupData.database.ownerUser) process.env.DB_OWNER_USER = setupData.database.ownerUser;
-        if (setupData.database.ownerPassword) process.env.DB_OWNER_PASSWORD = setupData.database.ownerPassword;
-        if (setupData.database.systemUser) process.env.DB_SYSTEM_USER = setupData.database.systemUser;
-        if (setupData.database.systemPassword) process.env.DB_SYSTEM_PASSWORD = setupData.database.systemPassword;
-        if (setupData.database.filename) process.env.DB_FILENAME = setupData.database.filename;
-
-        // Setting the environment is not enough. `config` is built once at
-        // import and the database adapter is a singleton cached from it, so
-        // everything after this point — the migrator, the seeder, the admin
-        // insert — would otherwise target whatever database the process was
-        // already pointed at, ignoring the one the operator just typed in.
-        //
-        // Verified before this was added: setup reported success and created
-        // the administrator in the wrong database entirely.
-        config.database.adapter = setupData.database.adapter;
-        if (setupData.database.host) config.database.host = setupData.database.host;
-        if (setupData.database.port) config.database.port = setupData.database.port;
-        if (setupData.database.name) config.database.name = setupData.database.name;
-        if (setupData.database.user) config.database.user = setupData.database.user;
-        if (setupData.database.password) config.database.password = setupData.database.password;
-        if (setupData.database.ownerUser) config.database.ownerUser = setupData.database.ownerUser;
-        if (setupData.database.ownerPassword) config.database.ownerPassword = setupData.database.ownerPassword;
-        if (setupData.database.systemUser) config.database.systemUser = setupData.database.systemUser;
-        if (setupData.database.systemPassword) config.database.systemPassword = setupData.database.systemPassword;
-        if (setupData.database.filename) config.database.filename = setupData.database.filename;
-
-        // Discard the adapter built against the old config; the next caller
-        // rebuilds it against the database being provisioned.
-        await db.reset();
-      }
-
       if (config.database.adapter === 'postgres' && !config.database.ownerUser) {
         // The container entrypoint already migrated as the owner, then dropped the owner's credentials
         // from this server. Migrating needs them, so there is nothing for the wizard to do here.

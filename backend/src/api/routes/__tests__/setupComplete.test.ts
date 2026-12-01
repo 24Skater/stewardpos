@@ -67,20 +67,14 @@ const { PERMISSION_RESOURCES } = await import('../../middleware/authorize');
 
 const VALID = {
   adminUser: { name: 'Owner', email: 'owner@shop.test', password: 'CorrectHorse1!' },
-  database: {
-    adapter: 'postgres' as const,
-    host: 'db.internal',
-    port: 5432,
-    name: 'shop_live',
-    user: 'shop',
-    password: 'sup3rsecret',
-  },
+  database: { adapter: 'postgres' as const },
   auth: { methods: ['local' as const] },
   environment: 'production' as const,
   demoMode: false,
 };
 
-// Setup state and the founding admin are read through the owner role, which must be configured.
+// The migrator step runs only where the server holds owner credentials.
+config.database.adapter = 'postgres';
 config.database.ownerUser = 'shop_owner';
 
 /** `config` is a module singleton the route deliberately mutates. */
@@ -155,94 +149,64 @@ describe('validation', () => {
   });
 });
 
-describe('step 1 — the database connection', () => {
-  it('reports an unreachable database as a client error, not a crash', async () => {
-    poolQuery.mockRejectedValueOnce(new Error('ECONNREFUSED 10.0.0.9:5432'));
-
-    const response = await request(app).post('/api/setup/complete').send(VALID);
+describe('step 1 — which database', () => {
+  it.each([
+    ['a host', { adapter: 'postgres', host: 'db.internal' }],
+    ['credentials', { adapter: 'postgres', user: 'shop', password: 'sup3rsecret' }],
+    ['owner credentials', { adapter: 'postgres', ownerUser: 'root', ownerPassword: 'pw' }],
+  ])('refuses a body that carries %s, pointing at the DB_* variables', async (_label, database) => {
+    const response = await request(app).post('/api/setup/complete').send({ ...VALID, database });
 
     expect(response.status).toBe(400);
-    expect(response.body.error).toMatch(/connection failed/i);
-  });
-
-  it('does not echo the database password back to the caller', async () => {
-    // The operator typed it into a form on an unauthenticated page; reflecting
-    // it into an error body puts it in logs and proxies.
-    poolQuery.mockRejectedValueOnce(new Error('password authentication failed for user "shop"'));
-
-    const response = await request(app).post('/api/setup/complete').send(VALID);
-
-    expect(JSON.stringify(response.body)).not.toContain(VALID.database.password);
-  });
-
-  it('closes the probe pool instead of leaking it', async () => {
-    await request(app).post('/api/setup/complete').send(VALID);
-
-    expect(poolEnd).toHaveBeenCalled();
-  });
-
-  it('stops before migrating when the connection fails', async () => {
-    poolQuery.mockRejectedValueOnce(new Error('nope'));
-
-    await request(app).post('/api/setup/complete').send(VALID);
-
+    expect(response.body.error).toMatch(/DB_\* variables/);
+    expect(JSON.stringify(response.body)).not.toContain('sup3rsecret');
     expect(runMigrations).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO users'), expect.anything());
   });
 
-  it('does not probe in demo mode, which reuses the existing configuration', async () => {
-    // Demo mode sends only the adapter name. The old code still built a
-    // `pg.Pool` from the undefined rest and probed it — which, on a
-    // containerised backend, meant localhost and a connection refused against a
-    // database that was healthy one service away.
-    const response = await request(app)
+  it('never opens a connection from what the caller sent', async () => {
+    await request(app)
       .post('/api/setup/complete')
-      .send({ ...VALID, demoMode: true, database: { adapter: 'postgres' } });
+      .send({ ...VALID, database: { adapter: 'postgres', host: 'attacker.test' } });
 
     expect(poolQuery).not.toHaveBeenCalled();
     expect(poolEnd).not.toHaveBeenCalled();
-    expect(runMigrations).toHaveBeenCalled();
-    expect(response.status).toBe(200);
   });
 
-  it('does not probe when the operator supplied no connection details', async () => {
-    // A stack already wired to its database — the wizard only needs to create
-    // the administrator, not re-test a connection nobody typed.
+  it('refuses an adapter that differs from the server’s own DB_ADAPTER', async () => {
     const response = await request(app)
       .post('/api/setup/complete')
-      .send({ ...VALID, database: { adapter: 'postgres' } });
+      .send({ ...VALID, database: { adapter: 'sqlite' } });
 
-    expect(poolQuery).not.toHaveBeenCalled();
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/DB_ADAPTER/);
   });
 
-  it('still probes when the operator did supply a host', async () => {
-    poolQuery.mockRejectedValueOnce(new Error('ECONNREFUSED'));
-
+  it('provisions the configured database from just the adapter name', async () => {
     const response = await request(app).post('/api/setup/complete').send(VALID);
 
-    expect(poolQuery).toHaveBeenCalled();
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(200);
+    expect(runMigrations).toHaveBeenCalled();
+  });
+
+  it('does not repoint the running process', async () => {
+    const before = { ...config.database };
+
+    await request(app).post('/api/setup/complete').send({ ...VALID, demoMode: true });
+
+    expect(config.database).toEqual(before);
+    expect(reset).not.toHaveBeenCalled();
   });
 });
 
 describe('step 2 — migrations', () => {
-  it('points the process at the database the operator typed in', async () => {
-    // Config is built once at import and the adapter is cached from it, so
-    // without this the migrator, the seeder and the admin insert all land in
-    // whatever database the process already had. That happened: setup reported
-    // success having provisioned somewhere else entirely.
-    await request(app).post('/api/setup/complete').send(VALID);
+  it('skips migrating when the server holds no owner credentials, since the entrypoint already did', async () => {
+    config.database.ownerUser = undefined;
 
-    expect(config.database.name).toBe('shop_live');
-    expect(config.database.host).toBe('db.internal');
-    expect(reset).toHaveBeenCalled();
-  });
+    const response = await request(app).post('/api/setup/complete').send(VALID);
 
-  it('leaves the existing configuration alone in demo mode', async () => {
-    await request(app).post('/api/setup/complete').send({ ...VALID, demoMode: true });
-
-    expect(config.database.name).toBe(originalDatabaseConfig.name);
-    expect(reset).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(runMigrations).not.toHaveBeenCalled();
   });
 
   it('reports a migration failure as a server error', async () => {
@@ -264,7 +228,6 @@ describe('step 2 — migrations', () => {
     expect(migratorClose).toHaveBeenCalled();
   });
 });
-
 describe('step 3 — the founding administrator', () => {
   it('grants every permission resource, not a hand-written subset', async () => {
     // This list drifted once already: it named seven resources and omitted

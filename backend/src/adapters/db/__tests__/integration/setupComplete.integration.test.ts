@@ -45,18 +45,8 @@ const ADMIN = { name: 'Founder', email: 'founder@example.com', password: 'Correc
 function body(overrides: Record<string, unknown> = {}) {
   return {
     adminUser: ADMIN,
-    database: {
-      adapter: 'postgres',
-      host: savedEnv.DB_HOST ?? 'localhost',
-      port: Number(savedEnv.DB_PORT ?? 5432),
-      name: scratch,
-      user: savedEnv.DB_USER ?? 'stewardpos_app',
-      password: savedEnv.DB_PASSWORD ?? 'stewardpos_app',
-      ownerUser: savedEnv.DB_OWNER_USER ?? 'postgres',
-      ownerPassword: savedEnv.DB_OWNER_PASSWORD ?? 'postgres',
-      systemUser: savedEnv.DB_SYSTEM_USER ?? 'stewardpos_system',
-      systemPassword: savedEnv.DB_SYSTEM_PASSWORD ?? 'stewardpos_system',
-    },
+    // Setup provisions the configured database; the test points the server's config at the scratch one.
+    database: { adapter: 'postgres' },
     auth: { methods: ['local'] },
     ...overrides,
   };
@@ -74,6 +64,20 @@ beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${scratch}`);
 
   app = (await import('../../../../app')).default;
+  // The wizard no longer takes connection details, so repoint the server's own config at the scratch
+  // database, as an operator's DB_* variables would.
+  const { default: config } = await import('../../../../config');
+  config.database.name = scratch;
+  config.database.host = savedEnv.DB_HOST ?? 'localhost';
+  config.database.port = Number(savedEnv.DB_PORT ?? 5432);
+  config.database.user = savedEnv.DB_USER ?? 'stewardpos_app';
+  config.database.password = savedEnv.DB_PASSWORD ?? 'stewardpos_app';
+  config.database.ownerUser = savedEnv.DB_OWNER_USER ?? 'postgres';
+  config.database.ownerPassword = savedEnv.DB_OWNER_PASSWORD ?? 'postgres';
+  config.database.systemUser = savedEnv.DB_SYSTEM_USER ?? 'stewardpos_system';
+  config.database.systemPassword = savedEnv.DB_SYSTEM_PASSWORD ?? 'stewardpos_system';
+  const { default: database } = await import('../../../../services/database');
+  await database.reset();
   db2 = connection(scratch);
 }, 120_000);
 
