@@ -1890,7 +1890,7 @@ export class PostgresAdapter {
       // Insert order
       const orderResult = await client.query(
         `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21, '00000000-0000-0000-0000-000000000001'), $22, $23, $24, $25, $26, $27, $28, $29)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21::uuid, '00000000-0000-0000-0000-000000000001'::uuid), $22, $23, $24, $25, $26, $27, $28, $29)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
