@@ -37,7 +37,11 @@ export interface AuthenticatedApiKey {
   scopes: ApiKeyScope[];
 }
 
-export type ApiKeyScope = 'read' | 'write' | 'delete' | 'admin';
+/**
+ * `orders:inbound` lets a key post orders to `/api/inbound/orders` and does nothing else: it grants no
+ * permission on any resource (see `roleForScopes`), so a web shop's key cannot read the store.
+ */
+export type ApiKeyScope = 'read' | 'write' | 'delete' | 'admin' | 'orders:inbound';
 
 /**
  * The organization every existing row implicitly belongs to.
@@ -131,7 +135,7 @@ function roleForScopes(scopes: ApiKeyScope[]): AuthRole {
   const canWrite = scopes.includes('write') || scopes.includes('delete');
   const canDelete = scopes.includes('delete');
   const grant = {
-    read: scopes.length > 0,
+    read: scopes.some((scope) => scope !== 'orders:inbound'),
     write: canWrite,
     delete: canDelete,
   };

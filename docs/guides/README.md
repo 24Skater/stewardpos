@@ -19,6 +19,7 @@ Everything an operator needs, in the order they need it.
 | [register-management.md](./register-management.md) | Running more than one till: locations, pairing, cashier PINs, manager overrides, loss prevention |
 | [user-accounts.md](./user-accounts.md) | Adding staff, roles, deactivating, lockout protection, and how Google/OIDC sign-in will fit |
 | [api-keys.md](./api-keys.md) | Machine access: scopes, storage, revocation |
+| [inbound-orders.md](./inbound-orders.md) | Taking pickup orders from a web shop or delivery app |
 | [component-management.md](./component-management.md) | Managing the UI component set |
 | [demo.md](./demo.md) | The demo profile, and how it differs from a real install |
 

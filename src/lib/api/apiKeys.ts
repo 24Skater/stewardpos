@@ -1,6 +1,6 @@
 import { apiClient } from '../api-client';
 
-export type ApiKeyScope = 'read' | 'write' | 'delete' | 'admin';
+export type ApiKeyScope = 'read' | 'write' | 'delete' | 'admin' | 'orders:inbound';
 
 export interface ApiKey {
   id: string;

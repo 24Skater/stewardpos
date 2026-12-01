@@ -52,6 +52,7 @@ const SCOPES: Array<{ id: ApiKeyScope; label: string; description: string }> = [
   { id: 'write', label: 'Write', description: 'Create and update resources' },
   { id: 'delete', label: 'Delete', description: 'Delete resources' },
   { id: 'admin', label: 'Admin', description: 'Full administrative access' },
+  { id: 'orders:inbound', label: 'Inbound orders', description: 'Only post pickup orders from a web shop or delivery app' },
 ];
 
 export default function AdminApiKeys() {
