@@ -267,6 +267,41 @@ describe('org-scoped uploads', () => {
   });
 });
 
+describe('org prefix handling', () => {
+  it('refuses to delete a file under another org prefix', async () => {
+    const dir = path.join(process.cwd(), 'uploads', OTHER_ORG, 'logos');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'theirs.png'), 'x');
+
+    const response = await request(app).delete('/api/upload/logo/theirs.png').set('Authorization', `Bearer ${token()}`);
+
+    expect(response.status).toBe(404);
+    expect(fs.existsSync(path.join(dir, 'theirs.png'))).toBe(true);
+    fs.rmSync(path.join(process.cwd(), 'uploads', OTHER_ORG), { recursive: true, force: true });
+  });
+
+  it('does not serve traversal through the two-segment prefix', async () => {
+    for (const url of [
+      `/uploads/${encodeURIComponent('..')}/logos/x.png`,
+      `/uploads/${OTHER_ORG}/${encodeURIComponent('../..')}/x.png`,
+      `/uploads/${OTHER_ORG}/${encodeURIComponent('a/../b')}/x.png`,
+    ]) {
+      expect((await request(app).get(url)).status, url).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it('serves an upload when the org id in the URL is upper-case', async () => {
+    const dir = path.join(process.cwd(), 'uploads', OTHER_ORG, 'logos');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'case.png'), png());
+
+    const response = await request(app).get(`/uploads/${OTHER_ORG.toUpperCase()}/logos/case.png`);
+
+    expect(response.status).toBe(200);
+    fs.rmSync(path.join(process.cwd(), 'uploads', OTHER_ORG), { recursive: true, force: true });
+  });
+});
+
 describe('product images', () => {
   it('accepts one and serves it from the products directory', async () => {
     const response = await request(app)

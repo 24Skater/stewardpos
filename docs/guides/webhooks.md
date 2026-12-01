@@ -124,9 +124,12 @@ other store.
 The older `POST /api/webhooks/:provider` still works and always means the default organization, so a
 single-shop install keeps its existing URLs.
 
-An organization id that is not a UUID, or that does not exist, gets the same 404 either way, so the route
-cannot be used to find out which organizations exist. Twilio signs the full URL, so register the
-per-organization URL with Twilio exactly as shown. Event ids are deduplicated per organization: the same
+An organization id that is not a UUID, or that does not exist, gets the same 404 either way, so a
+malformed id and an unknown one cannot be told apart. Ids are random UUIDs and cannot be guessed, but whoever
+holds a real id can tell that the organization exists, because requests to it get a different answer. Twilio
+signs the full URL, so register the per-organization URL with Twilio exactly as shown, and set `PUBLIC_BASE_URL`
+so the signed URL comes from your configuration and not from the request's Host header. Event ids are
+deduplicated per organization: the same
 provider event id arriving at two organizations is handled once in each.
 
 Each request is handled in this order:

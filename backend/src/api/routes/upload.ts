@@ -143,7 +143,11 @@ function authorizeForType(action: PermissionAction) {
  * carried through it, so the handler re-enters it from the authenticated user.
  */
 function reenterOrg(req: AuthRequest, _res: Response, next: NextFunction): void {
-  runWithOrg(req.orgId ?? DEFAULT_ORG_ID, next);
+  if (!req.orgId) {
+    next(new Error('Upload reached the handler with no organization'));
+    return;
+  }
+  runWithOrg(req.orgId, next);
 }
 
 router.post('/:type', authorizeForType('write'), upload.single('file'), handleUploadErrors, reenterOrg, async (req: AuthRequest, res: Response, next: NextFunction) => {

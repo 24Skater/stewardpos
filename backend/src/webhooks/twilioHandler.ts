@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from 'http';
 import db from '../services/database';
 import { providerFor, type FeatureSettings } from '../services/features';
 import { decryptCredentials } from '../services/credentialCrypto';
+import logger from '../utils/logger';
 import { normalizePhone } from '../utils/phone';
 import type { InboundEvent, InboundHandler, InboundSettings } from './registry';
 
@@ -14,6 +15,22 @@ function authToken(settings: InboundSettings): string | null {
   const entry = (settings as FeatureSettings | null)?.providers?.sms as { credentials?: Record<string, unknown> };
   const token = decryptCredentials(entry?.credentials ?? {}).authToken;
   return typeof token === 'string' && token ? token : null;
+}
+
+let warnedHostFallback = false;
+
+/**
+ * The URL Twilio signed. With PUBLIC_BASE_URL set it is that plus the path, so a forged Host header
+ * cannot change what is verified. Unset, it falls back to the Host header (warned about in production).
+ */
+function signedUrl(headers: IncomingHttpHeaders, path: string): string {
+  const base = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+  if (base) return `${base}${path}`;
+  if (process.env.NODE_ENV === 'production' && !warnedHostFallback) {
+    warnedHostFallback = true;
+    logger.warn('PUBLIC_BASE_URL is not set: the Twilio signature URL is built from the Host header');
+  }
+  return `${String(headers['x-forwarded-proto'] ?? 'https')}://${headers.host}${path}`;
 }
 
 /** Twilio signs URL + each POST param (sorted by name) as name+value, HMAC-SHA1, base64. */
@@ -33,10 +50,7 @@ export const twilioHandler: InboundHandler = {
     const token = authToken(settings);
     const given = headers['x-twilio-signature'];
     if (!token || typeof given !== 'string') return false;
-    // shortcut: URL rebuilt from the Host header, so a proxy that rewrites it breaks
-    // verification; upgrade to a configured public URL if that happens.
-    const proto = headers['x-forwarded-proto'] ?? 'https';
-    const url = `${String(proto)}://${headers.host}${path}`;
+    const url = signedUrl(headers, path);
     const expected = Buffer.from(twilioSignature(token, url, new URLSearchParams(rawBody.toString('utf8'))));
     const actual = Buffer.from(given);
     return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);

@@ -200,7 +200,8 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.get(['/uploads/:prefix/:filename', '/uploads/:org/:prefix/:filename'], async (req, res, next) => {
   try {
     const { org, filename } = req.params;
-    const prefix = org ? `${org}/${req.params.prefix}` : req.params.prefix;
+    // Org ids are stored lower-case; a differently cased URL must not miss (or fork) the file.
+    const prefix = org ? `${org.toLowerCase()}/${req.params.prefix}` : req.params.prefix;
     const found = await storage().get(prefix, filename);
     if (!found) {
       res.status(404).json({ success: false, message: 'Not found' });
