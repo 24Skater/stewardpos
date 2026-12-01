@@ -41,7 +41,7 @@ const REGISTER = { id: 'reg-1', orgId: DEFAULT_ORG_ID, displayCode: 'MAIN-01', r
 const token = jwt.sign({ id: 'u1', email: 'a@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' });
 const auth = { Authorization: `Bearer ${token}` };
 const actor = (systemRole: string, permissions: Record<string, unknown> = {}) => ({
-  id: 'u1', email: 'a@example.com', status: 'active', roleIds: ['r1'], roles: [{ id: 'r1', name: 'Role', systemRole, permissions }],
+  id: 'u1', email: 'a@example.com', status: 'active', orgId: DEFAULT_ORG_ID, roleIds: ['r1'], roles: [{ id: 'r1', name: 'Role', systemRole, permissions }],
 });
 
 let orders: Record<string, Record<string, unknown>>;
