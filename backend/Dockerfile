@@ -7,7 +7,11 @@ WORKDIR /app
 COPY package*.json ./
 
 # Install dependencies (use npm install if package-lock.json doesn't exist)
-RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+# Build tools are present only for the install: better-sqlite3 falls back to
+# node-gyp when no prebuilt musl binary downloads, and node-gyp needs python3 and a compiler.
+RUN apk add --no-cache --virtual .native-build python3 make g++ && \
+    (if [ -f package-lock.json ]; then npm ci; else npm install; fi) && \
+    apk del .native-build
 
 # Stage 2: Builder
 FROM node:20-alpine AS builder
@@ -48,7 +52,10 @@ ENV NODE_ENV=production
 COPY package*.json ./
 
 # Install production dependencies only
-RUN if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --production; fi && \
+# Build tools are removed in the same layer so they never reach the final image.
+RUN apk add --no-cache --virtual .native-build python3 make g++ && \
+    (if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --production; fi) && \
+    apk del .native-build && \
     npm cache clean --force
 
 # Copy built application from builder
