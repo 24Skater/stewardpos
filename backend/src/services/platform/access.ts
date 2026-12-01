@@ -42,8 +42,8 @@ export async function assertHostMatchesOrg(req: Request, orgId: string): Promise
 /** READ_ONLY refuses writes, REVOKED and never-subscribed refuse everything: 403, never 401, so a till keeps its session. */
 export async function assertEntitled(req: Request, orgId: string): Promise<void> {
   if (!platformClient()) return; // standalone: nothing to ask
-  // Only signing out and refreshing a session are exempt: a lapsed shop must still be able to sign out.
-  const isMutation = isMutationMethod(req.method) && !/^\/api\/auth\/(logout|refresh)\/?(\?|$)/.test(req.originalUrl);
+  // Only signing out, refreshing and changing your own password are exempt: a lapsed shop can still sign out, and a read-only org can clear a forced password change.
+  const isMutation = isMutationMethod(req.method) && !/^\/api\/auth\/(logout|refresh|password)\/?(\?|$)/.test(req.originalUrl);
   const decision = await checkEntitlement(orgId, isMutation);
   if (decision.allow) return;
   const message =

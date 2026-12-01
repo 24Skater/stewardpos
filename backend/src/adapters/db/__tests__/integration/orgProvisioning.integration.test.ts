@@ -19,6 +19,8 @@ const { clearHostOrgCache } = await import('../../../../services/platform/access
 const TOKEN = 'stw_svc_pos_integration-secret';
 const ROOT = 'platform.test';
 const mark = tag();
+/** Org B's owner password, once the retry has mailed and stored it. */
+let ownerBPass = '';
 const NEW_PASS = 'A-chosen-passphrase-42';
 const ORG_A = '00000000-0000-4000-8000-0000000052a1';
 const ORG_B = '00000000-0000-4000-8000-0000000052b2';
@@ -149,7 +151,14 @@ describe('provisioning a second org', () => {
     const fresh = sendEmail.mock.calls.filter((c) => c[0].to === ownerB).at(-1)![0].text as string;
     const freshPassword = /Temporary password: (\S+)/.exec(fresh)![1];
     expect(freshPassword).not.toBe(lost);
+    ownerBPass = freshPassword;
     expect((await login(slugB, ownerB, lost)).status).toBe(401);
+    expect((await login(slugB, ownerB, freshPassword)).status).toBe(200);
+
+    // A replay whose mail cannot be sent must not invalidate the password already mailed.
+    sendEmail.mockResolvedValueOnce({ status: 'logged', detail: 'console adapter' });
+    const failed = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
+    expect(failed.status).toBe(502);
     expect((await login(slugB, ownerB, freshPassword)).status).toBe(200);
   });
 
@@ -211,5 +220,26 @@ describe('entitlement states, against a real session', () => {
     // An allowed write still fails validation (400); only a blocked one is 403.
     expect((await call('get', '/api/products')).status === 403).toBe(readBlocked);
     expect((await call('post', '/api/products').send({})).status === 403).toBe(writeBlocked);
+  });
+});
+
+describe('changing the password', () => {
+  it('counts wrong current passwords toward the same lockout as sign-in', async () => {
+    const ownerB = `b-${mark}@example.com`;
+    const call = (token: string, currentPassword: string) =>
+      request(app).post('/api/auth/password').set('Host', hostOf(slugB)).set('Authorization', `Bearer ${token}`)
+        .send({ currentPassword, newPassword: 'Another-chosen-passphrase-7' });
+    const good = ownerBPass;
+    const token = (await login(slugB, ownerB, good)).body.data.token as string;
+
+    const limit = config.security.passwordMaxFailures;
+    config.security.passwordMaxFailures = 3;
+    try {
+      for (let i = 0; i < 3; i += 1) expect((await call(token, 'wrong-wrong-wrong')).status).toBe(401);
+      // Locked now: even the right password is refused.
+      expect((await call(token, good)).status).toBe(401);
+    } finally {
+      config.security.passwordMaxFailures = limit;
+    }
   });
 });

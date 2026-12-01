@@ -38,9 +38,9 @@ and gives an owner only to an org with no users.
 POS has no Steward ID sign-in yet, so the administrator gets a random temporary password, emailed to
 `ownerEmail` after the transaction commits. The account is flagged `must_change_password` (migration 058 on Postgres, 056 on SQLite, whose chain has no RLS migrations):
 sign-in answers `mustChangePassword: true`, every route except `POST /api/auth/password`, session and logout
-answers 403 `PASSWORD_CHANGE_REQUIRED`, and the flag clears when the password changes. If the mail is not
+answers 403 `PASSWORD_CHANGE_REQUIRED`, and the flag clears when the password changes. A wrong current password counts toward the same lockout as sign-in. Other sessions of that account are not revoked on a change: POS has no session or token-version store to revoke against. If the mail is not
 `sent` (`EMAIL_ADAPTER=console` counts as not sent) the call answers 502; the console retries, and while the
-owner has not yet changed the password a replay issues and mails a fresh one. A hosted deployment therefore
+owner has not yet changed the password a replay mails a fresh one, and the old password stops working only once that mail is sent. A hosted deployment therefore
 needs `EMAIL_ADAPTER=smtp` or `resend`. `users.email` is unique across orgs, so an owner address already used
 in another POS org is a 409.
 
@@ -55,7 +55,7 @@ org. All answer 401, so a caller learns nothing about which org an account is in
 ## Entitlements
 
 Checked on every credential that names an org: sessions, API keys, register tokens, display tokens (the
-stream included) and pairing. Keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
+stream included, which closes on its next keepalive once the subscription is revoked) and pairing (checked before the code is spent). Keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
 and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open:** the last
 answer is kept for 24 hours, then states clamp to READ_ONLY (REVOKED stays revoked); and if the console has
 never been reachable for an org (nothing cached), its requests are allowed rather than refused, the same as

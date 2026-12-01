@@ -149,6 +149,21 @@ describe('entitlement states', () => {
   });
 });
 
+describe('read-only exemptions', () => {
+  const req = (method: string, originalUrl: string) => ({ method, originalUrl }) as never;
+  const clientIn = (state: string) => ({ getState: vi.fn().mockResolvedValue(state) }) as never;
+
+  it('lets a read-only org sign out, refresh and change its password, and nothing else', async () => {
+    const { assertEntitled } = await import('../access');
+    resetPlatformClient(clientIn('READ_ONLY'));
+    for (const path of ['/api/auth/logout', '/api/auth/refresh', '/api/auth/password']) {
+      await expect(assertEntitled(req('POST', path), ORG)).resolves.toBeUndefined();
+    }
+    await expect(assertEntitled(req('POST', '/api/auth/till/assume'), ORG)).rejects.toThrow(/read-only/);
+    await expect(assertEntitled(req('POST', '/api/orders'), ORG)).rejects.toThrow(/read-only/);
+  });
+});
+
 describe('register token with no orgId claim', () => {
   const registerToken = () =>
     jwt.sign({ id: 'r1', email: 'register:r1', roleIds: [], registerPrincipal: true }, config.jwt.secret, {

@@ -173,10 +173,11 @@ router.post('/password', authenticate, async (req: AuthRequest, res: Response, n
   try {
     const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
     const adapter = db.getAdapter();
-    const user = req.user && (await adapter.getUserByEmail(req.user.email));
-    if (!user || !(await bcrypt.compare(currentPassword, String(user.passwordHash)))) {
-      throw new AuthenticationError('Current password is incorrect');
-    }
+    const found = req.user && (await adapter.getUserByEmail(req.user.email));
+    // The sign-in check, so a stolen token cannot guess the current password without the same lockout.
+    const check = await verifyPasswordLogin(adapter, found ?? null, currentPassword);
+    if (check.outcome !== 'ok') throw new AuthenticationError('Current password is incorrect');
+    const user = check.user;
     const problems = findPasswordProblems(newPassword, { email: String(user.email), name: String(user.name) });
     if (problems.length > 0) throw new ValidationError(problems[0]);
 

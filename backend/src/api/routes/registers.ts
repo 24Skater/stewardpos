@@ -134,7 +134,8 @@ const pairSchema = z.object({
 router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { code } = pairSchema.parse(req.body);
-    const result = await redeemPairingCode(db.getAdapter(), code);
+    // The host and subscription are checked before the code is spent, so a refused caller burns nothing.
+    const result = await redeemPairingCode(db.getAdapter(), code, (orgId) => assertTenantAccess(req, orgId));
 
     if (result === 'unknown') {
       throw new AuthenticationError('That pairing code is not valid');
@@ -149,8 +150,6 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
       throw new UnprocessableEntityError('That register has been retired');
     }
 
-    // Refused here, after redeeming, so the token is never handed to a wrong-host or lapsed caller.
-    await assertTenantAccess(req, String(result.register.orgId));
     logger.info(`Register ${result.register.displayCode} (${result.register.id}) paired`);
     // No req.user — this endpoint has no session — but a credential going
     // live is exactly what an audit log is for, even with no human actor to

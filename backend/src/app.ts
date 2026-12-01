@@ -144,7 +144,7 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use('/api/auth/login', loginLimiter);
+app.use(['/api/auth/login', '/api/auth/password'], loginLimiter);
 
 /**
  * Brute-force protection for device pairing.

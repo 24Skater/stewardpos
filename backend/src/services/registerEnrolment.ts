@@ -180,7 +180,9 @@ export type RedeemPairingCodeResult =
  */
 export async function redeemPairingCode(
   adapter: DatabaseAdapter,
-  rawCode: string
+  rawCode: string,
+  /** Runs with the code's org before anything is redeemed; throws to refuse (host, subscription). */
+  guard?: (orgId: string) => Promise<void>
 ): Promise<RedeemPairingCodeResult> {
   const code = normalizePairingCode(rawCode);
   const prefix = code.slice(0, PAIRING_CODE_GROUP_SIZE);
@@ -207,6 +209,7 @@ export async function redeemPairingCode(
   if (matched.enrolledAt != null) return 'already_redeemed';
   if (Number(matched.pairingExpiresAt) <= Date.now()) return 'expired';
 
+  await guard?.(String(matched.orgId));
   return runWithOrg(String(matched.orgId), () => enrol(adapter, matched));
 }
 
@@ -255,7 +258,9 @@ export type VerifyDeviceTokenResult = { register: DbRow; credentialId: string } 
  */
 export async function verifyDeviceToken(
   adapter: DatabaseAdapter,
-  rawToken: string
+  rawToken: string,
+  /** Runs with the token's org before last-used is stamped; throws to refuse (host, subscription). */
+  guard?: (orgId: string) => Promise<void>
 ): Promise<VerifyDeviceTokenResult> {
   const prefix = rawToken.split('_').slice(0, 2).join('_');
   const candidates = await findRegisterCredentialsByPrefix(adapter, 'token', prefix);
@@ -275,6 +280,7 @@ export async function verifyDeviceToken(
   if (matched.revokedAt != null) return 'revoked';
 
   const credential = matched;
+  await guard?.(String(credential.orgId));
   return runWithOrg(String(credential.orgId), async (): Promise<VerifyDeviceTokenResult> => {
     const register = await adapter.getRegisterById(String(credential.registerId));
     if (!register) return 'invalid';

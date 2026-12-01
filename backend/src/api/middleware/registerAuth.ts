@@ -49,7 +49,9 @@ export async function requireRegisterToken(
       throw new AuthenticationError('X-Register-Token is required', REGISTER_TOKEN_INVALID);
     }
 
-    const result = await verifyDeviceToken(db.getAdapter(), token);
+    // A device is a credential of its org like any session: the host and the subscription apply, and
+    // are checked before the token's last-used is stamped.
+    const result = await verifyDeviceToken(db.getAdapter(), token, (orgId) => assertTenantAccess(req, orgId));
     if (result === 'invalid' || result === 'revoked') {
       throw new AuthenticationError(
         'X-Register-Token is invalid or has been revoked',
@@ -57,8 +59,6 @@ export async function requireRegisterToken(
       );
     }
 
-    // A device is a credential of its org like any session: the host and the subscription apply.
-    await assertTenantAccess(req, String(result.register.orgId));
     req.tokenRegister = result.register;
     // No session here: the device's own register decides the org the rest of the request runs in.
     runWithOrg(String(result.register.orgId), next);

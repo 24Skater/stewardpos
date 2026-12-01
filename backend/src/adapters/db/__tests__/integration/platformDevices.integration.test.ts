@@ -134,6 +134,24 @@ describe('pairing', () => {
     const res = await request(app).post('/api/registers/pair').set('Host', hostOf(slug)).send({ code: pairing.code });
     expect(res.status).toBe(403);
     expect(res.body.data).toBeUndefined();
+
+    // Refused before the code was spent: once the subscription is back, the same code still works.
+    resetPlatformClient(undefined);
+    const retried = await request(app).post('/api/registers/pair').set('Host', hostOf(slug)).send({ code: pairing.code });
+    expect(retried.status).toBe(201);
+  });
+});
+
+describe('an open display stream', () => {
+  it('ends when the display is revoked or the subscription lapses', async () => {
+    const { streamMayContinue } = await import('../../../../api/routes/display');
+    expect(await streamMayContinue({ revokedAt: null }, ORG)).toBe(true);
+    expect(await streamMayContinue({ revokedAt: Date.now() }, ORG)).toBe(false);
+    expect(await streamMayContinue(null, ORG)).toBe(false);
+    resetPlatformClient(fake('REVOKED'));
+    expect(await streamMayContinue({ revokedAt: null }, ORG)).toBe(false);
+    resetPlatformClient(fake('READ_ONLY'));
+    expect(await streamMayContinue({ revokedAt: null }, ORG)).toBe(true);
   });
 });
 

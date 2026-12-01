@@ -41,6 +41,8 @@ type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Rec
 interface OwnerOutcome {
   failure?: ProvisionResult;
   mail?: { to: string; password: string };
+  /** A replay's new hash: stored only once its mail is sent, so the password already mailed keeps working until then. */
+  rotate?: { email: string; passwordHash: string };
 }
 
 /**
@@ -102,7 +104,7 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
           return { result: owner.failure };
         }
         await client.query('COMMIT');
-        return { result: { ok: true, created } as ProvisionResult, mail: owner.mail };
+        return { result: { ok: true, created } as ProvisionResult, mail: owner.mail, rotate: owner.rotate };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
         const failure = uniqueViolation(error);
@@ -117,6 +119,7 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
   if (outcome.mail && outcome.result.ok) {
     const delivered = await mailOwner(request.orgId, outcome.mail, request.organizationName);
     if (!delivered) return { ok: false, status: 502, error: 'owner_email_undeliverable' };
+    if (outcome.rotate) await rotatePassword(request.orgId, outcome.rotate);
   }
   return outcome.result;
 }
@@ -155,8 +158,7 @@ async function grantOwner(client: Client, rawEmail: string, passwordHash: string
 
   const pending = users.rows.length === 1 && users.rows[0].email === email && users.rows[0].must_change_password === true;
   if (!pending) return {};
-  await client.query('UPDATE users SET password_hash = $1 WHERE email = $2', [passwordHash, email]);
-  return { mail: { to: email, password } };
+  return { mail: { to: email, password }, rotate: { email, passwordHash } };
 }
 
 async function mailOwner(orgId: string, mail: { to: string; password: string }, orgName: string): Promise<boolean> {
@@ -171,4 +173,27 @@ async function mailOwner(orgId: string, mail: { to: string; password: string }, 
   );
   // 'logged' means the console adapter wrote it to a log, which delivered nothing.
   return sent.status === 'sent';
+}
+
+/** Only while the owner still has not chosen a password: one who just did is never overwritten. */
+function rotatePassword(orgId: string, rotate: { email: string; passwordHash: string }): Promise<void> {
+  return runWithOrg(orgId, () =>
+    withPool(appPoolConfig(), async (pool) => {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
+        await client.query('UPDATE users SET password_hash = $1 WHERE email = $2 AND must_change_password', [
+          rotate.passwordHash,
+          rotate.email,
+        ]);
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    })
+  );
 }
