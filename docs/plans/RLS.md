@@ -175,4 +175,4 @@ SQLite has no RLS and stays single-org, as `docs/HOSTING.md` already says. In SQ
 - **Per-statement transactions** add two round trips to each standalone query. The connection is on the same host or LAN, so expect well under 1 ms each. Measure checkout latency before and after T-48, and batch the hot read paths only if the numbers say so.
 - **A path missed by T-48** fails loudly (it throws) instead of leaking. Such paths show up as errors in tests and logs, which is the intended failure mode.
 - **`users.email` global** reveals that an address exists across orgs (T-49). Accepted until login is org-scoped.
-- **Foreign key checks bypass RLS** (T-49). Accepted; see above.
+- **Foreign key checks bypass RLS** (T-49). Accepted; see above. T-50 adds scoped pre-reads where a client supplies a foreign id (invoices first); composite `(org_id, id)` foreign keys remain the upgrade path.
