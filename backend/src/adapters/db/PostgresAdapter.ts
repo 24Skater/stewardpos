@@ -798,6 +798,10 @@ async function applyLoyaltyPointsOnClient(client: PoolClient, change: LoyaltyPoi
   const programRow = await client.query(`${LOYALTY_PROGRAM_SELECT} WHERE is_active ORDER BY created_at LIMIT 1`);
   if (!programRow.rows[0]) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
   const program = toLoyaltyProgram(programRow.rows[0]);
+  // The customer id comes from the client, and foreign key checks bypass row-level security: read it
+  // through RLS first, so another org's customer is "not found" rather than given an account here.
+  const customer = await client.query('SELECT 1 FROM customers WHERE id = $1', [change.customerId]);
+  if (customer.rows.length === 0) throw new NotFoundError('Customer');
   await client.query(
     'INSERT INTO customer_loyalty (customer_id, program_id) VALUES ($1, $2) ON CONFLICT (customer_id, program_id) DO NOTHING',
     [change.customerId, program.id]

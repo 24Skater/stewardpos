@@ -97,8 +97,16 @@ still runs in `runWithOrg(DEFAULT_ORG_ID)` through the pool wrapper, because the
 Before the port opens, `services/dbSelfCheck.ts` refuses to start if `DB_USER`
 is a superuser, bypasses RLS, belongs to another role or owns anything, **or if
 any tenant table (every table with `org_id`, plus `organizations`) lacks
-`ENABLE`, `FORCE` or the `tenant_isolation` policy**. The error names the
-tables. A half-migrated database cannot serve requests.
+`ENABLE`, `FORCE` or the `tenant_isolation` policy, or carries any other policy,
+or a policy expression other than the one above, or if any other public table has
+a policy at all**. Permissive policies OR together, so a second one would open
+every org. The error names the tables. A half-migrated or hand-edited database
+cannot serve requests.
+
+**Client-supplied foreign ids.** Foreign key checks bypass RLS, so an insert that
+takes an id from the request reads it through RLS first (404 if not visible):
+the invoice's customer, a purchase order's vendor and products, and the customer
+on a loyalty points change.
 
 ## Adding a table
 

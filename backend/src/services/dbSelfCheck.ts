@@ -36,26 +36,49 @@ export async function assertAppRoleIsSafe(): Promise<void> {
     const unprotected = await tablesWithoutTenantIsolation(pool);
     if (unprotected.length > 0) {
       throw new Error(
-        `Row-level security is not in force on: ${unprotected.join(', ')}. ` +
-          'Each needs ENABLE and FORCE ROW LEVEL SECURITY and the tenant_isolation policy; run the migrator (migration 057).'
+        `Row-level security is not in force as migration 057 sets it on: ${unprotected.join(', ')}. ` +
+          'Each tenant table needs ENABLE and FORCE ROW LEVEL SECURITY and exactly one policy, tenant_isolation, ' +
+          'and no other public table may carry a policy; run the migrator, and drop any policy added by hand.'
       );
     }
   });
 }
 
 /**
- * Tenant tables (every public table with org_id, plus organizations) missing RLS, FORCE or the policy:
- * a half-migrated database would serve every org's rows to every request, so it must not start.
+ * The tenant policy's expression as Postgres stores it (pg_policies.qual and with_check), with the key
+ * column (org_id, or id on organizations) for %s. Compared as text, so any rewrite of it fails the check.
+ */
+const TENANT_POLICY = "(%s = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)";
+
+/**
+ * Tables whose row-level security is not exactly what migration 057 sets: a tenant table (every public
+ * table with org_id, plus organizations) without ENABLE, FORCE, or with anything but the one
+ * tenant_isolation policy; and any other public table with a policy at all. Permissive policies OR
+ * together, so a second one, or the same name with a looser expression, would open every org.
  */
 async function tablesWithoutTenantIsolation(pool: Pick<Pool, 'query'>): Promise<string[]> {
   const { rows } = await pool.query<{ name: string }>(
-    `SELECT c.relname AS name FROM pg_class c
-      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
-        AND (c.relname = 'organizations'
-             OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped))
-        AND NOT (c.relrowsecurity AND c.relforcerowsecurity
-                 AND EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = c.oid AND p.polname = 'tenant_isolation'))
-      ORDER BY 1`
+    `WITH t AS (
+       SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+              CASE WHEN c.relname = 'organizations' THEN 'id' ELSE 'org_id' END AS key,
+              c.relname = 'organizations'
+                OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped) AS tenant
+         FROM pg_class c
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+     )
+     SELECT t.relname AS name FROM t
+      WHERE t.tenant AND NOT (
+        t.relrowsecurity AND t.relforcerowsecurity
+        AND (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = t.relname) = 1
+        AND EXISTS (SELECT 1 FROM pg_policies p
+                     WHERE p.schemaname = 'public' AND p.tablename = t.relname AND p.policyname = 'tenant_isolation'
+                       AND p.cmd = 'ALL' AND p.permissive = 'PERMISSIVE' AND p.roles = '{public}'
+                       AND p.qual = format($1, t.key) AND p.with_check = format($1, t.key)))
+     UNION
+     SELECT t.relname FROM t
+      WHERE NOT t.tenant AND EXISTS (SELECT 1 FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = t.relname)
+     ORDER BY 1`,
+    [TENANT_POLICY]
   );
   return rows.map((r) => r.name);
 }

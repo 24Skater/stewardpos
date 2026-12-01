@@ -15,7 +15,7 @@ const mark = tag();
 const PASSWORD = 'CorrectHorse1!';
 
 let h: Harness;
-const org: { email: string; token: string; product: string; order: string }[] = [];
+const org: { email: string; token: string; product: string; order: string; customer: string }[] = [];
 
 beforeAll(async () => {
   h = await connect();
@@ -30,15 +30,22 @@ beforeAll(async () => {
     const product = await h.query("INSERT INTO products (org_id, name, base_price_cents, category, description) VALUES ($1, $2, 100, 'c', $3) RETURNING id", [orgId, `${mark}-product-${i}`, mark]);
     const order = await h.query("INSERT INTO orders (org_id, subtotal_cents, total_cents, payment_method) VALUES ($1, 100, 100, 'cash') RETURNING id", [orgId]);
     await h.query('INSERT INTO settings (org_id, store_name) VALUES ($1, $2)', [orgId, `${mark}-store-${i}`]);
+    const customer = await h.query("INSERT INTO customers (org_id, name) VALUES ($1, 'Same') RETURNING id", [orgId]);
 
     const login = await request(app).post('/api/auth/login').send({ email, password: PASSWORD });
     expect(login.status).toBe(200);
-    org.push({ email, token: login.body.data.token, product: String(product.rows[0].id), order: String(order.rows[0].id) });
+    org.push({
+      email,
+      token: login.body.data.token,
+      product: String(product.rows[0].id),
+      order: String(order.rows[0].id),
+      customer: String(customer.rows[0].id),
+    });
   }
 }, 30_000);
 
 afterAll(async () => {
-  for (const table of ['user_roles', 'orders', 'products', 'settings', 'users', 'roles', 'audit_logs']) {
+  for (const table of ['audit_logs', 'outbox_events', 'user_roles', 'invoice_lines', 'invoices', 'invoice_counters', 'orders', 'products', 'customers', 'settings', 'users', 'roles']) {
     await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [ORGS]);
   }
   await h.query('DELETE FROM organizations WHERE id = ANY($1)', [ORGS]);
@@ -76,5 +83,19 @@ describe('two orgs through the HTTP API', () => {
       expect(settings.status).toBe(200);
       expect(settings.body.data.storeName).toBe(`${mark}-store-${i}`);
     }
+  });
+
+  it("refuses an invoice for the other org's customer as not found, which a foreign key alone would accept", async () => {
+    const invoice = (customer: string) =>
+      request(app)
+        .post('/api/invoices')
+        .set('Authorization', `Bearer ${org[0].token}`)
+        .send({ customerId: customer, items: [{ productId: org[0].product, quantity: 1 }] });
+
+    const foreign = await invoice(org[1].customer);
+    expect(foreign.status).toBe(404);
+    expect(foreign.body.error).toMatch(/Customer/);
+    const own = await invoice(org[0].customer);
+    expect(own.body.error ?? '').not.toMatch(/Customer/);
   });
 });

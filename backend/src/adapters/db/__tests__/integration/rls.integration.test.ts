@@ -143,6 +143,24 @@ describe('two orgs with the same data', () => {
     );
   });
 
+  it('refuses loyalty points for the other org\'s customer instead of opening an account for it', async () => {
+    // Foreign key checks bypass RLS, so the insert alone would accept org B's customer id.
+    await as(ORG_A, "INSERT INTO loyalty_programs (name, is_active) VALUES ($1, true)", [mark]);
+    try {
+      const adapter = h.as(ORG_A);
+      await expect(
+        adapter.applyLoyaltyPoints({ customerId: ids[ORG_B].customers, type: 'adjust', points: 5 })
+      ).rejects.toThrow(/Customer/);
+      await expect(
+        adapter.applyLoyaltyPoints({ customerId: ids[ORG_A].customers, type: 'adjust', points: 5 })
+      ).resolves.toMatchObject({ points: 5 });
+    } finally {
+      await h.query('DELETE FROM loyalty_transactions WHERE org_id = ANY($1)', [ORGS]);
+      await h.query('DELETE FROM customer_loyalty WHERE org_id = ANY($1)', [ORGS]);
+      await h.query('DELETE FROM loyalty_programs WHERE org_id = ANY($1)', [ORGS]);
+    }
+  });
+
   it('shows each org only its own organizations row', async () => {
     for (const orgId of ORGS) {
       expect((await as(orgId, 'SELECT id FROM organizations')).rows).toEqual([{ id: orgId }]);
@@ -160,14 +178,29 @@ describe('the system path', () => {
   });
 });
 
+interface Policy {
+  name: string;
+  cmd: string;
+  permissive: string;
+  roles: string[];
+  qual: string | null;
+  with_check: string | null;
+}
+
 interface TableFacts {
   name: string;
   has_org_id: boolean;
   rls: boolean;
   forced: boolean;
-  policy: string | null;
+  policies: Policy[];
   org_index: boolean;
 }
+
+/** Exactly the one policy 057 creates, as pg_policies stores it (read from a live database). */
+const onlyTenantPolicy = (key: 'org_id' | 'id'): Policy[] => {
+  const expression = `(${key} = (NULLIF(current_setting('app.org_id'::text, true), ''::text))::uuid)`;
+  return [{ name: 'tenant_isolation', cmd: 'ALL', permissive: 'PERMISSIVE', roles: ['public'], qual: expression, with_check: expression }];
+};
 
 describe('the catalogue', () => {
   let tables: TableFacts[];
@@ -178,8 +211,10 @@ describe('the catalogue', () => {
         `SELECT c.relname AS name,
                 EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped) AS has_org_id,
                 c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
-                (SELECT p.cmd || ' ' || p.qual || ' / ' || p.with_check FROM pg_policies p
-                  WHERE p.schemaname = 'public' AND p.tablename = c.relname AND p.policyname = 'tenant_isolation') AS policy,
+                COALESCE((SELECT json_agg(json_build_object('name', p.policyname, 'cmd', p.cmd, 'permissive', p.permissive,
+                                                           'roles', p.roles, 'qual', p.qual, 'with_check', p.with_check)
+                                          ORDER BY p.policyname)
+                            FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname), '[]') AS policies,
                 EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
                          WHERE i.indrelid = c.oid AND a.attname = 'org_id') AS org_index
            FROM pg_class c
@@ -189,25 +224,23 @@ describe('the catalogue', () => {
     ).rows as unknown as TableFacts[];
   });
 
-  it('forces RLS, with the tenant policy and an org_id-leading index, on every table with org_id', () => {
+  it('forces RLS, with only the tenant policy and an org_id-leading index, on every table with org_id', () => {
     const tenant = tables.filter((t) => t.has_org_id);
     expect(tenant.length).toBeGreaterThan(70);
-    const wrong = tenant
-      .filter((t) => !t.rls || !t.forced || !t.org_index || !t.policy?.includes("org_id = (NULLIF(current_setting('app.org_id'::text, true)"))
-      .map((t) => t.name);
-    expect(wrong).toEqual([]);
     for (const t of tenant) {
-      expect(t.policy, t.name).toMatch(/^ALL .+ \/ .+app\.org_id/);
+      // Permissive policies OR together: a second one, or a looser expression, would open every org.
+      expect({ name: t.name, rls: t.rls, forced: t.forced, org_index: t.org_index, policies: t.policies }).toEqual({
+        name: t.name, rls: true, forced: true, org_index: true, policies: onlyTenantPolicy('org_id'),
+      });
     }
   });
 
-  it('lists every table without org_id explicitly, and forces RLS on organizations by its id', () => {
+  it('lists every table without org_id explicitly: organizations keyed by id, schema_migrations with no policy', () => {
     // A new table without org_id fails here: add org_id (STANDARDS rule 5) or justify it on this list.
     const ALLOWLIST = ['organizations', 'schema_migrations'];
     expect(tables.filter((t) => !t.has_org_id).map((t) => t.name)).toEqual(ALLOWLIST);
 
-    const orgs = tables.find((t) => t.name === 'organizations');
-    expect(orgs).toMatchObject({ rls: true, forced: true });
-    expect(orgs?.policy).toMatch(/^ALL \(id = .+app\.org_id/);
+    expect(tables.find((t) => t.name === 'organizations')).toMatchObject({ rls: true, forced: true, policies: onlyTenantPolicy('id') });
+    expect(tables.find((t) => t.name === 'schema_migrations')?.policies).toEqual([]);
   });
 });

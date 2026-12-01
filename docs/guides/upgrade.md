@@ -75,6 +75,13 @@ default and keys on about 70, all in one transaction, so it holds `ACCESS EXCLUS
 locks on those tables and rewrites the 18 until it commits. Run it in a quiet
 period on a large install (back up first, as always).
 
+**Migration 057 (row-level security).** It enables and forces RLS on every tenant
+table and builds the 23 missing `org_id` indexes with plain `CREATE INDEX`, not
+`CONCURRENTLY`, so writes to each of those tables pause while its index builds.
+Brief on a normal install; on a large one, run it alongside 056 in the same quiet
+period. After it, the server refuses to start unless RLS is in force on every
+tenant table (see [multi-tenant.md](./multi-tenant.md)).
+
 **Managed Postgres (RDS, Cloud SQL and similar).** The administrative user these
 services hand you is usually not a true superuser (RDS's `rds_superuser`, Cloud
 SQL's `cloudsqlsuperuser`), and some providers refuse `BYPASSRLS` altogether.
