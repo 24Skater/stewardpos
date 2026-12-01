@@ -52,4 +52,5 @@ export {
 } from './useRegisters';
 export { useCurrentShift, useEndShift, useRegisterShiftLog, useStartShift } from './useShifts';
 export { useRegisterOverrides, useRequestOverride } from './useOverrides';
+export { useCreateCustomerDisplay, useCustomerDisplays, useRevokeCustomerDisplay, useSetDisplayTouch } from './useCustomerDisplays';
 export { useEditTimeEntry, usePunch, useTimeEntries } from './useTimeClock';

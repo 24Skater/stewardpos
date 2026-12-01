@@ -17,6 +17,8 @@ export { customersApi } from './customers';
 export { discountsApi } from './discounts';
 export { drawerApi } from './drawer';
 export { timeClockApi } from './timeClock';
+export { displayApi, pairDisplay, sendDisplayTip, streamDisplay, DisplayAuthError, DISPLAY_CHANNEL } from './display';
+export type { CreatedCustomerDisplay, CustomerDisplayDevice, DisplayCartRequest, DisplayView } from './display';
 export type {
   EditEntryRequest,
   HoursResponse,

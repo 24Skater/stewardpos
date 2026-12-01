@@ -59,6 +59,7 @@ const AdminRegisters = lazy(() => import("./pages/admin/AdminRegisters"));
 const AdminOverrides = lazy(() => import("./pages/admin/AdminOverrides"));
 const AdminShifts = lazy(() => import("./pages/admin/AdminShifts"));
 const AdminReconciliation = lazy(() => import("./pages/admin/AdminReconciliation"));
+const CustomerDisplay = lazy(() => import("./pages/CustomerDisplay"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
@@ -88,6 +89,8 @@ const App = () => (
               <Route path="/login" element={<Login />} />
               {/* No RequireAuth: the device has no user session when it pairs — see PairRegister.tsx. */}
               <Route path="/pair" element={<PairRegister />} />
+              {/* No sign-in: the screen pairs itself with a code and keeps its own token. */}
+              <Route path="/display" element={<CustomerDisplay />} />
               <Route path="/" element={<RequireTill><POS /></RequireTill>} />
               <Route path="/pos" element={<RequireTill><POS /></RequireTill>} />
               <Route path="/inventory" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><Inventory /></RequireAuth>} />

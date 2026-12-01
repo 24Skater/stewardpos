@@ -30,6 +30,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { useSession } from '@/hooks/queries/useSession';
+import { useSettings } from '@/hooks/queries';
+import CustomerDisplaysDialog from '@/components/registers/CustomerDisplaysDialog';
 import {
   useCreateLocation,
   useCreateRegister,
@@ -62,6 +64,7 @@ import {
   Loader2,
   LogIn,
   MapPin,
+  MonitorSmartphone,
   Pencil,
   Plus,
   Power,
@@ -243,6 +246,11 @@ export default function AdminRegisters() {
   // so there is nothing to re-fetch if this dialog is closed.
   const [pairingCodeTarget, setPairingCodeTarget] = useState<Register | null>(null);
   const [pairingCodeResult, setPairingCodeResult] = useState<RegisterPairingCode | null>(null);
+
+  // Customer-facing display screens (T-32), only offered once the store switches the feature on.
+  const { data: storeSettings } = useSettings();
+  const customerDisplayOn = storeSettings?.features?.customerDisplay === true;
+  const [displaysTarget, setDisplaysTarget] = useState<Register | null>(null);
 
   // Revoke is a two-step confirmation: the plain confirm below, and — only
   // reached if the backend answers 409 for an open drawer — a second,
@@ -714,6 +722,16 @@ export default function AdminRegisters() {
                                           <KeyRound className="w-4 h-4" aria-hidden="true" />
                                         </Button>
                                       )}
+                                      {customerDisplayOn && register.status !== 'retired' && (
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          aria-label={`Customer display for ${register.displayCode}`}
+                                          onClick={() => setDisplaysTarget(register)}
+                                        >
+                                          <MonitorSmartphone className="w-4 h-4" aria-hidden="true" />
+                                        </Button>
+                                      )}
                                       {canDelete && register.status !== 'retired' && (
                                         <Button
                                           variant="ghost"
@@ -1104,6 +1122,16 @@ export default function AdminRegisters() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {displaysTarget && (
+          <CustomerDisplaysDialog
+            registerId={displaysTarget.id}
+            registerCode={displaysTarget.displayCode}
+            open
+            canWrite={canWrite}
+            onOpenChange={(open) => !open && setDisplaysTarget(null)}
+          />
+        )}
 
         {/* Revoke confirmation */}
         <AlertDialog open={revokeTarget != null} onOpenChange={(open) => !open && setRevokeTarget(null)}>

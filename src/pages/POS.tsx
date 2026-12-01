@@ -57,7 +57,9 @@ import {
   toDiscountRequests as discountRequestsOf,
   withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound } from "lucide-react";
+import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
+import { useCustomerDisplaySync } from "@/hooks/useCustomerDisplaySync";
+import type { DisplayCartRequest } from "@/lib/api";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
 import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
@@ -611,6 +613,33 @@ export default function POS() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quoteKey]);
 
+  // Customer-facing display: the server prices what it shows, and a touch display may send back a tip.
+  const customerDisplayOn = settings?.features?.customerDisplay === true;
+  const displayCart: DisplayCartRequest | null =
+    customerDisplayOn && (cart.length > 0 || giftSales.length > 0)
+      ? {
+          items: cart.map((i) => ({
+            productId: i.productId,
+            ...(i.variantId ? { variantId: i.variantId } : {}),
+            quantity: i.quantity,
+            ...(i.openPriceCents !== undefined ? { openPriceCents: i.openPriceCents } : {}),
+            ...(i.modifierOptionIds?.length ? { modifierOptionIds: i.modifierOptionIds } : {}),
+          })),
+          appliedDiscounts: toDiscountRequests(appliedDiscounts),
+          ...(taxExemption ? { taxExemption } : {}),
+          ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
+          ...loyaltyField(),
+          paymentStatus: checkoutOpen ? 'paying' : 'idle',
+        }
+      : null;
+  const { markPaid: markDisplayPaid } = useCustomerDisplaySync({
+    enabled: customerDisplayOn,
+    cart: displayCart,
+    onCustomerTip: (chosen) => {
+      if (tipsEnabled) setTip(chosen);
+    },
+  });
+
   const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
   // Same base as the server: total less tax is the pre-tax, post-discount amount.
   const tipBase = totals.total - totals.taxTotal - giftSoldDollars;
@@ -1073,6 +1102,7 @@ export default function POS() {
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(undefined);
       finishGiftCards(response.giftCardsIssued);
+      markDisplayPaid();
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
@@ -1305,6 +1335,7 @@ export default function POS() {
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(authCode);
       finishGiftCards(response.giftCardsIssued);
+      markDisplayPaid();
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
@@ -1426,6 +1457,17 @@ export default function POS() {
               </div>
             )}
             <RegisterSwitcher />
+            {customerDisplayOn && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-border"
+                onClick={() => window.open('/display?local=1', 'steward-customer-display')}
+              >
+                <MonitorSmartphone className="w-4 h-4 mr-1" aria-hidden="true" />
+                Customer display
+              </Button>
+            )}
             <Button
               variant="outline"
               onClick={() => setDrawerDialogOpen(true)}
