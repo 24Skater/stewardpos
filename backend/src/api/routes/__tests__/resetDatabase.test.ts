@@ -91,14 +91,21 @@ describe('POST /api/admin/reset-database', () => {
 
   it('proceeds in development with the confirmation', async () => {
     (config as { nodeEnv: string }).nodeEnv = 'development';
+    // Own configuration, not whatever the environment happens to hold.
+    const original = { ...config.database };
+    config.database.adapter = 'postgres';
+    config.database.ownerUser = 'shop_owner';
+    try {
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
 
-    const response = await request(app)
-      .post('/api/admin/reset-database')
-      .set('Authorization', `Bearer ${token()}`)
-      .send({ confirm: 'RESET' });
-
-    expect(response.status).toBe(200);
-    expect(seed).toHaveBeenCalled();
+      expect(response.status).toBe(200);
+      expect(seed).toHaveBeenCalled();
+    } finally {
+      Object.assign(config.database, original);
+    }
   });
 
   it('resets through the owner-role service on Postgres, before reseeding', async () => {

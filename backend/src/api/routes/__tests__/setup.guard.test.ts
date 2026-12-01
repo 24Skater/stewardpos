@@ -3,7 +3,14 @@ import type { Request, Response, NextFunction } from 'express';
 
 // The setup router pulls in config (which demands a 32-char JWT secret) and the real
 // database service. Both are stubbed so the guard can be exercised in isolation.
-const database: Record<string, unknown> = { adapter: 'postgres', host: 'db.internal', user: 'shop_app', password: 'pw' };
+const database: Record<string, unknown> = {
+  adapter: 'postgres',
+  host: 'db.internal',
+  user: 'shop_app',
+  password: 'pw',
+  systemUser: 'shop_system',
+  systemPassword: 'system-pw',
+};
 vi.mock('../../../config', () => ({
   default: {
     database,
@@ -20,7 +27,7 @@ vi.mock('../../../services/database', () => ({
   },
 }));
 
-// The real setupState runs, against a mocked driver: the guard reads as the app role.
+// The real setupState runs, against a mocked driver: the guard reads as the system role.
 const query = vi.fn();
 const poolConfigs: Array<Record<string, unknown>> = [];
 vi.mock('pg', () => ({
@@ -71,6 +78,8 @@ describe('rejectIfAlreadySetUp', () => {
     vi.clearAllMocks();
     poolConfigs.length = 0;
     database.host = 'db.internal';
+    database.systemUser = 'shop_system';
+    database.systemPassword = 'system-pw';
   });
 
   it('blocks setup with 409 once an admin account exists', async () => {
@@ -105,17 +114,31 @@ describe('rejectIfAlreadySetUp', () => {
     expect(next).toHaveBeenCalledOnce();
   });
 
-  it('allows setup when Postgres is not configured at all, without touching a database', async () => {
+  it('never treats a missing host as a first run, since the driver would fall back to localhost', async () => {
     database.host = undefined;
+    stubDb({ schemaExists: true, adminCount: 1 });
     const res = makeRes();
     const next = vi.fn() as unknown as NextFunction;
 
     await rejectIfAlreadySetUp({} as Request, res, next);
 
-    expect(next).toHaveBeenCalledOnce();
-    expect(query).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(409);
+    expect(next).not.toHaveBeenCalled();
   });
 
+  it('fails closed with 503 when there are no system credentials', async () => {
+    database.systemUser = undefined;
+    database.systemPassword = undefined;
+    stubDb({ schemaExists: true, adminCount: 0 });
+    const res = makeRes();
+    const next = vi.fn() as unknown as NextFunction;
+
+    await rejectIfAlreadySetUp({} as Request, res, next);
+
+    expect(res.statusCode).toBe(503);
+    expect(next).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
   it('fails closed with 503 when a configured database is unreachable', async () => {
     // Opening the guard on a database error would let anyone who can make it error mint an admin.
     query.mockReset().mockRejectedValue(new Error('ECONNREFUSED'));
@@ -147,13 +170,21 @@ describe('rejectIfAlreadySetUp', () => {
     expect(res.statusCode).toBe(503);
   });
 
-  it('reads as the app role, not the owner', async () => {
+  it('reads as the system role so it sees every organisation, never the owner', async () => {
     database.ownerUser = 'shop_owner';
     stubDb({ schemaExists: true, adminCount: 0 });
 
     await rejectIfAlreadySetUp({} as Request, makeRes(), vi.fn() as unknown as NextFunction);
 
-    expect(poolConfigs[0]).toMatchObject({ user: 'shop_app' });
+    expect(poolConfigs[0]).toMatchObject({ user: 'shop_system', ssl: false });
     delete database.ownerUser;
+  });
+
+  it('looks for the users table only in the public or current schema', async () => {
+    stubDb({ schemaExists: true, adminCount: 0 });
+
+    await rejectIfAlreadySetUp({} as Request, makeRes(), vi.fn() as unknown as NextFunction);
+
+    expect(String(query.mock.calls[0][0])).toContain("table_schema IN ('public', current_schema())");
   });
 });

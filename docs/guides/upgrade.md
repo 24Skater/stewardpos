@@ -48,6 +48,13 @@ openssl rand -base64 32   # DB_APP_PASSWORD
 openssl rand -base64 32   # DB_SYSTEM_PASSWORD
 ```
 
+With Postgres, `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` must all be
+set (the backend no longer falls back to the driver's defaults), and
+`DB_SYSTEM_USER` / `DB_SYSTEM_PASSWORD` must stay set on the running server: the
+first-run check reads through the system role and answers 503 without it. At
+start the backend also refuses a `DB_USER` that is a superuser, bypasses
+row-level security, belongs to another role or owns anything.
+
 Then `up -d --build` as usual. The entrypoint's migrate step runs once as the
 owner, creates both roles, grants them access to every table, and the server
 starts as the app role. Nothing in your data changes, and the owner's password

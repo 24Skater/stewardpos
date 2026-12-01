@@ -26,7 +26,7 @@ async function run(pool: Pool, template: string, ...args: string[]): Promise<voi
  * the owner) or owns objects would carry privileges the grants below do not account for, so refuse
  * rather than quietly adopt it. Typical cause: DB_USER pointed at an existing, more privileged role.
  */
-async function assertPowerless(pool: Pool, names: string[]): Promise<void> {
+export async function assertPowerless(pool: Pool, names: string[]): Promise<void> {
   const { rows } = await pool.query<{ role: string; why: string }>(
     `SELECT r.rolname AS role, 'is a member of ' || g.rolname AS why
        FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member JOIN pg_roles g ON g.oid = m.roleid
@@ -36,7 +36,9 @@ async function assertPowerless(pool: Pool, names: string[]): Promise<void> {
      UNION ALL SELECT r.rolname, 'owns function ' || p.proname
        FROM pg_proc p JOIN pg_roles r ON r.oid = p.proowner WHERE r.rolname = ANY($1)
      UNION ALL SELECT r.rolname, 'owns schema ' || n.nspname
-       FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE r.rolname = ANY($1)`,
+       FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE r.rolname = ANY($1)
+     UNION ALL SELECT r.rolname, 'owns database ' || d.datname
+       FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = ANY($1)`,
     [names]
   );
   if (rows.length > 0) {

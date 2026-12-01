@@ -10,7 +10,13 @@ import { PERMISSION_RESOURCES } from '../middleware/authorize';
 import { ValidationError, getErrorMessage } from '../../utils/errors';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
-import { createFirstAdmin, readPostgresSetupState } from '../../services/setupState';
+import {
+  createFirstAdmin,
+  createFirstAdminSqlite,
+  readPostgresSetupState,
+  readSqliteSetupState,
+  type FirstAdminResult,
+} from '../../services/setupState';
 
 const router = Router();
 
@@ -19,46 +25,16 @@ type SetupState = import('../../services/setupState').SetupState;
 /**
  * Inspect whether this instance has already been provisioned.
  *
- * Postgres fails closed: only "not configured" or "no users table" is a first run, and any other
- * error propagates (the guard answers 503). The old behaviour treated every error as not-set-up,
- * which let anyone who could make the database error mint themselves an admin. SQLite keeps its
- * lenient read: a missing file or table is a genuine first run there.
+ * Fails closed on both adapters: the only first run is "no users table", and any error propagates so the
+ * guard answers 503. Treating a database error as "not set up" would let anyone who can make it error
+ * mint themselves an admin.
  */
 async function getSetupState(): Promise<SetupState> {
   if (config.database.adapter === 'postgres') {
     return readPostgresSetupState();
   }
-
-  const sqliteDb = (db.getAdapter() as any).db;
-  let isInitialized = false;
-  try {
-    const tables = sqliteDb.prepare(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
-    ).get();
-    isInitialized = !!tables;
-  } catch (error) {
-    isInitialized = false;
-  }
-
-  let hasAdminUser = false;
-  if (isInitialized) {
-    try {
-      const result = sqliteDb.prepare(
-        `SELECT COUNT(*) as count
-         FROM users u
-         JOIN user_roles ur ON u.id = ur.user_id
-         JOIN roles r ON ur.role_id = r.id
-         WHERE r.system_role = 'admin'`
-      ).get() as any;
-      hasAdminUser = (result?.count || 0) > 0;
-    } catch (error) {
-      hasAdminUser = false;
-    }
-  }
-
-  return { isInitialized, hasAdminUser };
+  return readSqliteSetupState((db.getAdapter() as any).db);
 }
-
 function setupStateUnavailable(res: Response, error: unknown) {
   logger.error('Setup state could not be read; refusing setup:', error);
   return res.status(503).json({
@@ -229,69 +205,25 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
     // Step 3: Create admin user
     logger.info('Creating admin user...');
     try {
-      const adapter = db.getAdapter();
       const passwordHash = await bcrypt.hash(setupData.adminUser.password, BCRYPT_ROUNDS);
+      const input = {
+        email: setupData.adminUser.email,
+        name: setupData.adminUser.name,
+        passwordHash,
+        adminPermissions: fullPermissions(),
+      };
+      const created: FirstAdminResult =
+        config.database.adapter === 'postgres'
+          ? await createFirstAdmin(input)
+          : createFirstAdminSqlite((db.getAdapter() as any).db, input);
 
-      if (config.database.adapter === 'postgres') {
-        const created = await createFirstAdmin({
-          email: setupData.adminUser.email,
-          name: setupData.adminUser.name,
-          passwordHash,
-          adminPermissions: fullPermissions(),
-        });
-        if (created === 'duplicate-email') {
-          return res.status(409).json({
-            success: false,
-            error: 'A user with that email address already exists.',
-          });
-        }
-      } else {
-        const sqliteDb = (adapter as any).db;
-        
-        // Get or create admin role
-        let role = sqliteDb.prepare("SELECT id FROM roles WHERE system_role = ?").get('admin') as any;
-        if (!role) {
-          const roleResult = sqliteDb.prepare(
-            `INSERT INTO roles (name, system_role, permissions)
-             VALUES (?, ?, ?)
-             RETURNING id`
-          ).get(
-            'Administrator',
-            'admin',
-            JSON.stringify(fullPermissions())
-          );
-          role = { id: roleResult.id };
-        }
-
-        // Create admin user. See the Postgres branch above — never upsert credentials
-        // from an unauthenticated route.
-        const userResult = sqliteDb.prepare(
-          `INSERT INTO users (email, password_hash, name, status)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT (email) DO NOTHING
-           RETURNING id`
-        ).get(
-          setupData.adminUser.email,
-          passwordHash,
-          setupData.adminUser.name,
-          'active'
-        );
-
-        if (!userResult) {
-          return res.status(409).json({
-            success: false,
-            error: 'A user with that email address already exists.',
-          });
-        }
-
-        const userId = userResult.id;
-
-        // Assign admin role (ids are TEXT hex, not rowids)
-        sqliteDb.prepare(
-          `INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)`
-        ).run(userId, role.id);
+      if (created === 'already-set-up') {
+        // Lost a race with another setup request that finished first.
+        return res.status(409).json({ success: false, error: 'Setup has already been completed for this instance.' });
       }
-    } catch (error: unknown) {
+      if (created === 'duplicate-email') {
+        return res.status(409).json({ success: false, error: 'A user with that email address already exists.' });
+      }    } catch (error: unknown) {
       logger.error('Failed to create admin user:', error);
       return res.status(500).json({
         success: false,

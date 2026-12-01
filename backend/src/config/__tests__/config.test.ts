@@ -16,7 +16,8 @@ const GOOD_SECRET = 'a'.repeat(32);
 /** Load a fresh copy of the config module under the given environment. */
 async function loadConfig(env: Record<string, string | undefined>) {
   vi.resetModules();
-  for (const [key, value] of Object.entries(env)) {
+  // SQLite unless a test asks for Postgres, which would otherwise demand a full set of DB_* variables.
+  for (const [key, value] of Object.entries({ DB_ADAPTER: 'sqlite', ...env })) {
     if (value === undefined) vi.stubEnv(key, '');
     else vi.stubEnv(key, value);
   }
@@ -45,7 +46,7 @@ afterEach(() => {
 
 describe('a valid environment', () => {
   it('builds', async () => {
-    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET, DB_ADAPTER: 'postgres' });
+    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET });
 
     expect(config.jwt.secret).toBe(GOOD_SECRET);
   });
@@ -113,6 +114,12 @@ describe('database roles', () => {
 
   it('refuses a role name that is not a plain identifier', async () => {
     await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_USER: 'app"; DROP' })).rejects.toThrow(/process.exit/);
+  });
+
+  it.each(['DB_HOST', 'DB_NAME'])('refuses Postgres without %s, which the driver would otherwise default silently', async (name) => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, [name]: '' })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toContain(name);
   });
 
   it('needs none of this on SQLite', async () => {

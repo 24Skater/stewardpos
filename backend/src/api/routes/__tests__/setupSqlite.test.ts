@@ -16,9 +16,16 @@ const sqlite = vi.hoisted(() => ({
   usersTableExists: true,
   adminCount: 0,
   emailTaken: false,
+  countThrows: false,
+  /** Admin count answers: first the guard's read, then the re-check inside the transaction. */
+  countSequence: undefined as number[] | undefined,
+  execs: [] as string[],
 }));
 
 const fakeDb = {
+  exec: (sql: string) => {
+    sqlite.execs.push(sql);
+  },
   prepare: (sql: string) => ({
     get: (...args: unknown[]) => {
       if (/RETURNING id/.test(sql)) {
@@ -27,7 +34,10 @@ const fakeDb = {
         return conflict ? undefined : { id: `hex-${sqlite.runs.length}` };
       }
       if (/sqlite_master/.test(sql)) return sqlite.usersTableExists ? { name: 'users' } : undefined;
-      if (/COUNT\(\*\)/.test(sql)) return { count: sqlite.adminCount };
+      if (/COUNT\(\*\)/.test(sql)) {
+        if (sqlite.countThrows) throw new Error('database is locked');
+        return { count: sqlite.countSequence ? (sqlite.countSequence.shift() ?? 1) : sqlite.adminCount };
+      }
       if (/SELECT id FROM roles/.test(sql)) return sqlite.adminRole;
       return undefined;
     },
@@ -81,6 +91,9 @@ beforeEach(() => {
   sqlite.usersTableExists = true;
   sqlite.adminCount = 0;
   sqlite.emailTaken = false;
+  sqlite.countThrows = false;
+  sqlite.countSequence = undefined;
+  sqlite.execs = [];
   config.database.adapter = 'sqlite';
   runMigrations.mockResolvedValue(undefined);
 });
@@ -113,9 +126,34 @@ describe('GET /api/setup/status on SQLite', () => {
 
     expect(body.data).toMatchObject({ isInitialized: true, hasAdminUser: true, needsSetup: false });
   });
+  it('fails closed with 503 when the admin count cannot be read', async () => {
+    sqlite.countThrows = true;
+
+    const status = await request(app).get('/api/setup/status');
+    const complete = await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(status.status).toBe(503);
+    expect(complete.status).toBe(503);
+    expect(inserts('users')).toHaveLength(0);
+  });
 });
 
 describe('POST /api/setup/complete on SQLite', () => {
+  it('creates the admin inside BEGIN IMMEDIATE and commits', async () => {
+    await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(sqlite.execs).toEqual(['BEGIN IMMEDIATE', 'COMMIT']);
+  });
+
+  it('answers 409 and rolls back when another setup created an admin after the guard passed', async () => {
+    sqlite.countSequence = [0, 1];
+
+    const response = await request(app).post('/api/setup/complete').send(SETUP);
+
+    expect(response.status).toBe(409);
+    expect(sqlite.execs).toEqual(['BEGIN IMMEDIATE', 'ROLLBACK']);
+    expect(inserts('users')).toHaveLength(0);
+  });
   it('creates the admin role and the admin, and links them', async () => {
     const response = await request(app).post('/api/setup/complete').send(SETUP);
 

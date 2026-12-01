@@ -4,6 +4,7 @@ export const ROLE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 interface DbRoleSettings {
   adapter: string;
   host?: string;
+  name?: string;
   user?: string;
   password?: string;
   ownerUser?: string;
@@ -15,19 +16,21 @@ interface DbRoleSettings {
 /**
  * A configured Postgres install must name three distinct roles. Refusing here, rather than falling
  * back to the owner, is the point: an app that quietly connects as the owner is exactly what row-level
- * security cannot defend against. Not enforced until a host is set, so an unconfigured process (the
- * first-run wizard, unit tests) still loads.
+ * security cannot defend against.
+ *
+ * Postgres requires its connection settings outright. A missing DB_HOST is not "not configured yet": the
+ * driver falls back to PGHOST or localhost, so the server would quietly use a database nobody named.
  */
 export function assertDistinctDbRoles(db: DbRoleSettings): void {
-  if (db.adapter !== 'postgres' || !db.host) return;
+  if (db.adapter !== 'postgres') return;
 
   // The running server only needs the app role. The owner and system credentials are optional here:
   // the entrypoint strips the owner's after migrating, and the migrator checks for its own.
-  const missing = ([['DB_USER', db.user], ['DB_PASSWORD', db.password]] as const)
+  const missing = ([['DB_HOST', db.host], ['DB_NAME', db.name], ['DB_USER', db.user], ['DB_PASSWORD', db.password]] as const)
     .filter(([, value]) => !value)
     .map(([name]) => name);
   if (missing.length > 0) {
-    throw new Error(`Postgres needs the app role; not set: ${missing.join(', ')}. See docs/guides/upgrade.md.`);
+    throw new Error(`Postgres needs its connection settings; not set: ${missing.join(', ')}. See docs/guides/upgrade.md.`);
   }
 
   if (db.ownerUser && db.ownerUser === db.user) {

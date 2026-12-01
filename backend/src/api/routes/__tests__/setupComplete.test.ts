@@ -21,8 +21,6 @@ const runMigrations = vi.fn();
 const migratorClose = vi.fn();
 const seed = vi.fn();
 const seederClose = vi.fn();
-const poolQuery = vi.fn();
-const poolEnd = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
@@ -45,22 +43,19 @@ vi.mock('../../../services/seeder', () => ({
   },
 }));
 
-// Two kinds of caller share `pg`: the connection probe (`SELECT 1`) and the owner-role queries in
-// services/ownerDb (setup state, the founding admin). Route each to its own spy.
+// Every pool the setup flow opens (system-role reads, the app-role admin insert) lands on `query`.
+// `connect()` hands back a client on the same spy, so the BEGIN / advisory lock / COMMIT calls are visible.
+const poolConfigs: Array<Record<string, unknown>> = [];
 vi.mock('pg', () => ({
   Pool: class {
-    isProbe = false;
-    query = (sql: string, params?: unknown[]) => {
-      if (sql === 'SELECT 1') {
-        this.isProbe = true;
-        return poolQuery(sql, params);
-      }
-      return query(sql, params);
-    };
-    end = () => (this.isProbe ? poolEnd() : Promise.resolve());
+    constructor(cfg: Record<string, unknown>) {
+      poolConfigs.push(cfg);
+    }
+    query = (sql: string, params?: unknown[]) => query(sql, params);
+    connect = async () => ({ query: (sql: string, params?: unknown[]) => query(sql, params), release: () => undefined });
+    end = () => Promise.resolve();
   },
 }));
-
 const { default: app } = await import('../../../app');
 const { default: config } = await import('../../../config');
 const { PERMISSION_RESOURCES } = await import('../../middleware/authorize');
@@ -75,6 +70,8 @@ const VALID = {
 
 // The migrator step runs only where the server holds owner credentials.
 config.database.adapter = 'postgres';
+config.database.systemUser = 'shop_system';
+config.database.systemPassword = 'system-pw';
 config.database.ownerUser = 'shop_owner';
 
 /** `config` is a module singleton the route deliberately mutates. */
@@ -104,7 +101,7 @@ function adapterAnswers({ existingAdminRole = false, emailTaken = false } = {}) 
 beforeEach(() => {
   vi.clearAllMocks();
   adapterAnswers();
-  poolQuery.mockResolvedValue({ rows: [{ '?column?': 1 }] });
+  poolConfigs.length = 0;
   runMigrations.mockResolvedValue(undefined);
   migratorClose.mockResolvedValue(undefined);
   seed.mockResolvedValue(undefined);
@@ -169,8 +166,7 @@ describe('step 1 — which database', () => {
       .post('/api/setup/complete')
       .send({ ...VALID, database: { adapter: 'postgres', host: 'attacker.test' } });
 
-    expect(poolQuery).not.toHaveBeenCalled();
-    expect(poolEnd).not.toHaveBeenCalled();
+    expect(poolConfigs.map((c) => c.host)).not.toContain('attacker.test');
   });
 
   it('refuses an adapter that differs from the server’s own DB_ADAPTER', async () => {
@@ -229,6 +225,35 @@ describe('step 2 — migrations', () => {
   });
 });
 describe('step 3 — the founding administrator', () => {
+  it('takes the setup lock and re-checks for an admin inside the transaction', async () => {
+    await request(app).post('/api/setup/complete').send(VALID);
+
+    const sql = query.mock.calls.map(([text]) => String(text));
+    const begin = sql.indexOf('BEGIN');
+    const lock = sql.findIndex((text) => text.includes('pg_advisory_xact_lock'));
+    const insert = sql.findIndex((text) => text.includes('INSERT INTO users'));
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(lock).toBeGreaterThan(begin);
+    expect(insert).toBeGreaterThan(lock);
+    expect(sql).toContain('COMMIT');
+  });
+
+  it('answers 409 and inserts nothing when another setup created the admin first', async () => {
+    let counts = 0;
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      // The guard sees no admin; by the time the lock is held, one exists.
+      if (sql.includes("r.system_role = 'admin'")) return { rows: [{ count: counts++ === 0 ? '0' : '1' }] };
+      return { rows: [] };
+    });
+
+    const response = await request(app).post('/api/setup/complete').send(VALID);
+
+    expect(response.status).toBe(409);
+    const sql = query.mock.calls.map(([text]) => String(text));
+    expect(sql.some((text) => text.includes('INSERT INTO users'))).toBe(false);
+    expect(sql).toContain('ROLLBACK');
+  });
   it('grants every permission resource, not a hand-written subset', async () => {
     // This list drifted once already: it named seven resources and omitted
     // orders, returns and discounts. Harmless only for as long as the

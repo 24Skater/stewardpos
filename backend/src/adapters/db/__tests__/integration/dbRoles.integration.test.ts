@@ -147,6 +147,18 @@ describe('role provisioning safety', () => {
     expect(scramSha256Verifier(process.env.DB_PASSWORD ?? 'stewardpos_app', salt)).toBe(stored);
   });
 
+  it('refuses an existing role that owns a database', async () => {
+    const { provisionRoles } = await import('../../../../services/dbRoles');
+    await h.query('CREATE ROLE t47_dbowner LOGIN');
+    await h.query('CREATE DATABASE t47_owned_db OWNER t47_dbowner');
+    try {
+      await expect(provisionRoles(ownerPool, plan('t47_dbowner'))).rejects.toThrow(/owns database t47_owned_db/);
+    } finally {
+      await h.query('DROP DATABASE t47_owned_db');
+      await dropRole('t47_dbowner');
+    }
+  });
+
   it('closes CREATE on the public schema to PUBLIC', async () => {
     const { rows } = await h.query("SELECT has_schema_privilege('public', 'public', 'CREATE') AS can");
 
@@ -169,6 +181,55 @@ describe('what the app role cannot do', () => {
 
   it('cannot create a role', async () => {
     await expect(app.query('CREATE ROLE t47_nope')).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('the startup self-check', () => {
+  const original = { ...config.database };
+  afterAll(() => {
+    Object.assign(config.database, original);
+  });
+
+  async function check() {
+    const { assertAppRoleIsSafe } = await import('../../../../services/dbSelfCheck');
+    return assertAppRoleIsSafe();
+  }
+
+  it('accepts the configured app role', async () => {
+    await expect(check()).resolves.toBeUndefined();
+  });
+
+  it('refuses a DB_USER that is the owner superuser, naming DB_USER', async () => {
+    config.database.user = process.env.DB_OWNER_USER ?? 'postgres';
+    config.database.password = process.env.DB_OWNER_PASSWORD ?? 'postgres';
+    try {
+      await expect(check()).rejects.toThrow(/DB_USER "postgres" is not a safe role.*superuser/);
+    } finally {
+      Object.assign(config.database, original);
+    }
+  });
+
+  it('refuses a DB_USER that bypasses row-level security', async () => {
+    config.database.user = systemUser;
+    config.database.password = process.env.DB_SYSTEM_PASSWORD ?? 'stewardpos_system';
+    try {
+      await expect(check()).rejects.toThrow(/bypasses row-level security/);
+    } finally {
+      Object.assign(config.database, original);
+    }
+  });
+
+  it('refuses a DB_USER that is a member of another role', async () => {
+    await h.query("CREATE ROLE t47_member2 LOGIN PASSWORD 'pw-t47'");
+    await h.query('GRANT pg_read_all_data TO t47_member2');
+    config.database.user = 't47_member2';
+    config.database.password = 'pw-t47';
+    try {
+      await expect(check()).rejects.toThrow(/DB_USER "t47_member2".*member of pg_read_all_data/);
+    } finally {
+      Object.assign(config.database, original);
+      await h.query('DROP ROLE t47_member2');
+    }
   });
 });
 
