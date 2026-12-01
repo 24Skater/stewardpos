@@ -119,6 +119,7 @@ Branch: `feat/T-49-tenant-schema`. Postgres migration only.
   - Update every `ON CONFLICT` target that names a changed key.
 - **Per-org settings.** Drop `CHECK (id = 1)`, add `UNIQUE (org_id)`, and keep `id` as a surrogate key. `getSettings`/`updateSettings` select by `org_id = current_setting('app.org_id')::uuid` and upsert `ON CONFLICT (org_id)`. Remove the singleton assumption from `SINGLETON_ENTITY_ID`.
 - **Global-table check.** `webhook_events` gains `org_id`. Its primary key becomes `(org_id, id)`, because the same Stripe event id could reach two orgs on different accounts.
+- **Remove the default-org fallbacks left by T-48** (marked `// shortcut:` in code): `systemDb.ts` `orgOf` and `auth.ts` `user.orgId ?? DEFAULT_ORG_ID` throw on a missing org once every `org_id` is `NOT NULL`. `api_keys` gets `org_id` here, so keys stop resolving to the default org.
 - Not in scope: composite foreign keys from child to parent org. Foreign key checks bypass RLS, so a row could point at another org's UUID, but UUIDs are not guessable and the policy's `WITH CHECK` still pins the row's own org. Recorded as a known limit in the guide. Add them later if a real path to a foreign id appears.
 - Tests:
   - The migration runs on a database seeded with data from migration 052, and every backfill is correct.
