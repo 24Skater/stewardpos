@@ -26,13 +26,10 @@ vi.mock('../../../services/database', () => ({
   default: { getAdapter: () => ({ getUserByEmail, getAllUsers }) },
 }));
 
-const usersTableExists = vi.fn();
-const countAdmins = vi.fn();
-vi.mock('../../../services/ownerDb', () => ({
-  usersTableExists: () => usersTableExists(),
-  countAdmins: () => countAdmins(),
+const readPostgresSetupState = vi.fn();
+vi.mock('../../../services/setupState', () => ({
+  readPostgresSetupState: () => readPostgresSetupState(),
   createFirstAdmin: vi.fn(),
-  resetDemoData: vi.fn(),
 }));
 
 const { default: app } = await import('../../../app');
@@ -47,8 +44,7 @@ const { default: app } = await import('../../../app');
  * guard through. Answering per query is what makes this test mean anything.
  */
 function provisioned(yes: boolean) {
-  usersTableExists.mockResolvedValue(true);
-  countAdmins.mockResolvedValue(yes ? 1 : 0);
+  readPostgresSetupState.mockResolvedValue({ isInitialized: true, hasAdminUser: yes });
 }
 
 beforeEach(() => {
@@ -75,6 +71,14 @@ describe('GET /api/setup/status', () => {
     const response = await request(app).get('/api/setup/status');
 
     expect(response.body.data.hasAdminUser).toBe(false);
+  });
+
+  it('answers 503 rather than "needs setup" when the database cannot be read', async () => {
+    readPostgresSetupState.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const response = await request(app).get('/api/setup/status');
+
+    expect(response.status).toBe(503);
   });
 
   it('does not leak account details, only whether one exists', async () => {

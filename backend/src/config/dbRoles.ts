@@ -21,29 +21,27 @@ interface DbRoleSettings {
 export function assertDistinctDbRoles(db: DbRoleSettings): void {
   if (db.adapter !== 'postgres' || !db.host) return;
 
-  const missing = (
-    [
-      ['DB_USER', db.user], ['DB_PASSWORD', db.password],
-      ['DB_OWNER_USER', db.ownerUser], ['DB_OWNER_PASSWORD', db.ownerPassword],
-      ['DB_SYSTEM_USER', db.systemUser], ['DB_SYSTEM_PASSWORD', db.systemPassword],
-    ] as const
-  ).filter(([, value]) => !value).map(([name]) => name);
+  // The running server only needs the app role. The owner and system credentials are optional here:
+  // the entrypoint strips the owner's after migrating, and the migrator checks for its own.
+  const missing = ([['DB_USER', db.user], ['DB_PASSWORD', db.password]] as const)
+    .filter(([, value]) => !value)
+    .map(([name]) => name);
   if (missing.length > 0) {
-    throw new Error(`Postgres needs separate owner, app and system roles; not set: ${missing.join(', ')}. See docs/guides/upgrade.md.`);
+    throw new Error(`Postgres needs the app role; not set: ${missing.join(', ')}. See docs/guides/upgrade.md.`);
   }
 
-  if (db.ownerUser === db.user) {
+  if (db.ownerUser && db.ownerUser === db.user) {
     throw new Error(
       'DB_OWNER_USER and DB_USER must be different roles. DB_USER is the unprivileged app role; ' +
         'DB_OWNER_USER runs migrations. An app that connects as the owner bypasses row-level security.'
     );
   }
-  const names = [db.user, db.ownerUser, db.systemUser];
-  if (new Set(names).size !== 3) {
+  const names = [db.user, db.ownerUser, db.systemUser].filter(Boolean);
+  if (new Set(names).size !== names.length) {
     throw new Error('DB_USER, DB_OWNER_USER and DB_SYSTEM_USER must all be different roles.');
   }
   for (const [name, value] of [['DB_USER', db.user], ['DB_SYSTEM_USER', db.systemUser]]) {
-    if (!ROLE_NAME.test(value as string)) {
+    if (value && !ROLE_NAME.test(value)) {
       throw new Error(`${name} must be letters, digits and underscores only (max 63, not starting with a digit).`);
     }
   }

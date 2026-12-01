@@ -103,8 +103,9 @@ describe('POST /api/admin/reset-database', () => {
 
   it('resets through the owner-role service on Postgres, before reseeding', async () => {
     (config as { nodeEnv: string }).nodeEnv = 'development';
-    const original = config.database.adapter;
+    const original = { ...config.database };
     config.database.adapter = 'postgres';
+    config.database.ownerUser = 'shop_owner';
     try {
       const response = await request(app)
         .post('/api/admin/reset-database')
@@ -115,7 +116,26 @@ describe('POST /api/admin/reset-database', () => {
       expect(resetDemoData).toHaveBeenCalledTimes(1);
       expect(resetDemoData.mock.invocationCallOrder[0]).toBeLessThan(seed.mock.invocationCallOrder[0]);
     } finally {
-      config.database.adapter = original;
+      Object.assign(config.database, original);
+    }
+  });
+
+  it('refuses with a clear message when the server has no owner credentials', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = { ...config.database };
+    config.database.adapter = 'postgres';
+    config.database.ownerUser = undefined;
+    try {
+      const response = await request(app)
+        .post('/api/admin/reset-database')
+        .set('Authorization', `Bearer ${token()}`)
+        .send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error).toMatch(/DEMO_KEEP_OWNER_CREDENTIALS/);
+      expect(resetDemoData).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(config.database, original);
     }
   });
 

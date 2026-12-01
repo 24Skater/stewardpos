@@ -10,37 +10,32 @@ import { PERMISSION_RESOURCES } from '../middleware/authorize';
 import { ValidationError, getErrorMessage } from '../../utils/errors';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
-import { usersTableExists, countAdmins, createFirstAdmin } from '../../services/ownerDb';
+import { createFirstAdmin, readPostgresSetupState } from '../../services/setupState';
 
 const router = Router();
 
-interface SetupState {
-  isInitialized: boolean;
-  hasAdminUser: boolean;
-}
+type SetupState = import('../../services/setupState').SetupState;
 
 /**
  * Inspect whether this instance has already been provisioned.
  *
- * A missing schema or an unreachable database means "not set up yet", which is the
- * correct answer on a genuine first run. Any other failure is also treated as
- * not-set-up so the first-run wizard stays reachable — the write guard below is what
- * protects a provisioned instance.
+ * Postgres fails closed: only "not configured" or "no users table" is a first run, and any other
+ * error propagates (the guard answers 503). The old behaviour treated every error as not-set-up,
+ * which let anyone who could make the database error mint themselves an admin. SQLite keeps its
+ * lenient read: a missing file or table is a genuine first run there.
  */
 async function getSetupState(): Promise<SetupState> {
-  const adapter = db.getAdapter();
+  if (config.database.adapter === 'postgres') {
+    return readPostgresSetupState();
+  }
 
+  const sqliteDb = (db.getAdapter() as any).db;
   let isInitialized = false;
   try {
-    if (config.database.adapter === 'postgres') {
-      isInitialized = await usersTableExists();
-    } else {
-      const sqliteDb = (adapter as any).db;
-      const tables = sqliteDb.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
-      ).get();
-      isInitialized = !!tables;
-    }
+    const tables = sqliteDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
+    ).get();
+    isInitialized = !!tables;
   } catch (error) {
     isInitialized = false;
   }
@@ -48,25 +43,28 @@ async function getSetupState(): Promise<SetupState> {
   let hasAdminUser = false;
   if (isInitialized) {
     try {
-      if (config.database.adapter === 'postgres') {
-        hasAdminUser = (await countAdmins()) > 0;
-      } else {
-        const sqliteDb = (adapter as any).db;
-        const result = sqliteDb.prepare(
-          `SELECT COUNT(*) as count
-           FROM users u
-           JOIN user_roles ur ON u.id = ur.user_id
-           JOIN roles r ON ur.role_id = r.id
-           WHERE r.system_role = 'admin'`
-        ).get() as any;
-        hasAdminUser = (result?.count || 0) > 0;
-      }
+      const result = sqliteDb.prepare(
+        `SELECT COUNT(*) as count
+         FROM users u
+         JOIN user_roles ur ON u.id = ur.user_id
+         JOIN roles r ON ur.role_id = r.id
+         WHERE r.system_role = 'admin'`
+      ).get() as any;
+      hasAdminUser = (result?.count || 0) > 0;
     } catch (error) {
       hasAdminUser = false;
     }
   }
 
   return { isInitialized, hasAdminUser };
+}
+
+function setupStateUnavailable(res: Response, error: unknown) {
+  logger.error('Setup state could not be read; refusing setup:', error);
+  return res.status(503).json({
+    success: false,
+    error: 'The database could not be checked, so setup is unavailable. Try again once it is reachable.',
+  });
 }
 
 /**
@@ -77,40 +75,43 @@ async function getSetupState(): Promise<SetupState> {
  * against a live system and seize the admin account.
  */
 export async function rejectIfAlreadySetUp(_req: Request, res: Response, next: NextFunction) {
+  let hasAdminUser: boolean;
   try {
-    const { hasAdminUser } = await getSetupState();
-
-    if (hasAdminUser) {
-      logger.warn('Rejected setup request: instance is already provisioned');
-      return res.status(409).json({
-        success: false,
-        error: 'Setup has already been completed for this instance.',
-      });
-    }
-
-    next();
+    ({ hasAdminUser } = await getSetupState());
   } catch (error) {
-    next(error);
+    return setupStateUnavailable(res, error);
   }
+
+  if (hasAdminUser) {
+    logger.warn('Rejected setup request: instance is already provisioned');
+    return res.status(409).json({
+      success: false,
+      error: 'Setup has already been completed for this instance.',
+    });
+  }
+
+  next();
 }
 
 // Setup state check - no auth required
-router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/status', async (_req: Request, res: Response) => {
+  let state: SetupState;
   try {
-    const { isInitialized, hasAdminUser } = await getSetupState();
-
-    res.json({
-      success: true,
-      data: {
-        isInitialized,
-        hasAdminUser,
-        needsSetup: !isInitialized || !hasAdminUser,
-        databaseAdapter: config.database.adapter,
-      },
-    });
+    state = await getSetupState();
   } catch (error) {
-    next(error);
+    return setupStateUnavailable(res, error);
   }
+  const { isInitialized, hasAdminUser } = state;
+
+  res.json({
+    success: true,
+    data: {
+      isInitialized,
+      hasAdminUser,
+      needsSetup: !isInitialized || !hasAdminUser,
+      databaseAdapter: config.database.adapter,
+    },
+  });
 });
 
 // Test database connection
@@ -340,15 +341,21 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
         await db.reset();
       }
 
-      const migrator = new Migrator();
-      try {
-        await migrator.runMigrations();
-      } finally {
-        // Closed either way. The migrator opens its own pool, and leaving it
-        // open held connections against the freshly provisioned database for
-        // the life of the process — the seeder below already does this; the
-        // migrator was simply missed.
-        await migrator.close();
+      if (config.database.adapter === 'postgres' && !config.database.ownerUser) {
+        // The container entrypoint already migrated as the owner, then dropped the owner's credentials
+        // from this server. Migrating needs them, so there is nothing for the wizard to do here.
+        logger.info('No database owner credentials on this server; relying on the migration run at start.');
+      } else {
+        const migrator = new Migrator();
+        try {
+          await migrator.runMigrations();
+        } finally {
+          // Closed either way. The migrator opens its own pool, and leaving it
+          // open held connections against the freshly provisioned database for
+          // the life of the process — the seeder below already does this; the
+          // migrator was simply missed.
+          await migrator.close();
+        }
       }
     } catch (error: unknown) {
       logger.error('Migration failed:', error);

@@ -90,5 +90,13 @@ if [ "$AUTO_SEED" = "true" ]; then
   fi
 fi
 
+# The owner credentials did their job above (migrate, seed). The server runs as the app role and
+# does not need them, so they are removed from its environment: a compromised server then cannot
+# alter the schema or truncate tables. The demo's reset button is the one thing that does need
+# them, so a demo stack opts in explicitly with DEMO_KEEP_OWNER_CREDENTIALS=true.
 echo "🚀 Starting server..."
-exec node dist/server.js
+if [ "$DEMO_KEEP_OWNER_CREDENTIALS" = "true" ]; then
+  echo "⚠️  DEMO_KEEP_OWNER_CREDENTIALS is set; the server keeps the database owner's credentials."
+  exec node dist/server.js
+fi
+exec env -u DB_OWNER_USER -u DB_OWNER_PASSWORD node dist/server.js

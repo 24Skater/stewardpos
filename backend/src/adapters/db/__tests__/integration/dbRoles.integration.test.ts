@@ -11,12 +11,20 @@ import { Migrator } from '../../../../services/migrator';
  */
 let h: Harness;
 let app: Pool;
+let ownerPool: Pool;
 
 const appUser = process.env.DB_USER ?? 'stewardpos_app';
 const systemUser = process.env.DB_SYSTEM_USER ?? 'stewardpos_system';
 
 beforeAll(async () => {
   h = await connect();
+  ownerPool = new Pool({
+    host: process.env.DB_HOST ?? 'localhost',
+    port: Number(process.env.DB_PORT ?? 5432),
+    database: process.env.DB_NAME,
+    user: process.env.DB_OWNER_USER ?? 'postgres',
+    password: process.env.DB_OWNER_PASSWORD ?? 'postgres',
+  });
   app = new Pool({
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT ?? 5432),
@@ -28,6 +36,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app?.end();
+  await ownerPool?.end();
   await h?.close();
 });
 
@@ -88,6 +97,60 @@ describe('database roles', () => {
     } finally {
       await h.query('DROP TABLE t47_probe');
     }
+  });
+});
+
+describe('role provisioning safety', () => {
+  const plan = (appName: string) => ({
+    database: process.env.DB_NAME as string,
+    app: { name: appName, password: 'pw-for-t47-probe', bypassRls: false },
+    system: { name: systemUser, password: process.env.DB_SYSTEM_PASSWORD ?? 'stewardpos_system', bypassRls: true },
+  });
+
+  async function dropRole(name: string) {
+    await h.query(`DROP OWNED BY ${name}`).catch(() => undefined);
+    await h.query(`DROP ROLE IF EXISTS ${name}`);
+  }
+
+  it('refuses an existing role that is a member of another role', async () => {
+    const { provisionRoles } = await import('../../../../services/dbRoles');
+    await h.query('CREATE ROLE t47_member LOGIN');
+    await h.query('GRANT pg_read_all_data TO t47_member');
+    try {
+      await expect(provisionRoles(ownerPool, plan('t47_member'))).rejects.toThrow(/member of pg_read_all_data/);
+    } finally {
+      await dropRole('t47_member');
+    }
+  });
+
+  it('refuses an existing role that owns objects', async () => {
+    const { provisionRoles } = await import('../../../../services/dbRoles');
+    await h.query('CREATE ROLE t47_owner LOGIN');
+    await h.query('CREATE TABLE t47_owned (id int)');
+    await h.query('ALTER TABLE t47_owned OWNER TO t47_owner');
+    try {
+      await expect(provisionRoles(ownerPool, plan('t47_owner'))).rejects.toThrow(/owns table\/sequence\/view t47_owned/);
+    } finally {
+      await h.query('DROP TABLE t47_owned');
+      await dropRole('t47_owner');
+    }
+  });
+
+  it('stores a SCRAM verifier, and the verifier the server would compute for the same salt is identical', async () => {
+    const { scramSha256Verifier } = await import('../../../../services/scram');
+    const { rows } = await h.query('SELECT rolpassword FROM pg_authid WHERE rolname = $1', [appUser]);
+    const stored = String(rows[0].rolpassword);
+    const [, rest] = stored.split('$');
+    const salt = Buffer.from(rest.split(':')[1], 'base64');
+
+    expect(stored).toMatch(/^SCRAM-SHA-256\$4096:/);
+    expect(scramSha256Verifier(process.env.DB_PASSWORD ?? 'stewardpos_app', salt)).toBe(stored);
+  });
+
+  it('closes CREATE on the public schema to PUBLIC', async () => {
+    const { rows } = await h.query("SELECT has_schema_privilege('public', 'public', 'CREATE') AS can");
+
+    expect(rows[0].can).toBe(false);
   });
 });
 

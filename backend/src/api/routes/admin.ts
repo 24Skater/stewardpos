@@ -1088,6 +1088,15 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
       );
     }
 
+    // TRUNCATE needs the database owner, and a server does not keep owner credentials unless the demo
+    // stack opts in. Say so up front, before anything is touched.
+    if (config.database.adapter === 'postgres' && !config.database.ownerUser) {
+      throw new ForbiddenError(
+        'This server has no database owner credentials, so it cannot reset the database. ' +
+          'Set DEMO_KEEP_OWNER_CREDENTIALS=true on a demo stack to allow it.'
+      );
+    }
+
     logger.warn(`Database reset initiated by ${req.user.email}`);
 
     // Initialize seeder (it initializes itself in constructor)
@@ -1095,9 +1104,14 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
 
     // Clear existing data (in reverse order of dependencies)
     const adapterType = config.database.adapter as 'postgres' | 'sqlite';
-    
+
     if (adapterType === 'postgres') {
-      await resetDemoData();
+      try {
+        await resetDemoData();
+      } catch (error) {
+        await seeder.close();
+        throw error;
+      }
     } else if (adapterType === 'sqlite') {
       const sqliteDb = (adapter as any).db;
       sqliteDb.exec(`
@@ -1128,8 +1142,11 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     // demo administrator would otherwise make the database look "not empty".
     // The production refusal inside the seeder still applies, as does the one
     // at the top of this route.
-    await seeder.seed(true);
-    await seeder.close();
+    try {
+      await seeder.seed(true);
+    } finally {
+      await seeder.close();
+    }
 
     logger.info('Database reset completed successfully');
 

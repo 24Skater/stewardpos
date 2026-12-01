@@ -102,6 +102,14 @@ Then edit `.env` and set:
 The backend creates the app and system roles itself on every start, so there is
 nothing to set up in Postgres by hand.
 
+**What the running server holds.** The container migrates as the owner, then
+starts the server with the owner's credentials removed from its environment. A
+compromised server therefore holds only the app role: it can read and write rows
+but cannot alter the schema or truncate tables. The one exception is the demo
+stack, whose reset button needs `TRUNCATE`; `docker-compose.demo.yml` sets
+`DEMO_KEEP_OWNER_CREDENTIALS=true` to keep them. Never set that on a production
+install, where the reset is refused anyway.
+
 ```bash
 chmod 600 .env
 ```

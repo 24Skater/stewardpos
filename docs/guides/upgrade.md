@@ -57,9 +57,21 @@ does not change. Anything you run by hand against the database (reports,
 Managed Postgres or your own compose file: set `DB_USER` and `DB_PASSWORD` to a
 new app role, `DB_OWNER_USER` and `DB_OWNER_PASSWORD` to your existing
 administrative user, and `DB_SYSTEM_USER` and `DB_SYSTEM_PASSWORD` to a third
-name. The owner must be a superuser, because the system role is created with
-`BYPASSRLS`. Postgres 15 or newer is assumed, which already stops the app role
-creating tables in the `public` schema.
+name. The owner needs superuser-equivalent rights: `CREATEROLE` to create the
+two roles, and permission to grant `BYPASSRLS`, which Postgres only lets a
+superuser do. The bundled Postgres container's user is a superuser, so the
+Compose stacks need nothing more.
+
+**Managed Postgres (RDS, Cloud SQL and similar).** The administrative user these
+services hand you is usually not a true superuser (RDS's `rds_superuser`, Cloud
+SQL's `cloudsqlsuperuser`), and some providers refuse `BYPASSRLS` altogether.
+If the migrate step fails creating a role, create the app and system roles
+yourself with the attributes in `docs/guides/deploy-alternatives.md`; the
+migrator then only re-applies grants, and the owner needs just ownership of the
+tables. The migrator also refuses an existing app or system role that belongs
+to another role or owns anything, so pick fresh names rather than reusing a
+privileged user. Passwords are sent to Postgres as SCRAM-SHA-256 verifiers, not
+plaintext.
 
 ## Verifying
 

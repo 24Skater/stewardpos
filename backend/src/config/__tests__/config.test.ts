@@ -95,10 +95,20 @@ describe('database roles', () => {
     expect(printed).toMatch(/DB_OWNER_USER and DB_USER must be different/);
   });
 
-  it('refuses to start when a role variable is missing', async () => {
-    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_SYSTEM_PASSWORD: '' })).rejects.toThrow(/process.exit/);
+  it('refuses to start without an app password', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_PASSWORD: '' })).rejects.toThrow(/process.exit/);
 
-    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toMatch(/DB_SYSTEM_PASSWORD/);
+    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toMatch(/DB_PASSWORD/);
+  });
+
+  it('starts without owner credentials, which the entrypoint strips from the running server', async () => {
+    const config = await loadConfig({ ...POSTGRES, ...ROLES, DB_OWNER_USER: '', DB_OWNER_PASSWORD: '' });
+
+    expect(config.database.user).toBe('shop_app');
+  });
+
+  it('refuses the same role for the app and the system user', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_SYSTEM_USER: 'shop_app' })).rejects.toThrow(/process.exit/);
   });
 
   it('refuses a role name that is not a plain identifier', async () => {
