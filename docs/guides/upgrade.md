@@ -70,6 +70,11 @@ two roles, and permission to grant `BYPASSRLS`, which Postgres only lets a
 superuser do. The bundled Postgres container's user is a superuser, so the
 Compose stacks need nothing more.
 
+**Migration 056 (tenant schema).** It adds `org_id` to 18 tables and changes the
+default and keys on about 70, all in one transaction, so it holds `ACCESS EXCLUSIVE`
+locks on those tables and rewrites the 18 until it commits. Run it in a quiet
+period on a large install (back up first, as always).
+
 **Managed Postgres (RDS, Cloud SQL and similar).** The administrative user these
 services hand you is usually not a true superuser (RDS's `rds_superuser`, Cloud
 SQL's `cloudsqlsuperuser`), and some providers refuse `BYPASSRLS` altogether.

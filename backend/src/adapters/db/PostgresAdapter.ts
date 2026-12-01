@@ -485,15 +485,6 @@ export function mapCustomerDisplay(row: DbRow): DbRow {
 }
 
 /**
- * The organization every row implicitly belongs to when `org_id` is NULL —
- * see migration 014's note on `users.org_id`. Filtering PIN candidates by org
- * has to fall back the same way `authenticate` does (`auth.ts`,
- * `DEFAULT_ORG_ID`), or every existing user — none of whom have `org_id` set
- * — would be invisible to the PIN uniqueness check and to sign-in.
- */
-const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
-
-/**
  * Turn a `users` row into the camelCase shape `services/pins.ts` and
  * `services/registerShifts.ts` need. Includes `pinHash` — like
  * `mapRegisterCredential` above, this is an internal shape for the service
@@ -1863,8 +1854,8 @@ export class PostgresAdapter {
 
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21::uuid, current_setting('app.org_id')::uuid), $22, $23, $24, $25, $26, $27, $28, $29)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -1889,7 +1880,6 @@ export class PostgresAdapter {
           order.taxExemptCertificate ?? null,
           order.taxExemptReason ?? null,
           Number(order.giftCardSoldCents || 0),
-          order.orgId ?? null,
           order.externalSource ?? null,
           order.externalId ?? null,
           order.customerName ?? null,
@@ -2791,7 +2781,7 @@ export class PostgresAdapter {
 
   async findGiftCardByHash(codeHash: string): Promise<GiftCard | null> {
     try {
-      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.code_hash = $1`, [codeHash]);
+      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.code_hash = $1 AND c.org_id = current_setting('app.org_id')::uuid`, [codeHash]);
       return r.rows[0] ? toGiftCard(r.rows[0]) : null;
     } catch (error) {
       logger.error('Error finding gift card:', error);
@@ -6650,12 +6640,11 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `INSERT INTO payment_attempts
-           (org_id, register_id, cashier_user_id, shift_id,
+           (register_id, cashier_user_id, shift_id,
             amount_cents, currency, provider, cart_snapshot, status)
-         VALUES (COALESCE($1::uuid, current_setting('app.org_id')::uuid), $2, $3, $4, $5, $6, $7, $8, 'pending')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
          RETURNING *`,
         [
-          data.orgId ?? null,
           data.registerId ?? null,
           data.cashierUserId ?? null,
           data.shiftId ?? null,
@@ -7232,7 +7221,7 @@ export class PostgresAdapter {
         [id, name, icon ?? null]
       );
 
-      const moved = await client.query('UPDATE products SET category = $1 WHERE category = $2', [
+      const moved = await client.query("UPDATE products SET category = $1 WHERE category = $2 AND org_id = current_setting('app.org_id')::uuid", [
         name,
         previousName,
       ]);
@@ -7293,7 +7282,7 @@ export class PostgresAdapter {
           return 'bad_target';
         }
 
-        await client.query('UPDATE products SET category = $1 WHERE category = $2', [
+        await client.query("UPDATE products SET category = $1 WHERE category = $2 AND org_id = current_setting('app.org_id')::uuid", [
           target.rows[0].name,
           name,
         ]);
@@ -8241,19 +8230,14 @@ export class PostgresAdapter {
    * against every hash here — O(n), fine at a few hundred users), and
    * `registerShifts.startShift` scans it to work out which employee just
    * typed their PIN at a till that has no username field, only a keypad.
-   *
-   * `COALESCE(org_id, ...)` mirrors `authenticate`'s own fallback
-   * (`DEFAULT_ORG_ID` in `auth.ts`): every user seeded before a second
-   * organization existed has `org_id IS NULL`, so filtering on a bare
-   * equality would make them invisible to PIN sign-in entirely.
    */
   async getActiveUsersWithPin(orgId: string): Promise<DbRow[]> {
     try {
       const result = await this.pool.query(
         `SELECT * FROM users
          WHERE status = 'active' AND pin_hash IS NOT NULL
-           AND COALESCE(org_id, $1) = $2`,
-        [DEFAULT_ORG_ID, orgId]
+           AND org_id = $1`,
+        [orgId]
       );
       return result.rows.map(mapUserPin);
     } catch (error) {
@@ -8274,8 +8258,8 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT * FROM users
          WHERE status = 'active' AND pin_hash IS NOT NULL AND can_override = true
-           AND COALESCE(org_id, $1) = $2`,
-        [DEFAULT_ORG_ID, orgId]
+           AND org_id = $1`,
+        [orgId]
       );
       return result.rows.map(mapUserPin);
     } catch (error) {

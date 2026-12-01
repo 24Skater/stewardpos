@@ -59,6 +59,12 @@ afterAll(async () => {
   await owner.query('DELETE FROM users WHERE email LIKE $1', [`${mark}%`]);
   await owner.query('DELETE FROM gift_cards WHERE org_id = $1', [ORG_B]);
   await owner.query('DELETE FROM categories WHERE name LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM promo_codes WHERE code LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM store_credits WHERE code LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM roles WHERE name LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM discount_types WHERE code LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM returns WHERE return_number LIKE $1', [`${mark}%`]);
+  await owner.query('DELETE FROM orders WHERE org_id = $1', [ORG_B]);
   await owner.query('DELETE FROM settings WHERE org_id = $1', [ORG_B]);
   await owner.query('DELETE FROM organizations WHERE id = $1', [ORG_B]);
   await closeSystemPool();
@@ -104,6 +110,35 @@ describe('per-org uniques', () => {
   });
 });
 
+describe('per-org uniques on every changed key', () => {
+  const cases: Array<[string, string, (v: string) => unknown[]]> = [
+    ['promo_codes', "INSERT INTO promo_codes (code, name, discount_type, discount_value_scaled, starts_at) VALUES ($1, $1, 'percentage', 10, NOW())", (v) => [v]],
+    ['store_credits', 'INSERT INTO store_credits (code, original_amount_cents, remaining_amount_cents) VALUES ($1, 1, 1)', (v) => [v]],
+    ['roles', "INSERT INTO roles (name, permissions) VALUES ($1, '{}')", (v) => [v]],
+    ['discount_types', "INSERT INTO discount_types (name, code, discount_type, discount_value_scaled) VALUES ($1, $1, 'percentage', 10)", (v) => [v]],
+  ];
+
+  for (const [table, sql, args] of cases) {
+    it(`${table}: shared across orgs, refused within one`, async () => {
+      const value = `${mark}-${table}`.slice(0, 40);
+      await asOrg(DEFAULT_ORG_ID, sql, args(value));
+      await asOrg(ORG_B, sql, args(value));
+      await expect(asOrg(ORG_B, sql, args(value))).rejects.toThrow(/unique|duplicate/i);
+    });
+  }
+
+  it('returns.return_number: shared across orgs, refused within one', async () => {
+    const number = `${mark}-R`;
+    for (const org of [DEFAULT_ORG_ID, ORG_B]) {
+      const [order] = await asOrg<{ id: string }>(
+        org, "INSERT INTO orders (subtotal_cents, total_cents, payment_method) VALUES (1, 1, 'cash') RETURNING id");
+      const insert = 'INSERT INTO returns (original_order_id, return_number) VALUES ($1, $2)';
+      await asOrg(org, insert, [order.id, number]);
+      if (org === ORG_B) await expect(asOrg(org, insert, [order.id, number])).rejects.toThrow(/unique|duplicate/i);
+    }
+  });
+});
+
 describe('settings', () => {
   it('gives each org its own row', async () => {
     await runWithOrg(DEFAULT_ORG_ID, () => adapter.updateSettings({ storeName: `${mark} A` }));
@@ -113,6 +148,19 @@ describe('settings', () => {
     expect(await runWithOrg(ORG_B, () => adapter.getSettings())).toMatchObject({ storeName: `${mark} B` });
     const { rows } = await owner.query('SELECT count(*)::int AS n FROM settings WHERE org_id = ANY($1)', [[DEFAULT_ORG_ID, ORG_B]]);
     expect(rows[0].n).toBe(2);
+  });
+});
+
+describe('settings on a fresh org', () => {
+  it('an upsert after the first insert updates that row instead of adding one', async () => {
+    await owner.query('DELETE FROM settings WHERE org_id = $1', [ORG_B]);
+    // The seeder's insert, which names no id.
+    const [first] = await asOrg<{ id: number }>(
+      ORG_B, "INSERT INTO settings (store_name) VALUES ('seeded') ON CONFLICT (org_id) DO NOTHING RETURNING id");
+    await runWithOrg(ORG_B, () => adapter.updateSettings({ storeName: `${mark} updated` }));
+
+    const { rows } = await owner.query('SELECT id, store_name FROM settings WHERE org_id = $1', [ORG_B]);
+    expect(rows).toEqual([{ id: first.id, store_name: `${mark} updated` }]);
   });
 });
 

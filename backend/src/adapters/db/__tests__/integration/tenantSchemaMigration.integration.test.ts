@@ -107,6 +107,17 @@ beforeAll(async () => {
   seeded.attemptB = await id(
     `INSERT INTO payment_attempts (org_id, register_id, amount_cents, provider) VALUES (NULL, $1, 100, 'stripe') RETURNING id`, [registerB]);
   seeded.attemptOrphan = await id(`INSERT INTO payment_attempts (amount_cents, provider) VALUES (100, 'stripe') RETURNING id`);
+  // Second-parent fallbacks: the first parent is absent, so the next one decides.
+  const quoteB = await id(`INSERT INTO quotes (subtotal_cents, total_cents, org_id) VALUES (1, 1, $1) RETURNING id`, [ORG_B]);
+  seeded.usageViaQuote = await id(
+    `INSERT INTO discount_usage (quote_id, discount_source, discount_amount_cents) VALUES ($1, 'manual', 5) RETURNING id`, [quoteB]);
+  seeded.refundViaOrder = await id(
+    `INSERT INTO refund_transactions (order_id, transaction_type, amount_cents, payment_method) VALUES ($1, 'refund', 1, 'cash') RETURNING id`, [orderB]);
+  seeded.receiptViaReturn = await id(
+    `INSERT INTO receipt_emails (return_id, recipient_email, receipt_type) VALUES ($1, 'y@x.test', 'return') RETURNING id`, [returnB]);
+  // Created by an org A user for an org B customer: the user wins, as the backfill is written.
+  seeded.archivedMixed = await id(
+    `INSERT INTO archived_orders (id, created_by, customer_id) VALUES (gen_random_uuid(), $1, $2) RETURNING id`, [userA, customerB]);
   await db.query(`INSERT INTO webhook_events (id, type) VALUES ('evt_1', 'charge.succeeded')`);
 
   await apply(files.slice(last, last + 1));
@@ -140,6 +151,16 @@ describe('migration 056 backfill', () => {
     for (const [table, rowId] of byParent) {
       expect(await orgOf(table, 'id = $1', [rowId]), table).toBe(ORG_B);
     }
+  });
+
+  it('falls back to the next parent when the first is absent', async () => {
+    expect(await orgOf('discount_usage', 'id = $1', [seeded.usageViaQuote])).toBe(ORG_B);
+    expect(await orgOf('refund_transactions', 'id = $1', [seeded.refundViaOrder])).toBe(ORG_B);
+    expect(await orgOf('receipt_emails', 'id = $1', [seeded.receiptViaReturn])).toBe(ORG_B);
+  });
+
+  it('prefers the creating user over the customer when they are in different orgs', async () => {
+    expect(await orgOf('archived_orders', 'id = $1', [seeded.archivedMixed])).toBe(ORG_A);
   });
 
   it('takes the org from the parent for tables keyed by their parents', async () => {
