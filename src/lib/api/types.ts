@@ -684,6 +684,8 @@ export interface StoreConfig {
   /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */
   tipPresetsBps?: number[];
   tipAllowCustom?: boolean;
+  /** Most a custom tip may be; absent means 100% of the pre-tax sale. Needs `features.tips`. */
+  tipCustomCap?: { type: 'percent'; bps: number } | { type: 'fixed'; cents: number } | { type: 'none' };
   /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
   giftCardPresetsCents?: number[];
   /** Store-wide bounds for open prices, in cents, when a product sets none. */

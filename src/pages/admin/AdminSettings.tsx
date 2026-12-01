@@ -52,6 +52,62 @@ const timezones = [
   'Australia/Sydney',
 ];
 
+type TipCap = NonNullable<NonNullable<Settings['config']>['tipCustomCap']>;
+const DEFAULT_TIP_CAP: TipCap = { type: 'percent', bps: 10000 };
+const TIP_CAP_MAX_PERCENT = 500;
+const TIP_CAP_MAX_DOLLARS = 10000;
+
+/** What the most a customer or cashier may type as a custom tip: a share of the sale, a fixed amount, or no limit. */
+function TipCapCard({ cap = DEFAULT_TIP_CAP, onChange }: { cap?: TipCap; onChange: (cap: TipCap) => void }) {
+  const shown = cap.type === 'percent' ? cap.bps / 100 : cap.type === 'fixed' ? cap.cents / 100 : '';
+  const setType = (type: TipCap['type']) =>
+    onChange(type === 'percent' ? { type, bps: 10000 } : type === 'fixed' ? { type, cents: 500 } : { type });
+  const setAmount = (raw: string) => {
+    const amount = Math.max(0, parseFloat(raw) || 0);
+    if (cap.type === 'percent') onChange({ type: 'percent', bps: Math.round(Math.min(amount, TIP_CAP_MAX_PERCENT) * 100) });
+    if (cap.type === 'fixed') onChange({ type: 'fixed', cents: Math.round(Math.min(amount, TIP_CAP_MAX_DOLLARS) * 100) });
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Custom tip limit</CardTitle>
+        <CardDescription>
+          The most a custom tip amount can be, on the register and on the customer display. Preset percentages are not affected.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="space-y-2">
+          <Label htmlFor="tip-cap-type">Limit</Label>
+          <select
+            id="tip-cap-type"
+            value={cap.type}
+            onChange={(e) => setType(e.target.value as TipCap['type'])}
+            className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          >
+            <option value="percent">Percent of the sale before tax</option>
+            <option value="fixed">Fixed amount</option>
+            <option value="none">No limit</option>
+          </select>
+        </div>
+        {cap.type !== 'none' && (
+          <div className="space-y-2">
+            <Label htmlFor="tip-cap-value">{cap.type === 'percent' ? 'Percent of the sale' : 'Amount ($)'}</Label>
+            <Input
+              id="tip-cap-value"
+              type="number"
+              min={0}
+              max={cap.type === 'percent' ? TIP_CAP_MAX_PERCENT : TIP_CAP_MAX_DOLLARS}
+              step={cap.type === 'percent' ? 1 : 0.01}
+              value={shown}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function AdminSettings() {
   const [settings, setSettings] = useState<Settings>({
     taxRateDefault: 0.08,
@@ -94,10 +150,14 @@ export default function AdminSettings() {
       setLoading(true);
       const response = await adminApi.settings.get();
       if (response && response) {
+        // Kept whole: a save replaces the stored config, so a key left out here (tip presets, the tip cap)
+        // would be erased. The credentials flag is read-only and is not sent back.
+        const { terminalCredentialsConfigured: _flag, ...storedConfig } = response.config ?? {};
         setSettings({
           ...settings,
           ...response,
           config: {
+            ...storedConfig,
             authMethods: {
               local: true,
               google: false,
@@ -290,6 +350,12 @@ export default function AdminSettings() {
                 ))}
               </CardContent>
             </Card>
+            {settings.features?.tips === true && (
+              <TipCapCard
+                cap={settings.config?.tipCustomCap}
+                onChange={(tipCustomCap) => setSettings({ ...settings, config: { ...settings.config, tipCustomCap } })}
+              />
+            )}
           </TabsContent>
 
           {/* General Settings */}
