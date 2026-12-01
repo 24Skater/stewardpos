@@ -85,7 +85,7 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 Full review, with file:line evidence for each finding: [V11-TENANCY.md](./V11-TENANCY.md) (2026-12-01, `main` at 12c3f7b; T-51 #153 and T-52 #154 still open).
 
 - **OK (14):** every v1.1 table, job, SSE timer, webhook and email/SMS path carries the org. The catalogue test and the startup self-check enforce forced RLS on every table that has `org_id`. Invoice and PO numbers are per org. The remaining global uniques and the display hub keys are UUIDs. In T-52, READ_ONLY blocks writes in all four credential middlewares.
-- **FIX:** display streams have no per-token cap and outlive REVOKED (MEDIUM, T-53). IP-keyed rate limits and the gift-card lockout are shared across tenants because hosted mode does not require `TRUST_PROXY` (MEDIUM, T-54). The default-org webhook path stays open when hosted (LOW, T-54).
+- **FIX:** display streams have no per-token cap (MEDIUM, T-53; T-52 already ends them on REVOKED). IP-keyed rate limits and the gift-card lockout are shared across tenants because hosted mode does not require `TRUST_PROXY` (MEDIUM, T-54). The default-org webhook path stays open when hosted (LOW, T-54).
 - **RESPEC:** hosted tenant mail falls back to the platform's SMTP (T-55, owner decision). Admin bootstrap mails a plaintext password and depends on mail (T-56). Jobs ignore entitlements, which billing jobs must not (T-57). T-36 to T-42 each gain a "Tenancy" section: per-org jobs and timezones, `org_id` on new tables, per-org Stripe webhooks, an org-bound OAuth `state` for QuickBooks (HIGH), and offline queues keyed by org.
 
 ## Coverage
