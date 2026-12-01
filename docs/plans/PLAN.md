@@ -101,4 +101,4 @@ Tip pooling and payout; Xero, QuickBooks Desktop, bill sync; combos, bundles, we
 2. Open price: allowed only on registers an admin marks "Yard sale: allow manual prices", within product bounds, audited (T-17).
 3. Display tips: the display may send a tip choice only when tips are on and it was paired as a touch screen (T-32).
 4. Server PDFs: `pdfkit` is allowed in the backend (T-25, T-31).
-5. RLS takes the next free migration number when it lands.
+5. RLS takes the next free migration number when it lands. The multi-tenancy plan (T-47 to T-52) is [RLS.md](./RLS.md); v1.1 pauses after T-32 until T-50 merges.
