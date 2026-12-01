@@ -137,6 +137,7 @@ Branch: `feat/T-50-rls`. This is the switch.
   - **Pooled-connection leak test:** pool `max: 1`. Run org A's request, then org B's request, on the same connection. B sees none of A's rows, and `current_setting('app.org_id', true)` is empty between them. This is the test the decision record names.
   - **Two-org suite:** two orgs with overlapping data in products, orders, customers, settings, gift cards (same code), users, API keys, registers, invoices and payment attempts. Assert on absence as well as presence, and on cross-org `UPDATE`/`DELETE` affecting zero rows.
   - **Catalogue test:** read `pg_class` and `pg_policies`. Every table with `org_id` must have RLS enabled, forced and with the policy. Every public table without `org_id` must be on an explicit allowlist (`organizations`, `schema_migrations`). A future table that forgets either fails the build.
+  - **Index check (added from the T-49 review):** every table with `org_id` has an index whose first column is `org_id`; add the missing ones in the T-50 migration (from migrations 030-054: outbox, webhook, message log, tax, modifier, quick key, variant option, gift card ledger, invoice/PO line, time break/edit, display tables).
   - **System path:** `findLoginUser` finds a user in either org. The app role cannot see across orgs even with `app.org_id` unset.
 - Docs: `docs/guides/multi-tenant.md` and the "Not yet: multi-tenancy" section of `docs/HOSTING.md` become "how tenancy is enforced", not "what is missing". Add a CHANGELOG line.
 
@@ -159,6 +160,7 @@ Branch: `feat/T-52-provisioning`. Copy the Display/Table pattern. The vendored `
 
 - A service-token-authenticated provisioning endpoint. It creates the org, its first admin, default roles and the settings row in one transaction, through the seeder logic made callable per org. It is idempotent on the console's org id.
 - Host check: when `PLATFORM_ROOT_DOMAIN` is set, resolve `{tenant}-pos.<app domain>` to an org, the way `steward-table/lib/platform-domain.ts` derives hosts. After login, refuse a user whose org does not match the host.
+- A register-principal token without an `orgId` claim still maps to the default org (`auth.ts`, left from T-48/T-49): require the claim before POS is provisioned for a second church.
 - Entitlement check against the console, the same way the other apps do it.
 - Then a steward-platform PR adds `pos` to `SELLABLE_PRODUCT_KEYS`. That PR is the "sell POS" moment, and it needs the owner's go-ahead.
 
