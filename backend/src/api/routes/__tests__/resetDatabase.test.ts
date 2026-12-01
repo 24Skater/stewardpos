@@ -6,9 +6,10 @@ const getUserByEmail = vi.fn();
 const seed = vi.fn();
 const close = vi.fn();
 const poolQuery = vi.fn();
+const sqliteExec = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, pool: { query: poolQuery } }) },
+  default: { getAdapter: () => ({ getUserByEmail, getDisplayState: async () => null, pool: { query: poolQuery }, db: { exec: sqliteExec } }) },
 }));
 
 vi.mock('../../../services/seeder', () => ({
@@ -20,6 +21,7 @@ vi.mock('../../../services/seeder', () => ({
 
 const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
+const { subscribe, resetDisplayHub } = await import('../../../services/displayHub');
 
 const originalEnv = config.nodeEnv;
 
@@ -116,6 +118,40 @@ describe('POST /api/admin/reset-database', () => {
       expect(invoices).toBeLessThan(orders);
     } finally {
       config.database.adapter = original;
+    }
+  });
+
+  it('removes paired displays and their stored sales on Postgres', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = config.database.adapter;
+    config.database.adapter = 'postgres';
+    try {
+      await request(app).post('/api/admin/reset-database').set('Authorization', `Bearer ${token()}`).send({ confirm: 'RESET' });
+
+      const statements = poolQuery.mock.calls.map((call) => String(call[0]));
+      expect(statements.some((s) => s.includes('TRUNCATE') && s.includes('display_states') && s.includes('customer_displays'))).toBe(true);
+    } finally {
+      config.database.adapter = original;
+    }
+  });
+
+  it('removes paired displays and their stored sales on SQLite, and closes open display streams', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = config.database.adapter;
+    config.database.adapter = 'sqlite';
+    const close = vi.fn();
+    await subscribe('r1', { displayId: 'd1', isTouch: false, push: vi.fn(), close });
+    try {
+      const response = await request(app).post('/api/admin/reset-database').set('Authorization', `Bearer ${token()}`).send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(200);
+      const sql = String(sqliteExec.mock.calls[0][0]);
+      expect(sql).toContain('DELETE FROM display_states;');
+      expect(sql).toContain('DELETE FROM customer_displays;');
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      config.database.adapter = original;
+      resetDisplayHub();
     }
   });
 

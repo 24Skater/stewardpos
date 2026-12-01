@@ -6,7 +6,7 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { requireDisplayToken, type DisplayRequest } from '../middleware/displayAuth';
 import { resolveCallerRegister } from '../middleware/registerContext';
-import { ConflictError, ForbiddenError, UnprocessableEntityError, AuthenticationError, ValidationError } from '../../utils/errors';
+import { ConflictError, ForbiddenError, UnprocessableEntityError, AuthenticationError } from '../../utils/errors';
 import { asValidationError } from '../../utils/zod';
 import db from '../../services/database';
 import logger from '../../utils/logger';
@@ -14,19 +14,18 @@ import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
 import { priceCart, pricingActor, taxExemptionSchema, giftCardSalesSchema, type PricedCart } from '../../services/cartPricing';
-import { DEFAULT_TIP_PRESETS_BPS, TIP_MAX_CENTS, resolveTipCents, tipRequestSchema, type TipRequest } from '../../services/tips';
+import { DEFAULT_TIP_PRESETS_BPS, customTipCapCents, resolveTipCents, tipRequestSchema } from '../../services/tips';
 import { loyaltyRequestSchema } from '../../loyalty';
 import { redeemDisplayCode } from '../../services/customerDisplays';
 import {
   applyDisplayTip,
   currentChoice,
   EMPTY_VIEW,
-  getState,
+  getStoredState,
   setCart,
   snapshotFor,
   subscribe,
   type DisplayCartView,
-  type DisplayRepricer,
   type DisplayTipPrompt,
 } from '../../services/displayHub';
 import { appliedDiscountSchema, quoteItemSchema } from './orders';
@@ -46,6 +45,8 @@ import { appliedDiscountSchema, quoteItemSchema } from './orders';
 const router = Router();
 
 const KEEPALIVE_MS = 25_000;
+/** How often a stream re-reads the stored sale, so an update written through another instance reaches it. */
+const SYNC_MS = 2_000;
 const TIP_ATTEMPTS_PER_WINDOW = 30;
 
 const pairSchema = z.object({ code: z.string().trim().min(1, 'A pairing code is required') });
@@ -107,21 +108,16 @@ router.get('/stream', requireDisplayToken, async (req: DisplayRequest, res: Resp
     });
 
     let closed = false;
+    let unsubscribe = (): void => undefined;
+    let refresh = async (): Promise<void> => undefined;
     const finish = (): void => {
       if (closed) return;
       closed = true;
       clearInterval(keepalive);
+      clearInterval(sync);
       unsubscribe();
       res.end();
     };
-    const unsubscribe = subscribe(display.registerId, {
-      displayId: display.id,
-      isTouch: display.isTouch,
-      push: (snapshot) => {
-        if (!closed) res.write(`event: snapshot\ndata: ${JSON.stringify({ ...snapshot, branding })}\n\n`);
-      },
-      close: finish,
-    });
     // Also catches a revocation made on another instance: the revoked row is checked on every tick.
     const keepalive = setInterval(() => {
       void db
@@ -133,7 +129,27 @@ router.get('/stream', requireDisplayToken, async (req: DisplayRequest, res: Resp
         })
         .catch((error: unknown) => logger.warn('Display keepalive check failed', error));
     }, KEEPALIVE_MS);
+    const sync = setInterval(() => {
+      refresh().catch((error: unknown) => logger.warn('Display state check failed', error));
+    }, SYNC_MS);
     req.on('close', finish);
+
+    let subscription: Awaited<ReturnType<typeof subscribe>>;
+    try {
+      subscription = await subscribe(display.registerId, {
+        displayId: display.id,
+        isTouch: display.isTouch,
+        push: (snapshot) => {
+          if (!closed) res.write(`event: snapshot\ndata: ${JSON.stringify({ ...snapshot, branding })}\n\n`);
+        },
+        close: finish,
+      });
+    } catch (error) {
+      finish();
+      throw error;
+    }
+    ({ unsubscribe, refresh } = subscription);
+    if (closed) unsubscribe();
   } catch (error) {
     next(error);
   }
@@ -152,7 +168,7 @@ const tipLimiter = rateLimit({
  * POST /api/display/tip  { presetBps } | { amountCents }
  *
  * A choice, not a charge. The server prices the sale in progress with that tip: a preset has to be one
- * the shop offers, a custom amount has to be allowed and no more than the sale, and the cents come from
+ * the shop offers, a custom amount has to be allowed and within the shop's cap, and the cents come from
  * the server. The register applies the choice to its own sale and still checks out through `priceCart`.
  */
 router.post('/tip', requireDisplayToken, tipLimiter, async (req: DisplayRequest, res: Response, next: NextFunction) => {
@@ -165,14 +181,25 @@ router.post('/tip', requireDisplayToken, tipLimiter, async (req: DisplayRequest,
     if (!display.isTouch) throw new ForbiddenError('This display was not paired as a touch screen');
 
     const tip = tipRequestSchema.parse(req.body);
-    const state = getState(display.registerId);
-    if (!state?.reprice || !state.hasSale || state.paymentStatus !== 'cart') {
+    const stored = await getStoredState(display.registerId);
+    if (!stored || stored.snapshot.lines.length === 0 || stored.snapshot.paymentStatus !== 'cart') {
       throw new ConflictError('There is no sale waiting for a tip');
     }
-    const { view, baseCents } = await state.reprice(tip);
-    if ('amountCents' in tip && tip.amountCents > baseCents) throw new ValidationError('That tip is more than the sale');
-
-    applyDisplayTip(display.registerId, tip, view);
+    // Same rules as checkout: an offered preset, or an allowed custom amount within the admin's cap.
+    const tipCents = resolveTipCents(tip, stored.baseCents, settings as Parameters<typeof resolveTipCents>[2]);
+    const { snapshot } = stored;
+    const view: DisplayCartView = {
+      lines: snapshot.lines,
+      subtotalCents: snapshot.subtotalCents,
+      discountCents: snapshot.discountCents,
+      taxCents: snapshot.taxCents,
+      tipCents,
+      // The tip is added after tax, so swapping it changes the total by exactly the difference.
+      totalCents: snapshot.totalCents - snapshot.tipCents + tipCents,
+    };
+    if (!(await applyDisplayTip(display.registerId, stored, tip, view))) {
+      throw new ConflictError('The sale changed; please choose again');
+    }
     res.json({ success: true, data: { tipCents: view.tipCents } });
   } catch (error) {
     next(asValidationError(error));
@@ -219,13 +246,13 @@ async function promptFor(baseCents: number, hasTip: boolean): Promise<DisplayTip
   return {
     options: presets.map((presetBps) => ({ presetBps, tipCents: resolveTipCents({ presetBps }, baseCents, settings) })),
     allowCustom: settings?.config?.tipAllowCustom !== false,
-    maxCustomCents: Math.min(baseCents, TIP_MAX_CENTS),
+    maxCustomCents: customTipCapCents(settings, baseCents),
   };
 }
 
 /** What a read-only display would show now, for the register to relay to a screen in its own browser. */
 async function mirrorOf(registerId: string) {
-  return { ...snapshotFor(registerId, false), branding: await brandingOf() };
+  return { ...(await snapshotFor(registerId, false)), branding: await brandingOf() };
 }
 
 /**
@@ -240,37 +267,33 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
   try {
     await assertDisplayEnabled();
     const body = cartSchema.parse(req.body);
+    const requestedAt = Date.now();
     const register = await resolveCallerRegister(req);
     const hasSale = body.items.length + body.giftCards.length > 0;
     if (!hasSale) {
-      setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', reprice: null, tip: null });
+      await setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', baseCents: 0, requestedAt });
       res.json({ success: true, data: await mirrorOf(register.id) });
       return;
     }
 
-    const reprice = repricerFor(req, body, register.allowOpenPrice);
-    const { view, baseCents } = await reprice(body.tip ?? null);
+    const { view, baseCents } = await priceForDisplay(req, body, register.allowOpenPrice);
     const prompt = body.paymentStatus === 'cart' ? await promptFor(baseCents, body.tip !== undefined) : null;
-    setCart(register.id, { view, prompt, paymentStatus: body.paymentStatus, reprice, tip: body.tip ?? null });
+    await setCart(register.id, { view, prompt, paymentStatus: body.paymentStatus, baseCents, requestedAt });
     res.json({ success: true, data: await mirrorOf(register.id) });
   } catch (error) {
     next(asValidationError(error));
   }
 });
 
-function repricerFor(req: AuthRequest, body: CartBody, registerAllowsOpenPrice: boolean): DisplayRepricer {
-  const actor = pricingActor(req.user);
-  const giftCardCents = body.giftCards.map((sale) => sale.amountCents);
-  return async (tip: TipRequest | null) => {
-    const priced = await priceCart(body.items, body.appliedDiscounts, actor, {
-      tip: tip ?? undefined,
-      taxExempt: body.taxExemption !== undefined,
-      registerAllowsOpenPrice,
-      giftCards: body.giftCards,
-      loyalty: body.loyalty,
-    });
-    return { view: viewOf(priced, giftCardCents), baseCents: priced.netSalesCents };
-  };
+async function priceForDisplay(req: AuthRequest, body: CartBody, registerAllowsOpenPrice: boolean): Promise<{ view: DisplayCartView; baseCents: number }> {
+  const priced = await priceCart(body.items, body.appliedDiscounts, pricingActor(req.user), {
+    tip: body.tip,
+    taxExempt: body.taxExemption !== undefined,
+    registerAllowsOpenPrice,
+    giftCards: body.giftCards,
+    loyalty: body.loyalty,
+  });
+  return { view: viewOf(priced, body.giftCards.map((sale) => sale.amountCents)), baseCents: priced.netSalesCents };
 }
 
 /**
@@ -282,7 +305,7 @@ function repricerFor(req: AuthRequest, body: CartBody, registerAllowsOpenPrice: 
 router.get('/choice', authenticate, requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const register = await resolveCallerRegister(req);
-    res.json({ success: true, data: currentChoice(register.id) });
+    res.json({ success: true, data: await currentChoice(register.id) });
   } catch (error) {
     next(error);
   }

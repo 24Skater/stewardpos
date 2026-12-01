@@ -16,14 +16,40 @@ export const tipRequestSchema = z.union([
 ]);
 export type TipRequest = z.infer<typeof tipRequestSchema>;
 
+/** Largest percent cap an admin may set: 500% of the pre-tax base. */
+export const TIP_CAP_MAX_BPS = 50_000;
+
+/**
+ * Ceiling on a custom tip: a percent of the pre-tax base, a fixed amount, or none (only the typo guard).
+ * Absent means 100% of the pre-tax base, which is what stores had before the cap was configurable.
+ */
+export const tipCustomCapSchema = z.union([
+  z.object({ type: z.literal('percent'), bps: z.number().int().min(0).max(TIP_CAP_MAX_BPS) }).strict(),
+  z.object({ type: z.literal('fixed'), cents: z.number().int().min(0).max(TIP_MAX_CENTS) }).strict(),
+  z.object({ type: z.literal('none') }).strict(),
+]);
+export type TipCustomCap = z.infer<typeof tipCustomCapSchema>;
+export const DEFAULT_TIP_CUSTOM_CAP: TipCustomCap = { type: 'percent', bps: BPS_MAX };
+
 /** Tip knobs stored in `settings.config`; validated on settings save. */
 export const tipConfigSchema = z.object({
   tipPresetsBps: z.array(bps).max(6).optional(),
   tipAllowCustom: z.boolean().optional(),
+  tipCustomCap: tipCustomCapSchema.optional(),
 });
 
 interface TipSettings extends FeatureSettings {
-  config?: { tipPresetsBps?: number[]; tipAllowCustom?: boolean } | null;
+  config?: { tipPresetsBps?: number[]; tipAllowCustom?: boolean; tipCustomCap?: TipCustomCap } | null;
+}
+
+const percentOf = (baseCents: number, rateBps: number): number =>
+  Math.floor((Math.max(baseCents, 0) * rateBps + 5000) / 10000);
+
+/** Most a custom tip may be on a sale with this pre-tax base, in cents. */
+export function customTipCapCents(settings: TipSettings | null | undefined, baseCents: number): number {
+  const cap = settings?.config?.tipCustomCap ?? DEFAULT_TIP_CUSTOM_CAP;
+  const cents = cap.type === 'percent' ? percentOf(baseCents, cap.bps) : cap.type === 'fixed' ? cap.cents : TIP_MAX_CENTS;
+  return Math.min(cents, TIP_MAX_CENTS);
 }
 
 /**
@@ -45,10 +71,13 @@ export function resolveTipCents(
     if (settings?.config?.tipAllowCustom === false) {
       throw new ValidationError('Custom tip amounts are not allowed');
     }
+    if (tip.amountCents > customTipCapCents(settings, baseCents)) {
+      throw new ValidationError('That tip is more than the shop allows');
+    }
     return tip.amountCents;
   }
 
   const presets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
   if (!presets.includes(tip.presetBps)) throw new ValidationError('That tip percentage is not offered');
-  return Math.floor((Math.max(baseCents, 0) * tip.presetBps + 5000) / 10000);
+  return percentOf(baseCents, tip.presetBps);
 }

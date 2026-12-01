@@ -437,6 +437,19 @@ function mapRegisterCredential(row: DbRow): DbRow {
   };
 }
 
+/** A `display_states` row. */
+function mapDisplayState(row: DbRow): DbRow {
+  return {
+    registerId: String(row.register_id),
+    orgId: String(row.org_id),
+    version: Number(row.version),
+    snapshot: row.snapshot,
+    baseCents: Number(row.base_cents),
+    choice: row.choice ?? null,
+    updatedAt: Number(row.updated_at),
+  };
+}
+
 /** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
 function mapCustomerDisplay(row: DbRow): DbRow {
   return {
@@ -8114,6 +8127,69 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error revoking customer display:', error);
       throw new DatabaseError('Failed to revoke customer display');
+    }
+  }
+
+  /** The sale a register's customer display is showing, or null when none was ever reported. */
+  async getDisplayState(registerId: string): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query('SELECT * FROM display_states WHERE register_id = $1', [registerId]);
+      return result.rows[0] ? mapDisplayState(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error getting display state:', error);
+      throw new DatabaseError('Failed to get display state');
+    }
+  }
+
+  /**
+   * The register reports its cart. Refused (false) when a newer report is already stored, so a slow
+   * request cannot overwrite a later one; the display's tip pick survives while there is still a sale.
+   * Org comes from the register, and an unknown register stores nothing.
+   */
+  async saveDisplayState(payload: {
+    registerId: string;
+    snapshot: object;
+    baseCents: number;
+    hasSale: boolean;
+    updatedAt: number;
+  }): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO display_states (register_id, org_id, snapshot, base_cents, updated_at)
+         SELECT id, org_id, $2, $3, $5 FROM registers WHERE id = $1
+         ON CONFLICT (register_id) DO UPDATE SET
+           snapshot = EXCLUDED.snapshot,
+           base_cents = EXCLUDED.base_cents,
+           choice = CASE WHEN $4 THEN display_states.choice ELSE NULL END,
+           version = display_states.version + 1,
+           updated_at = EXCLUDED.updated_at
+         WHERE display_states.updated_at <= EXCLUDED.updated_at`,
+        [payload.registerId, JSON.stringify(payload.snapshot), payload.baseCents, payload.hasSale, payload.updatedAt]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      logger.error('Error saving display state:', error);
+      throw new DatabaseError('Failed to save display state');
+    }
+  }
+
+  /** Records the display's tip pick, only if the stored sale is still the version it was priced against. */
+  async saveDisplayTipChoice(
+    registerId: string,
+    expectedVersion: number,
+    payload: { snapshot: object; choice: object; updatedAt: number }
+  ): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE display_states
+         SET snapshot = $3, choice = $4, version = version + 1, updated_at = $5
+         WHERE register_id = $1 AND version = $2`,
+        [registerId, expectedVersion, JSON.stringify(payload.snapshot), JSON.stringify(payload.choice), payload.updatedAt]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      logger.error('Error saving display tip choice:', error);
+      throw new DatabaseError('Failed to save display tip choice');
     }
   }
 

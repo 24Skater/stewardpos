@@ -1,12 +1,15 @@
 import crypto from 'crypto';
+import db from './database';
 import type { TipRequest } from './tips';
 
 /**
  * What each register's customer display is currently showing, and who is listening.
  *
- * shortcut: held in this process's memory, so a display must stream from the same instance that
- * received the register's cart; upgrade to a shared store or pub/sub if the API runs as several
- * instances. A restart empties it, which a display reads as idle until the register's next update.
+ * The sale lives in the `display_states` table (one row per register), so a restart loses nothing and
+ * a stream that connects or reconnects reads the current sale from the database. Only the list of open
+ * streams is in this process's memory: an update pushes to the streams connected to this instance, and
+ * each stream also re-reads the stored version on a short timer (see `subscribe`), which is how a
+ * display connected to another instance catches up.
  */
 
 /** How long the thank-you screen stays up after a sale before the display goes idle. */
@@ -46,19 +49,17 @@ export interface DisplaySnapshot extends DisplayCartView {
   thankYou: boolean;
 }
 
-/** Prices the stored cart with a tip, or with none. Throws a ValidationError for a tip the server refuses. */
-export type DisplayRepricer = (tip: TipRequest | null) => Promise<{ view: DisplayCartView; baseCents: number }>;
+/** What is stored per register: the snapshot without the time-derived `thankYou` flag. */
+export type StoredSnapshot = DisplayCartView & { tipPrompt: DisplayTipPrompt | null; paymentStatus: DisplayPaymentStatus };
 
-interface RegisterDisplayState {
-  view: DisplayCartView;
-  prompt: DisplayTipPrompt | null;
-  paymentStatus: DisplayPaymentStatus;
-  reprice: DisplayRepricer | null;
-  tip: TipRequest | null;
+export interface StoredDisplayState {
+  version: number;
+  updatedAt: number;
+  snapshot: StoredSnapshot;
+  /** Pre-tax, post-discount cents: what a preset tip is a percentage of and a custom tip is capped by. */
+  baseCents: number;
   /** A tip the customer picked, kept until the register applies it; `id` changes on every pick. */
   choice: { id: string; tip: TipRequest } | null;
-  updatedAt: number;
-  thankYouTimer: NodeJS.Timeout | null;
 }
 
 interface Listener {
@@ -66,6 +67,9 @@ interface Listener {
   isTouch: boolean;
   push: (snapshot: DisplaySnapshot) => void;
   close: () => void;
+  /** Version and shape last pushed, so a refresh sends only what changed. */
+  lastVersion: number;
+  lastKey: string;
 }
 
 export const EMPTY_VIEW: DisplayCartView = {
@@ -77,96 +81,129 @@ export const EMPTY_VIEW: DisplayCartView = {
   totalCents: 0,
 };
 
-const states = new Map<string, RegisterDisplayState>();
+const IDLE: StoredSnapshot = { ...EMPTY_VIEW, tipPrompt: null, paymentStatus: 'idle' };
+
 const listeners = new Map<string, Set<Listener>>();
 
-export function snapshotFor(registerId: string, isTouch: boolean, now = Date.now()): DisplaySnapshot {
-  const state = states.get(registerId);
-  if (!state) return { ...EMPTY_VIEW, tipPrompt: null, paymentStatus: 'idle', thankYou: false };
-
-  const thankYouLive = state.paymentStatus === 'paid' && now - state.updatedAt < THANK_YOU_MS;
-  const paymentStatus = state.paymentStatus === 'paid' && !thankYouLive ? 'idle' : state.paymentStatus;
+export async function getStoredState(registerId: string): Promise<StoredDisplayState | null> {
+  const row = await db.getAdapter().getDisplayState(registerId);
+  if (!row) return null;
   return {
-    ...state.view,
-    tipPrompt: isTouch && paymentStatus === 'cart' ? state.prompt : null,
-    paymentStatus,
-    thankYou: thankYouLive,
+    version: Number(row.version),
+    updatedAt: Number(row.updatedAt),
+    snapshot: row.snapshot as StoredSnapshot,
+    baseCents: Number(row.baseCents),
+    choice: (row.choice as StoredDisplayState['choice']) ?? null,
   };
 }
 
-function emit(registerId: string): void {
-  for (const listener of listeners.get(registerId) ?? []) {
-    listener.push(snapshotFor(registerId, listener.isTouch));
-  }
+/** What a display of this kind shows for a stored state; a paid sale reads as idle once the thank-you is over. */
+export function buildSnapshot(state: StoredDisplayState | null, isTouch: boolean, now = Date.now()): DisplaySnapshot {
+  const stored = state?.snapshot ?? IDLE;
+  const thankYou = stored.paymentStatus === 'paid' && now - (state?.updatedAt ?? 0) < THANK_YOU_MS;
+  const paymentStatus = stored.paymentStatus === 'paid' && !thankYou ? 'idle' : stored.paymentStatus;
+  return { ...stored, tipPrompt: isTouch && paymentStatus === 'cart' ? stored.tipPrompt : null, paymentStatus, thankYou };
+}
+
+export async function snapshotFor(registerId: string, isTouch: boolean): Promise<DisplaySnapshot> {
+  return buildSnapshot(await getStoredState(registerId), isTouch);
+}
+
+function pushIfChanged(listener: Listener, state: StoredDisplayState | null): void {
+  const version = state?.version ?? 0;
+  // A read that started before a newer one finished must not undo it.
+  if (state && version < listener.lastVersion) return;
+  const snapshot = buildSnapshot(state, listener.isTouch);
+  const key = `${version}:${snapshot.paymentStatus}:${snapshot.thankYou}`;
+  if (key === listener.lastKey) return;
+  listener.lastVersion = version;
+  listener.lastKey = key;
+  listener.push(snapshot);
+}
+
+async function emit(registerId: string): Promise<void> {
+  const set = listeners.get(registerId);
+  if (!set?.size) return;
+  const state = await getStoredState(registerId);
+  for (const listener of [...set]) pushIfChanged(listener, state);
 }
 
 export interface CartUpdate {
   view: DisplayCartView;
   prompt: DisplayTipPrompt | null;
   paymentStatus: DisplayPaymentStatus;
-  reprice: DisplayRepricer | null;
-  /** The tip the register itself is carrying; the register is the authority on it. */
-  tip: TipRequest | null;
+  baseCents: number;
+  /** When the register's request began; an older report never replaces a newer stored one. */
+  requestedAt: number;
 }
 
 /** The register reports its cart. An empty, unpaid cart returns the display to idle. */
-export function setCart(registerId: string, update: CartUpdate): void {
-  const previous = states.get(registerId);
-  if (previous?.thankYouTimer) clearTimeout(previous.thankYouTimer);
+export async function setCart(registerId: string, update: CartUpdate): Promise<void> {
+  const snapshot: StoredSnapshot = { ...update.view, tipPrompt: update.prompt, paymentStatus: update.paymentStatus };
+  await db.getAdapter().saveDisplayState({
+    registerId,
+    snapshot,
+    baseCents: update.baseCents,
+    hasSale: update.view.lines.length > 0,
+    updatedAt: update.requestedAt,
+  });
+  await emit(registerId);
+}
 
-  const hasSale = update.view.lines.length > 0;
-  const state: RegisterDisplayState = {
-    ...update,
-    choice: hasSale ? (previous?.choice ?? null) : null,
+/**
+ * The customer's tip pick, already validated and priced by the caller against `expected`. Stored only if
+ * the sale has not changed since; returns false when it has, so the display can try again.
+ */
+export async function applyDisplayTip(
+  registerId: string,
+  expected: StoredDisplayState,
+  tip: TipRequest,
+  view: DisplayCartView
+): Promise<boolean> {
+  const saved = await db.getAdapter().saveDisplayTipChoice(registerId, expected.version, {
+    snapshot: { ...view, tipPrompt: null, paymentStatus: expected.snapshot.paymentStatus },
+    choice: { id: crypto.randomUUID(), tip },
     updatedAt: Date.now(),
-    thankYouTimer: null,
-  };
-  if (update.paymentStatus === 'paid') {
-    // The snapshot goes idle on its own after the thank-you; listeners need a push to notice.
-    state.thankYouTimer = setTimeout(() => emit(registerId), THANK_YOU_MS + 50);
-    state.thankYouTimer.unref();
-  }
-  states.set(registerId, state);
-  emit(registerId);
+  });
+  if (saved) await emit(registerId);
+  return saved;
 }
 
-export function getState(registerId: string): { reprice: DisplayRepricer | null; paymentStatus: DisplayPaymentStatus; hasSale: boolean } | null {
-  const state = states.get(registerId);
-  return state ? { reprice: state.reprice, paymentStatus: state.paymentStatus, hasSale: state.view.lines.length > 0 } : null;
+export async function currentChoice(registerId: string): Promise<StoredDisplayState['choice']> {
+  return (await getStoredState(registerId))?.choice ?? null;
 }
 
-/** The customer's tip pick, already validated and priced by the caller. Shown at once; the register applies it on its next poll. */
-export function applyDisplayTip(registerId: string, tip: TipRequest, view: DisplayCartView): void {
-  const state = states.get(registerId);
-  if (!state) return;
-  state.view = view;
-  state.prompt = null;
-  state.tip = tip;
-  state.choice = { id: crypto.randomUUID(), tip };
-  states.set(registerId, state);
-  emit(registerId);
-}
-
-export function currentChoice(registerId: string): { id: string; tip: TipRequest } | null {
-  return states.get(registerId)?.choice ?? null;
-}
-
-export function subscribe(registerId: string, listener: Listener): () => void {
+/**
+ * Registers a stream and sends it the stored snapshot. `refresh` re-reads the stored version and pushes
+ * only if it changed (or the thank-you ran out); the stream calls it on a timer, which is how an update
+ * written through another API instance reaches this one.
+ */
+export async function subscribe(
+  registerId: string,
+  listener: Pick<Listener, 'displayId' | 'isTouch' | 'push' | 'close'>
+): Promise<{ unsubscribe: () => void; refresh: () => Promise<void> }> {
+  const entry: Listener = { ...listener, lastVersion: -1, lastKey: '' };
   const set = listeners.get(registerId) ?? new Set<Listener>();
-  set.add(listener);
+  set.add(entry);
   listeners.set(registerId, set);
-  listener.push(snapshotFor(registerId, listener.isTouch));
-  return () => {
-    set.delete(listener);
-    if (set.size === 0) listeners.delete(registerId);
+  const unsubscribe = (): void => {
+    set.delete(entry);
+    if (set.size === 0 && listeners.get(registerId) === set) listeners.delete(registerId);
   };
+  const refresh = async (): Promise<void> => pushIfChanged(entry, await getStoredState(registerId));
+  try {
+    await refresh();
+  } catch (error) {
+    unsubscribe();
+    throw error;
+  }
+  return { unsubscribe, refresh };
 }
 
-/** A revoked display stops receiving at once; its open streams are closed. */
-export function dropDisplay(displayId: string): void {
+function closeWhere(matches: (listener: Listener) => boolean): void {
   for (const set of listeners.values()) {
     for (const listener of [...set]) {
-      if (listener.displayId === displayId) {
+      if (matches(listener)) {
         set.delete(listener);
         listener.close();
       }
@@ -174,9 +211,17 @@ export function dropDisplay(displayId: string): void {
   }
 }
 
-/** Tests only: forget every register and listener. */
+/** A revoked display stops receiving at once; its open streams are closed. */
+export function dropDisplay(displayId: string): void {
+  closeWhere((listener) => listener.displayId === displayId);
+}
+
+/** After an admin data reset every pairing is gone: close every open stream on this instance. */
+export function closeAllDisplays(): void {
+  closeWhere(() => true);
+}
+
+/** Tests only: forget every open stream. The stored sales are the database's to reset. */
 export function resetDisplayHub(): void {
-  for (const state of states.values()) if (state.thankYouTimer) clearTimeout(state.thankYouTimer);
-  states.clear();
   listeners.clear();
 }
