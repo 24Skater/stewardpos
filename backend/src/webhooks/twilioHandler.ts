@@ -29,14 +29,14 @@ export const twilioHandler: InboundHandler = {
 
   isConfigured: (settings) => authToken(settings) !== null,
 
-  verify(rawBody: Buffer, headers: IncomingHttpHeaders, settings: InboundSettings): boolean {
+  verify(rawBody: Buffer, headers: IncomingHttpHeaders, settings: InboundSettings, path = '/api/webhooks/twilio'): boolean {
     const token = authToken(settings);
     const given = headers['x-twilio-signature'];
     if (!token || typeof given !== 'string') return false;
     // shortcut: URL rebuilt from the Host header, so a proxy that rewrites it breaks
     // verification; upgrade to a configured public URL if that happens.
     const proto = headers['x-forwarded-proto'] ?? 'https';
-    const url = `${String(proto)}://${headers.host}/api/webhooks/twilio`;
+    const url = `${String(proto)}://${headers.host}${path}`;
     const expected = Buffer.from(twilioSignature(token, url, new URLSearchParams(rawBody.toString('utf8'))));
     const actual = Buffer.from(given);
     return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);

@@ -35,6 +35,15 @@ describe('twilio signature', () => {
     expect(twilioHandler.verify(raw, { ...headers, 'x-twilio-signature': 'nope' }, settings)).toBe(false);
   });
 
+  it('verifies against the per-org path it is given, not the default one', () => {
+    const path = '/api/webhooks/1a1a1a1a-0000-4000-8000-00000000000a/twilio';
+    const raw = Buffer.from('MessageSid=SM1&From=%2B15551234567&Body=STOP');
+    const sig = twilioSignature('12345', `https://pos.example.com${path}`, new URLSearchParams(raw.toString()));
+    const headers = { host: 'pos.example.com', 'x-twilio-signature': sig };
+    expect(twilioHandler.verify(raw, headers, settings, path)).toBe(true);
+    expect(twilioHandler.verify(raw, headers, settings)).toBe(false);
+  });
+
   it('is not configured without a Twilio token', () => {
     expect(twilioHandler.isConfigured({ providers: {} })).toBe(false);
     expect(twilioHandler.isConfigured(settings)).toBe(true);

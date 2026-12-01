@@ -32,6 +32,7 @@ export interface WebhookDelivery {
 
 /** Webhook subscription admin (`backend/src/api/routes/webhookSubscriptions.ts`). */
 export const webhooksApi = {
+  inboundUrls: () => apiClient.get<{ stripe: string; twilio: string }>('/api/admin/webhooks/inbound-urls'),
   list: () => apiClient.get<WebhookSubscription[]>('/api/admin/webhooks'),
   create: (body: { url: string; events: string[] }) =>
     apiClient.post<WebhookSubscriptionWithSecret>('/api/admin/webhooks', body),

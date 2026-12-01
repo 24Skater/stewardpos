@@ -197,9 +197,10 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
  * static mount sat: an image request is not an API call and does not need a log
  * line each.
  */
-app.get('/uploads/:prefix/:filename', async (req, res, next) => {
+app.get(['/uploads/:prefix/:filename', '/uploads/:org/:prefix/:filename'], async (req, res, next) => {
   try {
-    const { prefix, filename } = req.params;
+    const { org, filename } = req.params;
+    const prefix = org ? `${org}/${req.params.prefix}` : req.params.prefix;
     const found = await storage().get(prefix, filename);
     if (!found) {
       res.status(404).json({ success: false, message: 'Not found' });

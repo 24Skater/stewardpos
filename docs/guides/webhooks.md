@@ -116,11 +116,22 @@ To send to a sibling app on your LAN, add its exact `host:port` to `settings.pro
 
 ## Inbound callbacks
 
-Providers report events to StewardPOS at `POST /api/webhooks/:provider`.
-Stripe is the first provider: `POST /api/webhooks/stripe`, unchanged from before.
+Providers report events to StewardPOS at `POST /api/webhooks/:orgId/:provider`. Each organization has its
+own URL, and Admin > Webhooks shows the ones for the store you are signed in to. Give each provider its own
+store's URL: the signature is checked with that store's secret, and nothing is read from or written to any
+other store.
+
+The older `POST /api/webhooks/:provider` still works and always means the default organization, so a
+single-shop install keeps its existing URLs.
+
+An organization id that is not a UUID, or that does not exist, gets the same 404 either way, so the route
+cannot be used to find out which organizations exist. Twilio signs the full URL, so register the
+per-organization URL with Twilio exactly as shown. Event ids are deduplicated per organization: the same
+provider event id arriving at two organizations is handled once in each.
 
 Each request is handled in this order:
 
+0. An unknown organization gets 404 (per-organization URL only).
 1. An unknown `:provider` gets 404.
 2. A provider with no signing secret configured gets 503. Unverified events are never accepted.
 3. A bad or missing signature gets 400, and nothing is stored.

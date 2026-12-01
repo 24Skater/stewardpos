@@ -6,6 +6,7 @@ import { requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
 import db from '../../services/database';
+import { currentOrgId } from '../../services/orgContext';
 import { audit } from '../../services/audit';
 import { EVENT_CATALOG } from '../../services/outbox';
 import { encryptSecret } from '../../services/credentialCrypto';
@@ -54,6 +55,12 @@ router.get('/', requirePermission('settings', 'read'), async (_req: AuthRequest,
   } catch (error) {
     next(error);
   }
+});
+
+/** The URLs this org gives each provider to call (paths; the screen adds the origin). */
+router.get('/inbound-urls', requirePermission('settings', 'read'), (_req: AuthRequest, res: Response) => {
+  const base = `/api/webhooks/${currentOrgId()}`;
+  res.json({ success: true, data: { stripe: `${base}/stripe`, twilio: `${base}/twilio` } });
 });
 
 router.get('/deliveries', requirePermission('settings', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {

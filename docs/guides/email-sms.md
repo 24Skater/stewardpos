@@ -49,7 +49,7 @@ that accepts `{"to", "body"}` as JSON with a bearer token). Credentials are stor
 - **Consent first.** A text is sent only to a number marked opted in. Tick "Customer agreed to receive
   text messages" on the customer form. Anything else is recorded as `suppressed` in Admin > Messages.
 - **STOP and START.** Point your Twilio number's incoming-message webhook at
-  `https://<your-host>/api/webhooks/twilio`. STOP, UNSUBSCRIBE and similar replies opt the number out;
+  `https://<your-host>/api/webhooks/twilio` (or the per-store URL shown in Admin > Webhooks). STOP, UNSUBSCRIBE and similar replies opt the number out;
   START opts it back in. Requests are checked against `X-Twilio-Signature` using the auth token.
 - **Quiet hours.** Set a start and end time; texts inside the window (in the store time zone, and it may
   cross midnight) are `suppressed`, not delayed.

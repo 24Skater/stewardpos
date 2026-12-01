@@ -14,8 +14,11 @@ export interface InboundHandler {
   provider: string;
   /** False when no signing secret exists; the route answers 503 rather than accept unverified events. */
   isConfigured(settings: InboundSettings): boolean;
-  /** Checks the signature over the exact bytes received. */
-  verify(rawBody: Buffer, headers: IncomingHttpHeaders, settings: InboundSettings): boolean;
+  /**
+   * Checks the signature over the exact bytes received. `path` is the request path the provider
+   * called (it differs per org); only providers that sign the URL need it.
+   */
+  verify(rawBody: Buffer, headers: IncomingHttpHeaders, settings: InboundSettings, path?: string): boolean;
   /** Only called after verify succeeds. */
   parse(rawBody: Buffer): InboundEvent;
   handle(event: InboundEvent): Promise<void>;
