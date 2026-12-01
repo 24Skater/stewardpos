@@ -17,6 +17,7 @@ Goal: one Postgres database serves many churches, and Postgres itself, not appli
 - `settings` is a singleton (`PRIMARY KEY id`, `CHECK (id = 1)`), and almost everything reads it.
 - These global UNIQUEs need to become per org: `roles.name`, `categories.name`, `discount_types.code`, `promo_codes.code`, `returns.return_number`, `store_credits.code`, `gift_cards.code_hash`. `users.email` stays global (see T-49).
 - The app, migrator, seeder, CI and all four Postgres compose files connect as the database superuser, and a superuser bypasses RLS. `admin.ts` (demo reset) and `setup.ts` reach into the adapter's private pool with `(adapter as any).pool`.
+- Landed after this inventory, before T-47: 053 `customer_displays` and 054 `display_states` (T-32, #141/#145; both carry `org_id`), and 055 inbound-order columns on `orders` (T-33, #146). The T-33 Postgres insert names `org_id` as `COALESCE($n::uuid, <default org>)`; T-49 must drop that fallback along with the fixed defaults. T-49 re-inventories against the latest migration rather than trusting the counts here.
 - The adapter has 250 standalone `this.pool.query` calls and 18 `pool.connect()` transactions. Each transaction runs `BEGIN` first. No savepoints, `LISTEN`, advisory locks, cursors or `COPY` are used.
 - Paths that run before an org is known: password login, the JWT user load, `X-API-Key` lookup, register pairing and register tokens, display pairing and tokens (T-32), the Stripe and Twilio webhooks, the setup wizard's admin count, five interval jobs (webhook delivery, gift-card expiry, loyalty expiry, invoice overdue, time-clock stale), the seeder, the migrator, and `scripts/encrypt-credentials.ts`.
 
@@ -41,7 +42,7 @@ Migration numbers are taken at merge time (STANDARDS 6). These are Postgres-only
 
 ## T-47 Owner, app and system roles
 
-Branch: `feat/T-47-db-roles`. No RLS yet, and no behaviour change.
+Branch: `feat/T-47-db-roles` (PR #147). No RLS yet, and no behaviour change. As built: the setup wizard's custom-database option was removed (owner decision), the running server holds no owner credentials, and a startup self-check refuses a superuser, BYPASSRLS or owning `DB_USER`.
 
 - Three roles:
   - **Owner:** the existing superuser or owner from the compose files. It runs migrations, the seeder bootstrap, the demo-reset `TRUNCATE`, backup and restore.
