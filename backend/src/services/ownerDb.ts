@@ -41,6 +41,8 @@ export function resetDemoData(): Promise<void> {
     await pool.query('TRUNCATE TABLE gift_card_ledger, gift_cards CASCADE');
     // Points are earned on orders, so they go too: a balance with no history would be unexplainable.
     await pool.query('TRUNCATE TABLE loyalty_transactions, customer_loyalty CASCADE');
+    // Paired displays and the sale they were showing belong to the data being wiped.
+    await pool.query('TRUNCATE TABLE display_states, customer_displays CASCADE');
     await pool.query('TRUNCATE TABLE order_items CASCADE');
     await pool.query('TRUNCATE TABLE orders CASCADE');
     await pool.query('TRUNCATE TABLE product_variants CASCADE');

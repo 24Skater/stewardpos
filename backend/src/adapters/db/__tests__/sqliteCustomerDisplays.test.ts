@@ -48,3 +48,33 @@ describeSqlite('customer displays on SQLite', () => {
     expect(await h.adapter.getCustomerDisplayById('missing')).toBeNull();
   });
 });
+
+describeSqlite('display states on SQLite', () => {
+  const h = useFreshSqlite();
+  const state = (updatedAt: number, hasSale = true) => ({ registerId: MAIN_REGISTER, snapshot: { lines: [], paymentStatus: 'cart' }, baseCents: 1000, hasSale, updatedAt });
+
+  it('stores one sale per register, bumps the version, and refuses an older report', async () => {
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toBeNull();
+
+    expect(await h.adapter.saveDisplayState(state(200))).toBe(true);
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toMatchObject({ orgId: DEFAULT_ORG, version: 1, baseCents: 1000, choice: null, updatedAt: 200, snapshot: { paymentStatus: 'cart' } });
+    expect(await h.adapter.saveDisplayState(state(100))).toBe(false);
+    expect(await h.adapter.saveDisplayState(state(300))).toBe(true);
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toMatchObject({ version: 2, updatedAt: 300 });
+    expect(await h.adapter.saveDisplayState({ ...state(400), registerId: 'missing' })).toBe(false);
+  });
+
+  it('takes a tip pick only against the version it was priced on, and keeps it while there is a sale', async () => {
+    await h.adapter.saveDisplayState(state(100));
+    const pick = { snapshot: { lines: [], paymentStatus: 'cart', tipCents: 150 }, choice: { id: 'c1', tip: { presetBps: 1500 } }, updatedAt: 150 };
+
+    expect(await h.adapter.saveDisplayTipChoice(MAIN_REGISTER, 99, pick)).toBe(false);
+    expect(await h.adapter.saveDisplayTipChoice(MAIN_REGISTER, 1, pick)).toBe(true);
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toMatchObject({ version: 2, choice: { id: 'c1' } });
+
+    await h.adapter.saveDisplayState(state(200));
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toMatchObject({ version: 3, choice: { id: 'c1' } });
+    await h.adapter.saveDisplayState(state(300, false));
+    expect(await h.adapter.getDisplayState(MAIN_REGISTER)).toMatchObject({ choice: null });
+  });
+});

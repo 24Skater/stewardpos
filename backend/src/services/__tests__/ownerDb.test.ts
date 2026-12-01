@@ -50,6 +50,13 @@ describe('ownerDb', () => {
     expect(invoices).toBeLessThan(orders);
   });
 
+  it('removes paired displays and their stored sales', async () => {
+    await resetDemoData();
+
+    const statements = query.mock.calls.map((call) => String(call[0]));
+    expect(statements.some((s) => s.includes('TRUNCATE') && s.includes('display_states') && s.includes('customer_displays'))).toBe(true);
+  });
+
   it('closes its pool even when a statement fails', async () => {
     query.mockRejectedValueOnce(new Error('boom'));
 

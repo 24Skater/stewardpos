@@ -449,6 +449,19 @@ function mapRegister(row: DbRow): DbRow {
   };
 }
 
+/** A `display_states` row. */
+function mapDisplayState(row: DbRow): DbRow {
+  return {
+    registerId: String(row.register_id),
+    orgId: String(row.org_id),
+    version: Number(row.version),
+    snapshot: JSON.parse(String(row.snapshot)),
+    baseCents: Number(row.base_cents),
+    choice: row.choice == null ? null : JSON.parse(String(row.choice)),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
 /** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
 function mapCustomerDisplay(row: DbRow): DbRow {
   return {
@@ -7801,6 +7814,71 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error revoking customer display:', error);
       throw new DatabaseError('Failed to revoke customer display');
+    }
+  }
+
+  /** The sale a register's customer display is showing, or null when none was ever reported. */
+  async getDisplayState(registerId: string): Promise<DbRow | null> {
+    try {
+      const row = this.db.prepare('SELECT * FROM display_states WHERE register_id = ?').get(registerId) as DbRow | undefined;
+      return row ? mapDisplayState(row) : null;
+    } catch (error) {
+      logger.error('Error getting display state:', error);
+      throw new DatabaseError('Failed to get display state');
+    }
+  }
+
+  /**
+   * The register reports its cart. Refused (false) when a newer report is already stored, so a slow
+   * request cannot overwrite a later one; the display's tip pick survives while there is still a sale.
+   * Org comes from the register, and an unknown register stores nothing.
+   */
+  async saveDisplayState(payload: {
+    registerId: string;
+    snapshot: object;
+    baseCents: number;
+    hasSale: boolean;
+    updatedAt: number;
+  }): Promise<boolean> {
+    try {
+      const result = this.db
+        .prepare(
+          `INSERT INTO display_states (register_id, org_id, snapshot, base_cents, updated_at)
+           SELECT id, org_id, ?, ?, ? FROM registers WHERE id = ?
+           ON CONFLICT (register_id) DO UPDATE SET
+             snapshot = excluded.snapshot,
+             base_cents = excluded.base_cents,
+             choice = CASE WHEN ? THEN display_states.choice ELSE NULL END,
+             version = display_states.version + 1,
+             updated_at = excluded.updated_at
+           WHERE display_states.updated_at <= excluded.updated_at`
+        )
+        .run(JSON.stringify(payload.snapshot), payload.baseCents, payload.updatedAt, payload.registerId, payload.hasSale ? 1 : 0);
+      return result.changes > 0;
+    } catch (error) {
+      logger.error('Error saving display state:', error);
+      throw new DatabaseError('Failed to save display state');
+    }
+  }
+
+  /** Records the display's tip pick, only if the stored sale is still the version it was priced against. */
+  async saveDisplayTipChoice(
+    registerId: string,
+    expectedVersion: number,
+    payload: { snapshot: object; choice: object; updatedAt: number }
+  ): Promise<boolean> {
+    try {
+      const result = this.db
+        .prepare(
+          `UPDATE display_states
+           SET snapshot = ?, choice = ?, version = version + 1, updated_at = ?
+           WHERE register_id = ? AND version = ?`
+        )
+        .run(JSON.stringify(payload.snapshot), JSON.stringify(payload.choice), payload.updatedAt, registerId, expectedVersion);
+      return result.changes > 0;
+    } catch (error) {
+      logger.error('Error saving display tip choice:', error);
+      throw new DatabaseError('Failed to save display tip choice');
     }
   }
 

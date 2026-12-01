@@ -35,6 +35,7 @@ import { sendSms } from '../../services/sms';
 import componentsRoutes from './components';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
+import { closeAllDisplays } from '../../services/displayHub';
 
 const router = Router();
 router.use(authenticate);
@@ -577,7 +578,7 @@ const updateSettingsSchema = z.object({
       { message: 'lowStockThreshold must be a whole number of units' }
     )
     .refine((config) => tipConfigSchema.safeParse(config ?? {}).success, {
-      message: 'tipPresetsBps must be up to 6 whole numbers from 0 to 10000 and tipAllowCustom a boolean',
+      message: 'tipPresetsBps must be up to 6 whole numbers from 0 to 10000, tipAllowCustom a boolean and tipCustomCap a percent (bps up to 50000), a fixed amount in cents (up to 1000000) or none',
     }
     )
     .refine((config) => giftCardConfigSchema.safeParse(config ?? {}).success, {
@@ -1130,6 +1131,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM po_counters;
         DELETE FROM gift_card_ledger;
         DELETE FROM gift_cards;
+        DELETE FROM display_states;
+        DELETE FROM customer_displays;
         DELETE FROM order_items;
         DELETE FROM orders;
         DELETE FROM product_variants;
@@ -1147,6 +1150,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
     } finally {
       await seeder.close();
     }
+    // Their tokens are gone with the rows; end any stream still open on this instance.
+    closeAllDisplays();
 
     logger.info('Database reset completed successfully');
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveTipCents, tipRequestSchema, tipConfigSchema } from '../tips';
+import { resolveTipCents, tipRequestSchema, tipConfigSchema, customTipCapCents, TIP_MAX_CENTS } from '../tips';
 import { ValidationError } from '../../utils/errors';
 
 const on = { features: { tips: true } };
@@ -36,6 +36,50 @@ describe('resolveTipCents', () => {
 
   it('treats a negative base as zero for presets', () => {
     expect(resolveTipCents({ presetBps: 2000 }, -50, on)).toBe(0);
+  });
+});
+
+describe('custom tip cap', () => {
+  const withCap = (tipCustomCap?: unknown) => ({ ...on, config: { tipCustomCap } }) as Parameters<typeof resolveTipCents>[2];
+
+  it('defaults to the whole pre-tax base', () => {
+    expect(resolveTipCents({ amountCents: 1000 }, 1000, on)).toBe(1000);
+    expect(() => resolveTipCents({ amountCents: 1001 }, 1000, on)).toThrow('more than the shop allows');
+    expect(customTipCapCents(on, 1000)).toBe(1000);
+  });
+
+  it('caps at a percent of the base', () => {
+    const cfg = withCap({ type: 'percent', bps: 5000 });
+    expect(resolveTipCents({ amountCents: 500 }, 1000, cfg)).toBe(500);
+    expect(() => resolveTipCents({ amountCents: 501 }, 1000, cfg)).toThrow(ValidationError);
+    expect(resolveTipCents({ amountCents: 2000 }, 1000, withCap({ type: 'percent', bps: 20000 }))).toBe(2000);
+  });
+
+  it('caps at a fixed amount whatever the base', () => {
+    const cfg = withCap({ type: 'fixed', cents: 300 });
+    expect(resolveTipCents({ amountCents: 300 }, 100000, cfg)).toBe(300);
+    expect(() => resolveTipCents({ amountCents: 301 }, 100000, cfg)).toThrow(ValidationError);
+  });
+
+  it('with no cap still stops at the typo guard, and never limits a preset', () => {
+    const cfg = withCap({ type: 'none' });
+    expect(customTipCapCents(cfg, 10)).toBe(TIP_MAX_CENTS);
+    expect(resolveTipCents({ amountCents: 90000 }, 10, cfg)).toBe(90000);
+    expect(resolveTipCents({ presetBps: 2000 }, 1000, withCap({ type: 'fixed', cents: 0 }))).toBe(200);
+  });
+
+  it('validates the stored cap', () => {
+    const ok = (tipCustomCap: unknown) => tipConfigSchema.safeParse({ tipCustomCap }).success;
+    expect(ok({ type: 'percent', bps: 0 })).toBe(true);
+    expect(ok({ type: 'percent', bps: 50000 })).toBe(true);
+    expect(ok({ type: 'fixed', cents: 1_000_000 })).toBe(true);
+    expect(ok({ type: 'none' })).toBe(true);
+    expect(ok({ type: 'percent', bps: 50001 })).toBe(false);
+    expect(ok({ type: 'percent', bps: -1 })).toBe(false);
+    expect(ok({ type: 'fixed', cents: 1.5 })).toBe(false);
+    expect(ok({ type: 'fixed', cents: 1_000_001 })).toBe(false);
+    expect(ok({ type: 'none', bps: 1 })).toBe(false);
+    expect(ok({ type: 'other' })).toBe(false);
   });
 });
 

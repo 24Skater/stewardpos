@@ -5,9 +5,10 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const seed = vi.fn();
 const close = vi.fn();
+const sqliteExec = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail }) },
+  default: { getAdapter: () => ({ getUserByEmail, getDisplayState: async () => null, db: { exec: sqliteExec } }) },
 }));
 
 // The TRUNCATEs run as the database owner; their order is asserted in ownerDb.test.ts.
@@ -23,6 +24,7 @@ vi.mock('../../../services/seeder', () => ({
 
 const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
+const { subscribe, resetDisplayHub } = await import('../../../services/displayHub');
 
 const originalEnv = config.nodeEnv;
 
@@ -143,6 +145,26 @@ describe('POST /api/admin/reset-database', () => {
       expect(resetDemoData).not.toHaveBeenCalled();
     } finally {
       Object.assign(config.database, original);
+    }
+  });
+
+  it('removes paired displays and their stored sales on SQLite, and closes open display streams', async () => {
+    (config as { nodeEnv: string }).nodeEnv = 'development';
+    const original = config.database.adapter;
+    config.database.adapter = 'sqlite';
+    const close = vi.fn();
+    await subscribe('r1', { displayId: 'd1', isTouch: false, push: vi.fn(), close });
+    try {
+      const response = await request(app).post('/api/admin/reset-database').set('Authorization', `Bearer ${token()}`).send({ confirm: 'RESET' });
+
+      expect(response.status).toBe(200);
+      const sql = String(sqliteExec.mock.calls[0][0]);
+      expect(sql).toContain('DELETE FROM display_states;');
+      expect(sql).toContain('DELETE FROM customer_displays;');
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      config.database.adapter = original;
+      resetDisplayHub();
     }
   });
 
