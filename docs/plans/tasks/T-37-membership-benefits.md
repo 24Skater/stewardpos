@@ -11,3 +11,6 @@ Discount before tax; free item limit per period; expired subscription gets nothi
 
 ## Docs
 `docs/guides/memberships.md`.
+
+## Tenancy (V11-TENANCY.md finding 22)
+- `membership_benefit_usage` also has `org_id` with the context default (STANDARDS 5). Without it the RLS catalogue test fails.
