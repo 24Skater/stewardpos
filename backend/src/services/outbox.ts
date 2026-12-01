@@ -37,3 +37,64 @@ export async function enqueueEvent(adapter: OutboxAdapter, type: EventType, data
   if (!(type in EVENT_CATALOG)) throw new Error(`Unknown event type: ${type}`);
   await adapter.enqueueOutboxEvent(type, data);
 }
+
+/** One line of a new order as a kitchen display or online store needs it. Amounts are dollars, like every other order event. */
+export interface OrderCreatedLine {
+  name: string;
+  quantity: number;
+  modifiers: { name: string }[];
+  note: string | null;
+  lineTotal: number;
+}
+
+/**
+ * The fields added to `order.created` for kitchen displays and online stores.
+ * Cost, margin, staff and card data are never copied in here; the order fields
+ * that were already published stay alongside, so old receivers keep working.
+ */
+export interface OrderCreatedData {
+  orderId: string;
+  /** "pos" for a sale rung up at a register, else the sender's externalSource. */
+  source: string;
+  externalSource: string | null;
+  externalId: string | null;
+  fulfillmentStatus: string | null;
+  pickupCode: string | null;
+  paid: boolean;
+  customer: { name: string | null };
+  lines: OrderCreatedLine[];
+}
+
+interface CreatedOrderLike {
+  id?: unknown;
+  externalSource?: unknown;
+  externalId?: unknown;
+  fulfillmentStatus?: unknown;
+  pickupCode?: unknown;
+  paid?: unknown;
+  customerName?: unknown;
+  items?: { nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
+}
+
+/** The order as created plus the additive fields in `OrderCreatedData`. */
+export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T & OrderCreatedData {
+  const externalSource = (created.externalSource as string | null | undefined) ?? null;
+  return {
+    ...created,
+    orderId: String(created.id),
+    source: externalSource ?? 'pos',
+    externalSource,
+    externalId: (created.externalId as string | null | undefined) ?? null,
+    fulfillmentStatus: (created.fulfillmentStatus as string | null | undefined) ?? null,
+    pickupCode: (created.pickupCode as string | null | undefined) ?? null,
+    paid: created.paid !== false,
+    customer: { name: (created.customerName as string | null | undefined) ?? null },
+    lines: (created.items ?? []).map((item) => ({
+      name: String(item.nameSnapshot ?? ''),
+      quantity: Number(item.quantity),
+      modifiers: (item.modifiers ?? []).map((m) => ({ name: String(m.name) })),
+      note: (item.notes as string | null | undefined) || null,
+      lineTotal: Number(item.lineTotal),
+    })),
+  };
+}

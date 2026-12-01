@@ -37,6 +37,40 @@ StewardPOS records an event in the same database transaction as the change that 
 
 The `id` is stable across retries; use it to ignore duplicates.
 
+## order.created data
+
+The data is the order as the API returns it (amounts in dollars, `tipCents` and similar fields in cents), plus a stable set of fields meant for kitchen displays and online stores:
+
+| Field | Meaning |
+|-------|---------|
+| `orderId` | The order id |
+| `source` | `pos` for a register sale, otherwise the sender's `externalSource` |
+| `externalSource`, `externalId` | The sender's identifiers, or null |
+| `fulfillmentStatus` | `SUBMITTED` and so on for pickup orders, null for register sales |
+| `pickupCode` | Six character code the customer quotes at pickup, or null |
+| `paid` | false when the customer pays at pickup |
+| `customer.name` | Name only; build against this, not the older `customerEmail` and `customerPhone` fields |
+| `lines` | `name`, `quantity`, `modifiers` (`[{ "name" }]`), `note` (or null) and `lineTotal` in dollars |
+
+```json
+{
+  "orderId": "7b0c…",
+  "source": "shop",
+  "externalSource": "shop",
+  "externalId": "A-1001",
+  "fulfillmentStatus": "SUBMITTED",
+  "pickupCode": "K7M2QX",
+  "paid": false,
+  "customer": { "name": "Ada" },
+  "lines": [
+    { "name": "Latte", "quantity": 2, "modifiers": [{ "name": "Oat milk" }], "note": "extra hot", "lineTotal": 10 }
+  ],
+  "total": 10.8
+}
+```
+
+(The example is trimmed; the older order fields such as `total`, `taxTotal` and `items` are still sent.) New fields may be added over time, so ignore fields you do not know. See [kitchen-integration.md](kitchen-integration.md) and [ecommerce-adapters.md](ecommerce-adapters.md).
+
 ## Verifying the signature
 
 Each request carries `Steward-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `t + "." + raw request body`, keyed with the subscription secret. Reject requests whose `t` is far from your clock.

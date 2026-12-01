@@ -207,6 +207,7 @@ import {
   type OrderTaxLineInput,
 } from './types';
 import { toCents } from '../../services/pricing';
+import { withOrderCreatedData } from '../../services/outbox';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
 import type {
   AuditLogQuery,
@@ -1847,7 +1848,7 @@ export class SQLiteAdapter {
         giftCardsRedeemed,
         giftCardsIssued,
       };
-      this.insertOutboxEvent('order.created', created);
+      this.insertOutboxEvent('order.created', withOrderCreatedData(created));
       return created;
     });
 

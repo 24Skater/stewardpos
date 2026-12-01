@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { OrderCreatedData } from '../../../services/outbox';
 import { describeSqlite, seedProduct, useFreshSqlite } from './sqliteHarness';
 
 describeSqlite('outbox on SQLite', () => {
@@ -59,5 +60,30 @@ describeSqlite('outbox on SQLite', () => {
     });
     expect(h.db.prepare('SELECT event_type FROM outbox_events').all()).toEqual([{ event_type: 'order.created' }]);
     expect(h.db.prepare('SELECT COUNT(*) AS n FROM webhook_deliveries').get()).toMatchObject({ n: 1 });
+  });
+
+  it('order.created payload satisfies OrderCreatedData and carries lines, modifiers and notes', async () => {
+    const { productId, variantId } = await seedProduct(h.adapter, 'Widget');
+    await h.adapter.createOrder({
+      items: [
+        {
+          productId, variantId, nameSnapshot: 'Latte', quantity: 2, unitPrice: 5, lineDiscount: 0, lineTotal: 10,
+          notes: 'extra hot', modifiers: [{ optionId: null, name: 'Oat milk', priceDelta: 0 }],
+        },
+      ],
+      subtotal: 10, discountTotal: 0, taxTotal: 0, total: 10,
+      paymentMethod: 'Cash',
+      payments: [{ method: 'cash', amount: 10 }],
+    });
+    const row = h.db.prepare("SELECT payload FROM outbox_events WHERE event_type = 'order.created'").get() as { payload: string };
+    const data: OrderCreatedData = JSON.parse(row.payload);
+    expect(data).toMatchObject({
+      source: 'pos',
+      externalSource: null,
+      paid: true,
+      customer: { name: null },
+      lines: [{ name: 'Latte', quantity: 2, modifiers: [{ name: 'Oat milk' }], note: 'extra hot', lineTotal: 10 }],
+    });
+    expect(data.orderId).toBeTruthy();
   });
 });
