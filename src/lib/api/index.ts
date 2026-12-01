@@ -50,6 +50,13 @@ export { ordersApi } from './orders';
 export { productsApi } from './products';
 export { categoriesApi } from './categories';
 export { registersApi, locationsApi } from './registers';
+export { displayApi } from './display';
+export type {
+  CustomerDisplay,
+  DisplayCartRequest,
+  DisplayPairingCode,
+  DisplaySnapshot,
+} from './display';
 export { quotesApi } from './quotes';
 export type { WithEmailStatus } from './quotes';
 export { invoicesApi, parseInvoiceNumber } from './invoices';

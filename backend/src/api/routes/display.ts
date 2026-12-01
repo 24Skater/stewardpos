@@ -23,6 +23,7 @@ import {
   EMPTY_VIEW,
   getState,
   setCart,
+  snapshotFor,
   subscribe,
   type DisplayCartView,
   type DisplayRepricer,
@@ -222,12 +223,18 @@ async function promptFor(baseCents: number, hasTip: boolean): Promise<DisplayTip
   };
 }
 
+/** What a read-only display would show now, for the register to relay to a screen in its own browser. */
+async function mirrorOf(registerId: string) {
+  return { ...snapshotFor(registerId, false), branding: await brandingOf() };
+}
+
 /**
  * PUT /api/display/cart
  *
  * The register reports what is in its cart; the display's figures are priced here, from the catalog.
  * An empty cart sends the display back to idle, and `paymentStatus: 'paid'` with an empty cart shows
- * the thank-you.
+ * the thank-you. The reply is the read-only snapshot, so a screen opened from the register's own
+ * browser can mirror it without a token.
  */
 router.put('/cart', authenticate, requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
@@ -237,7 +244,7 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
     const hasSale = body.items.length + body.giftCards.length > 0;
     if (!hasSale) {
       setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', reprice: null, tip: null });
-      res.json({ success: true });
+      res.json({ success: true, data: await mirrorOf(register.id) });
       return;
     }
 
@@ -245,7 +252,7 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
     const { view, baseCents } = await reprice(body.tip ?? null);
     const prompt = body.paymentStatus === 'cart' ? await promptFor(baseCents, body.tip !== undefined) : null;
     setCart(register.id, { view, prompt, paymentStatus: body.paymentStatus, reprice, tip: body.tip ?? null });
-    res.json({ success: true });
+    res.json({ success: true, data: await mirrorOf(register.id) });
   } catch (error) {
     next(asValidationError(error));
   }

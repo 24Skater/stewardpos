@@ -22,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import RegisterDisplays from '@/components/admin/RegisterDisplays';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -57,6 +58,7 @@ import type {
 } from '@/lib/api';
 import {
   Ban,
+  Monitor,
   Copy,
   KeyRound,
   Loader2,
@@ -241,6 +243,7 @@ export default function AdminRegisters() {
   // Pairing code: the register it was minted for, plus the code itself. The
   // code is shown exactly once (the backend only ever stores a hash of it),
   // so there is nothing to re-fetch if this dialog is closed.
+  const [displaysTarget, setDisplaysTarget] = useState<Register | null>(null);
   const [pairingCodeTarget, setPairingCodeTarget] = useState<Register | null>(null);
   const [pairingCodeResult, setPairingCodeResult] = useState<RegisterPairingCode | null>(null);
 
@@ -714,6 +717,16 @@ export default function AdminRegisters() {
                                           <KeyRound className="w-4 h-4" aria-hidden="true" />
                                         </Button>
                                       )}
+                                      {canWrite && register.status !== 'retired' && (
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          aria-label={`Customer displays for ${register.displayCode}`}
+                                          onClick={() => setDisplaysTarget(register)}
+                                        >
+                                          <Monitor className="w-4 h-4" aria-hidden="true" />
+                                        </Button>
+                                      )}
                                       {canDelete && register.status !== 'retired' && (
                                         <Button
                                           variant="ghost"
@@ -1104,6 +1117,14 @@ export default function AdminRegisters() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {displaysTarget && (
+          <RegisterDisplays
+            registerId={displaysTarget.id}
+            registerCode={displaysTarget.displayCode}
+            onClose={() => setDisplaysTarget(null)}
+          />
+        )}
 
         {/* Revoke confirmation */}
         <AlertDialog open={revokeTarget != null} onOpenChange={(open) => !open && setRevokeTarget(null)}>

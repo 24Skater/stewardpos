@@ -57,7 +57,7 @@ import {
   toDiscountRequests as discountRequestsOf,
   withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound } from "lucide-react";
+import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
 import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
@@ -73,6 +73,8 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocation, useNavigate } from "react-router-dom";
 import { cartFromQuote } from "@/lib/quoteCart";
+import { displayCartOf } from "@/lib/displayCart";
+import { useDisplayLink } from "@/hooks/useDisplayLink";
 import { getErrorMessage } from '@/lib/errors';
 import { authStore, readAssumedSession } from '@/lib/auth-store';
 import { useSession } from '@/hooks/queries/useSession';
@@ -610,6 +612,20 @@ export default function POS() {
     // quoteKey captures every input the quote depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [quoteKey]);
+
+  // Customer display: reports the cart (never prices) and applies a tip the customer picked on a touch screen.
+  const displayOn = settings?.features?.customerDisplay === true;
+  const paying = terminalState.phase !== 'idle';
+  const displayCart = useMemo(
+    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, loyalty: loyaltyRequest, paying }),
+    // quoteKey captures every input but `paying`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [quoteKey, paying]
+  );
+  const { announcePaid } = useDisplayLink({ enabled: displayOn, cart: displayCart, watchTips: tipsEnabled, onTip: setTip });
+  useEffect(() => {
+    if (lastOrderId) announcePaid();
+  }, [lastOrderId, announcePaid]);
 
   const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
   // Same base as the server: total less tax is the pre-tax, post-discount amount.
@@ -1426,6 +1442,12 @@ export default function POS() {
               </div>
             )}
             <RegisterSwitcher />
+            {displayOn && (
+              <Button variant="outline" onClick={() => window.open('/display', '_blank')} className="border-border" size="sm">
+                <MonitorSmartphone className="w-4 h-4 mr-1" />
+                Customer display
+              </Button>
+            )}
             <Button
               variant="outline"
               onClick={() => setDrawerDialogOpen(true)}

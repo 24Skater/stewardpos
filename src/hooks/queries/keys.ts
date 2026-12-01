@@ -110,6 +110,10 @@ export const queryKeys = {
     hourly: (registerId: string, range: { from?: string; to?: string }) =>
       ['reports', 'hourly', registerId, range.from ?? '', range.to ?? ''] as const,
   },
+  /** Customer displays paired to one register — see `useDisplays.ts`. */
+  displays: {
+    list: (registerId: string) => ['displays', registerId] as const,
+  },
   registers: {
     all: ['registers'] as const,
     /**

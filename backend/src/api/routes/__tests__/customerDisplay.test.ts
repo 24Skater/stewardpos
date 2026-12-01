@@ -402,5 +402,6 @@ describe('register side', () => {
     expect((await putCart({ items: [{ productId: 'p1', quantity: 0 }] })).status).toBe(400);
     const priced = await putCart({ items: [{ productId: 'p1', quantity: 1, unitPrice: 0.01 }], totalCents: 1 });
     expect(priced.status).toBe(200);
+    expect(priced.body.data).toMatchObject({ totalCents: 1100, tipPrompt: null, branding: { storeName: 'Corner Shop' } });
   });
 });
