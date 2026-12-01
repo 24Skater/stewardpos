@@ -41,7 +41,7 @@ const VENDOR = { id: ID, name: 'Acme', email: 'orders@acme.test', phone: null, e
 
 const auth = (permissions: Record<string, unknown> = { inventory: { read: true, write: true }, reports: { read: true } }) => {
   getUserByEmail.mockResolvedValue({
-    id: 'u1', email: 'admin@example.com', status: 'active', roleIds: ['r1'],
+    id: 'u1', email: 'admin@example.com', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Buyer', systemRole: 'standard', permissions }],
   });
   return { Authorization: `Bearer ${jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' })}` };

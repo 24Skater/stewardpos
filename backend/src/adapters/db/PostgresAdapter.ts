@@ -1,6 +1,5 @@
 import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
 import {
-  INVOICE_ORG_ID,
   assertInvoiceable,
   assertPayable,
   assertVoidable,
@@ -21,7 +20,6 @@ import {
 } from './invoices';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
-  PO_ORG_ID,
   assertAction,
   assertEditable,
   planReceive,
@@ -49,6 +47,7 @@ import {
 } from './purchaseOrders';
 import { Pool, type PoolClient } from 'pg';
 import { orgScopedPool, type OrgScopedPool } from './orgScopedPool';
+import { currentOrgId } from '../../services/orgContext';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
 import {
@@ -737,7 +736,7 @@ async function insertPoLines(q: PgQuery, poId: string, lines: NewPurchaseOrderLi
       `INSERT INTO purchase_order_lines (org_id, po_id, position, product_id, variant_id, qty_ordered,
                                          unit_cost_cents, external_source, external_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [PO_ORG_ID, poId, position + 1, line.productId, variantId, line.qtyOrdered, line.unitCostCents,
+      [currentOrgId(), poId, position + 1, line.productId, variantId, line.qtyOrdered, line.unitCostCents,
         line.externalSource ?? null, line.externalId ?? null]
     );
   }
@@ -1865,7 +1864,7 @@ export class PostgresAdapter {
       // Insert order
       const orderResult = await client.query(
         `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21::uuid, '00000000-0000-0000-0000-000000000001'::uuid), $22, $23, $24, $25, $26, $27, $28, $29)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, COALESCE($21::uuid, current_setting('app.org_id')::uuid), $22, $23, $24, $25, $26, $27, $28, $29)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -2976,14 +2975,14 @@ export class PostgresAdapter {
         `INSERT INTO invoice_counters (org_id, next_number) VALUES ($1, 2)
          ON CONFLICT (org_id) DO UPDATE SET next_number = invoice_counters.next_number + 1
          RETURNING next_number - 1 AS number`,
-        [INVOICE_ORG_ID]
+        [currentOrgId()]
       );
       const created = await client.query(
         `INSERT INTO invoices (org_id, number, customer_id, quote_id, status, issue_date, due_date,
                                subtotal_cents, tax_cents, total_cents, notes, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
         [
-          INVOICE_ORG_ID, counter.rows[0].number, customerId, quoteId, input.status, input.issueDate, input.dueDate,
+          currentOrgId(), counter.rows[0].number, customerId, quoteId, input.status, input.issueDate, input.dueDate,
           totals.subtotalCents, totals.taxCents, totals.totalCents, notes, input.actorId,
         ]
       );
@@ -2997,7 +2996,7 @@ export class PostgresAdapter {
            SELECT $1::uuid, $2::uuid, ROW_NUMBER() OVER (), qi.service_id, qi.product_id, qi.variant_id,
                   qi.modifier_option_ids, qi.notes, qi.description, qi.quantity, qi.unit_price_cents, qi.line_total_cents
            FROM quote_items qi WHERE qi.quote_id = $3`,
-          [INVOICE_ORG_ID, id, source.quoteId]
+          [currentOrgId(), id, source.quoteId]
         );
         if (quoteAccepted) await client.query("UPDATE quotes SET status = 'accepted' WHERE id = $1", [source.quoteId]);
       } else {
@@ -3006,7 +3005,7 @@ export class PostgresAdapter {
             `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
                                         modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-            [INVOICE_ORG_ID, id, position + 1, ...invoiceLineColumns(line)]
+            [currentOrgId(), id, position + 1, ...invoiceLineColumns(line)]
           );
         }
       }
@@ -3066,7 +3065,7 @@ export class PostgresAdapter {
       const inserted = await client.query(
         `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [INVOICE_ORG_ID, input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
+        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
       );
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3146,7 +3145,7 @@ export class PostgresAdapter {
       const r = await client.query(
         `INSERT INTO vendors (org_id, name, email, phone, external_source, external_id)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-        [PO_ORG_ID, input.name, input.email ?? null, input.phone ?? null, input.externalSource ?? null, input.externalId ?? null]
+        [currentOrgId(), input.name, input.email ?? null, input.phone ?? null, input.externalSource ?? null, input.externalId ?? null]
       );
       return vendorFromRow(r.rows[0]);
     });
@@ -3193,12 +3192,12 @@ export class PostgresAdapter {
         `INSERT INTO po_counters (org_id, next_number) VALUES ($1, 2)
          ON CONFLICT (org_id) DO UPDATE SET next_number = po_counters.next_number + 1
          RETURNING next_number - 1 AS number`,
-        [PO_ORG_ID]
+        [currentOrgId()]
       );
       const created = await client.query(
         `INSERT INTO purchase_orders (org_id, number, vendor_id, expected_at, notes, created_by)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [PO_ORG_ID, counter.rows[0].number, input.vendorId, input.expectedAt, input.notes, input.actorId]
+        [currentOrgId(), counter.rows[0].number, input.vendorId, input.expectedAt, input.notes, input.actorId]
       );
       await insertPoLines(client, created.rows[0].id, input.lines);
       return readPoDetail(client, (await readPo(client, created.rows[0].id)) as PurchaseOrder);
@@ -3767,7 +3766,7 @@ export class PostgresAdapter {
   // ===== Settings Operations =====
   async getSettings(): Promise<any | null> {
     try {
-      const result = await this.pool.query('SELECT * FROM settings WHERE id = 1');
+      const result = await this.pool.query("SELECT * FROM settings WHERE org_id = current_setting('app.org_id')::uuid");
 
       if (result.rows.length === 0) {
         return null;
@@ -3812,15 +3811,15 @@ export class PostgresAdapter {
       // Build dynamic update query for all fields
       const result = await this.pool.query(
         `INSERT INTO settings (
-          id, tax_rate_default, store_name, store_email, store_phone, timezone, 
+          tax_rate_default, store_name, store_email, store_phone, timezone, 
           logo_url, icon_url, brand_color, config,
           store_address, store_city, store_state, store_zip, store_number,
           receipt_logo_url, receipt_header_text, receipt_footer_text, receipt_show_logo, receipt_show_barcode,
           features, providers
         )
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
            COALESCE($20::jsonb, '{}'::jsonb), COALESCE($21::jsonb, '{}'::jsonb))
-         ON CONFLICT (id) DO UPDATE SET
+         ON CONFLICT (org_id) DO UPDATE SET
            tax_rate_default = COALESCE($1, settings.tax_rate_default),
            store_name = COALESCE($2, settings.store_name),
            store_email = COALESCE($3, settings.store_email),
@@ -6653,7 +6652,7 @@ export class PostgresAdapter {
         `INSERT INTO payment_attempts
            (org_id, register_id, cashier_user_id, shift_id,
             amount_cents, currency, provider, cart_snapshot, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+         VALUES (COALESCE($1::uuid, current_setting('app.org_id')::uuid), $2, $3, $4, $5, $6, $7, $8, 'pending')
          RETURNING *`,
         [
           data.orgId ?? null,
@@ -6726,7 +6725,7 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `INSERT INTO webhook_events (id, type, charge_id)
          VALUES ($1, $2, $3)
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (org_id, id) DO NOTHING`,
         [event.id, event.type, event.chargeId ?? null]
       );
       return (result.rowCount ?? 0) > 0;
@@ -6739,7 +6738,7 @@ export class PostgresAdapter {
   async markWebhookEventHandled(id: string, handlerError?: string): Promise<void> {
     try {
       await this.pool.query(
-        `UPDATE webhook_events SET handled_at = NOW(), handler_error = $2 WHERE id = $1`,
+        `UPDATE webhook_events SET handled_at = NOW(), handler_error = $2 WHERE id = $1 AND org_id = current_setting('app.org_id')::uuid`,
         [id, handlerError ?? null]
       );
     } catch (error) {

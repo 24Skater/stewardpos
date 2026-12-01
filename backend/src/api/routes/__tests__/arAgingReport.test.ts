@@ -16,7 +16,7 @@ const { default: app } = await import('../../../app');
 
 const auth = (permissions: Record<string, unknown>) => {
   getUserByEmail.mockResolvedValue({
-    id: 'u1', email: 'm@example.com', status: 'active', roleIds: ['r1'],
+    id: 'u1', email: 'm@example.com', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Mgr', systemRole: 'standard', permissions }],
   });
   return { Authorization: `Bearer ${jwt.sign({ id: 'u1', email: 'm@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' })}` };

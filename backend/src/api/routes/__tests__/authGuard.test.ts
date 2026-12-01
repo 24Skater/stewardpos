@@ -45,6 +45,7 @@ function user(overrides: Record<string, unknown> = {}) {
     email: 'staff@example.com',
     name: 'Staff',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['role-1'],
     roles: [{ id: 'role-1', name: 'Standard', systemRole: 'standard', permissions: {} as Perms }],
     ...overrides,

@@ -34,6 +34,7 @@ function person(overrides: Record<string, unknown> = {}) {
     email: 'cashier@example.com',
     name: 'Ada',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     passwordHash: '$2a$10$averyrealisticlookinghashvalue',
     roles: [{ id: 'r1', name: 'Cashier', systemRole: 'standard', permissions: {} }],

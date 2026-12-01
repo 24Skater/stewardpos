@@ -36,8 +36,15 @@ async function rows(text: string, values: unknown[]): Promise<DbRow[]> {
   return (await systemPool().query(text, values)).rows as DbRow[];
 }
 
-// shortcut: a row with no org_id is read as the default org, until T-49 makes org_id NOT NULL; drop the fallback then.
-const orgOf = (row: DbRow): string => String(row.orgId ?? row.org_id ?? DEFAULT_ORG_ID);
+/** Single-org adapters (SQLite): a row without an org_id is the default org's. */
+const singleOrgOf = (row: DbRow): string => String(row.orgId ?? row.org_id ?? DEFAULT_ORG_ID);
+
+/** Postgres rows: org_id is NOT NULL, so a row without one is a bug to surface, never a default org. */
+function orgOf(row: DbRow): string {
+  const orgId = row.orgId ?? row.org_id;
+  if (orgId == null) throw new Error('A system lookup returned a row with no org_id');
+  return String(orgId);
+}
 
 export interface LoginUser {
   id: string;
@@ -48,7 +55,7 @@ export interface LoginUser {
 export async function findLoginUser(adapter: DatabaseAdapter, email: string): Promise<LoginUser | null> {
   if (!(adapter instanceof PostgresAdapter)) {
     const user = await adapter.getUserByEmail(email);
-    return user ? { id: String(user.id), orgId: orgOf(user) } : null;
+    return user ? { id: String(user.id), orgId: singleOrgOf(user) } : null;
   }
   const [user] = await rows('SELECT id, org_id FROM users WHERE email = $1', [email]);
   return user ? { id: String(user.id), orgId: orgOf(user) } : null;
@@ -58,9 +65,8 @@ export async function findLoginUser(adapter: DatabaseAdapter, email: string): Pr
 export async function findApiKeyByPrefix(adapter: DatabaseAdapter, prefix: string): Promise<DbRow | null> {
   if (!(adapter instanceof PostgresAdapter)) {
     const key = (await adapter.getApiKeyByPrefix(prefix)) as DbRow | null;
-    return key ? { ...key, orgId: orgOf(key) } : null;
+    return key ? { ...key, orgId: singleOrgOf(key) } : null;
   }
-  // `k.*` so the key's own org_id is picked up once the column exists (T-49); until then, the default.
   const [key] = await rows('SELECT k.* FROM api_keys k WHERE k.key_prefix = $1 AND k.is_active = true', [prefix]);
   return key ? { ...mapApiKeyForAuth(key), orgId: orgOf(key) } : null;
 }
@@ -100,7 +106,7 @@ export async function findDisplayCredentialsByPrefix(
       kind === 'pairing'
         ? await adapter.getCustomerDisplaysByPairingPrefix(prefix)
         : await adapter.getCustomerDisplaysByTokenPrefix(prefix);
-    return found.map((row) => ({ ...row, orgId: orgOf(row) }));
+    return found.map((row) => ({ ...row, orgId: singleOrgOf(row) }));
   }
   const column = kind === 'pairing' ? 'pairing_code_prefix' : 'token_prefix';
   return (await rows(`SELECT * FROM customer_displays WHERE ${column} = $1`, [prefix])).map(mapCustomerDisplay);

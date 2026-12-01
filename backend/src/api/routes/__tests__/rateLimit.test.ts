@@ -36,6 +36,7 @@ async function activeUser() {
     passwordHash: await bcrypt.hash(PASSWORD, 4),
     name: 'Staff',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     // Back-office role: this suite is testing rate limiting, not the
     // till-vs-back-office door split, and a till-only user would now be
     // correctly refused with 403 rather than 200.

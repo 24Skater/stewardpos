@@ -92,6 +92,12 @@ export async function connect(): Promise<Harness> {
     password: process.env.DB_OWNER_PASSWORD ?? 'postgres',
   });
 
+  // Arrange SQL names no org_id, and an insert with no org context is an error (migration 056), so the
+  // owner session acts as the default org, as the adapter proxy does. Session-wide (is_local = false).
+  pool.on('connect', (client) => {
+    void client.query("SELECT set_config('app.org_id', $1, false)", [DEFAULT_ORG_ID]);
+  });
+
   // Fail here rather than inside the first test, so an unreachable database
   // reads as "no database" rather than as a broken query.
   await pool.query('SELECT 1');

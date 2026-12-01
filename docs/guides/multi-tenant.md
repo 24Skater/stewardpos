@@ -174,16 +174,15 @@ the `system` role; nothing else may use that pool, and a test checks it.
 **3. Scope writes.** Set `org_id` on every insert from `req.orgId` — forty-four
 statements across the two adapters, none of which names the column today.
 
-**Then drop the `DEFAULT`**, and only then:
-
-```sql
-ALTER TABLE <t> ALTER COLUMN org_id DROP DEFAULT;
-```
-
-Until it is gone the constraint from step 1 catches nothing, because the default
-satisfies it on every write. Afterwards, a statement that forgets `org_id` fails
-immediately instead of silently filing a row under the default org — which is
-the whole point of step 1, realised here rather than there.
+**Done in migration 056: the `DEFAULT` now reads the request's org.** Every tenant
+table has `org_id NOT NULL DEFAULT current_setting('app.org_id')::uuid`, with no
+`missing_ok`. An insert made with no org context raises an error instead of
+filing a row under a guessed org, and the pool wrapper sets the setting on every
+statement, so the inserts that never name `org_id` land in the request's org
+without any adapter change. The 18 tables that had no `org_id` gained it,
+backfilled from the parent row (a `register_credentials` row takes its
+register's org, a `refund_transactions` row its return's), and rows with no
+parent (`loyalty_programs`, `webhook_events`) went to the default org.
 
 **4. Org-scoped login.** Email is currently unique globally. Two organizations
 will eventually both want `manager@`, so uniqueness has to become
@@ -191,14 +190,31 @@ will eventually both want `manager@`, so uniqueness has to become
 by slug in the URL, a subdomain, or a field. Until then, treat email as globally
 unique and say so.
 
+**The cost of the global `users.email`:** a signup whose address already belongs
+to a user in another organization is refused, which tells the person (or whoever
+is probing) that the address exists somewhere on the platform. Accepted until
+login is org-scoped. Every other natural key is already per org (migration 056):
+`roles.name`, `categories.name`, `discount_types.code`, `promo_codes.code`,
+`returns.return_number`, `store_credits.code` and `gift_cards.code_hash` are
+unique on `(org_id, ...)`, so two churches can both have a "Coffee" category or a
+gift card with the same code hash.
+
+**Known limit, composite foreign keys.** A child row's foreign key to its parent
+does not include `org_id`, and foreign key checks bypass row-level security, so a
+row could point at another org's UUID. UUIDs are not guessable, and T-50's
+`WITH CHECK` still pins the row's own org. Add composite keys if a real path to a
+foreign id appears.
+
 **5. Provisioning.** An endpoint that creates an organization along with its
 first admin, its default roles, and its settings row. Today the seeder does this
 for exactly one org at startup; provisioning is that logic made callable and
 parameterised by org.
 
-**6. Per-org settings.** `settings` already has the column. Change the single-row
-read to a per-org one and drop the singleton assumption in
-`SINGLETON_ENTITY_ID`.
+**6. Per-org settings (done in 056).** `settings` is one row per org: the
+`id = 1` check is gone, `org_id` is unique, `id` is a surrogate key, and
+`getSettings`/`updateSettings` read and upsert by `org_id`. SQLite stays a single
+row with `id = 1`. The settings audit entry now uses the org id as its entity id
+(`SINGLETON_ENTITY_ID` is removed).
 
 **7. Uploads.** Files land in one shared directory. Prefix keys with the org id
 before a second tenant can upload, or one shop's product photos sit beside

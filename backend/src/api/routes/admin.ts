@@ -7,7 +7,7 @@ import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import {
   authorize,
   requirePermission,
@@ -28,7 +28,7 @@ import {
   decryptSecret,
   isEncrypted,
 } from '../../services/credentialCrypto';
-import { audit, SINGLETON_ENTITY_ID } from '../../services/audit';
+import { audit } from '../../services/audit';
 import config from '../../config';
 import { sendEmail } from '../../services/email';
 import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/templates';
@@ -310,7 +310,7 @@ router.post(
       const user = await adapter.getUserById(id);
       // An out-of-org user must be indistinguishable from one that does not
       // exist at all - same guard `registers.ts` uses for its :id routes.
-      if (!user || String(user.orgId ?? DEFAULT_ORG_ID) !== orgId) {
+      if (!user || String(user.orgId) !== orgId) {
         throw new NotFoundError('User not found');
       }
 
@@ -358,7 +358,7 @@ router.post(
       const user = await adapter.getUserById(id);
       // Out-of-org must be indistinguishable from non-existent, same as the
       // PIN unlock above.
-      if (!user || String(user.orgId ?? DEFAULT_ORG_ID) !== orgId) {
+      if (!user || String(user.orgId) !== orgId) {
         throw new NotFoundError('User not found');
       }
 
@@ -840,7 +840,7 @@ router.put('/settings', requirePermission('settings', 'write'), async (req: Auth
     await audit(req, {
       action: 'update',
       entity: 'settings',
-      entityId: SINGLETON_ENTITY_ID,
+      entityId: currentOrgId(),
       before,
       after: settings,
     });
@@ -875,7 +875,7 @@ router.post('/email/test', requirePermission('settings', 'write'), async (req: A
     await audit(req, {
       action: 'email_test',
       entity: 'settings',
-      entityId: SINGLETON_ENTITY_ID,
+      entityId: currentOrgId(),
       after: { to, status: result.status },
     });
     res.json({ success: true, data: result });
@@ -953,7 +953,7 @@ router.post('/sms/test', requirePermission('settings', 'write'), async (req: Aut
     await audit(req, {
       action: 'sms_test',
       entity: 'settings',
-      entityId: SINGLETON_ENTITY_ID,
+      entityId: currentOrgId(),
       after: { to, status: result.status },
     });
     res.json({ success: true, data: result });

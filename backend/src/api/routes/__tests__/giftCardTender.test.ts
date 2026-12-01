@@ -109,6 +109,7 @@ const actor = (systemRole: string, permissions: Record<string, unknown> = {}) =>
   id: 'u1',
   email: 'a@example.com',
   status: 'active',
+  orgId: '00000000-0000-0000-0000-000000000001',
   roleIds: ['r1'],
   roles: [{ id: 'r1', name: 'Role', systemRole, permissions }],
 });

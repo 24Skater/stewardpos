@@ -31,7 +31,7 @@ const HASH = bcrypt.hashSync(PASSWORD, 4);
 
 function user(roles: { systemRole: string }[]) {
   return {
-    id: 'u1', email: 'someone@demo.local', name: 'Someone', status: 'active',
+    id: 'u1', email: 'someone@demo.local', name: 'Someone', status: 'active', orgId: '00000000-0000-0000-0000-000000000001',
     passwordHash: HASH, orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: roles.map((_, i) => `r${i}`),
     roles: roles.map((role, i) => ({ id: `r${i}`, name: role.systemRole, ...role })),

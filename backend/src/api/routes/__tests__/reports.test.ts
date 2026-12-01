@@ -62,6 +62,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'manager@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Desk', systemRole: 'standard', permissions }],
   };
@@ -116,6 +117,7 @@ beforeEach(() => {
       type: 'fixed',
       hasCashDrawer: true,
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       orderCount: 2,
       gross: 100,
       discounts: 10,

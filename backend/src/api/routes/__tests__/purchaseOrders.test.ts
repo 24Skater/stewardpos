@@ -52,7 +52,7 @@ const DETAIL = {
 const token = () => jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' });
 const auth = () => ({ Authorization: `Bearer ${token()}` });
 const actor = (permissions: Record<string, unknown>) => ({
-  id: 'u1', email: 'admin@example.com', status: 'active', roleIds: ['r1'],
+  id: 'u1', email: 'admin@example.com', status: 'active', orgId: '00000000-0000-0000-0000-000000000001', roleIds: ['r1'],
   roles: [{ id: 'r1', name: 'Buyer', systemRole: 'standard', permissions }],
 });
 

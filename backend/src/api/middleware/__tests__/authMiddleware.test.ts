@@ -121,14 +121,10 @@ describe('authenticate', () => {
     expect(await run(authenticate, reqWith(sign({ orgId: 'org-1' })))).toEqual(status401('Not authenticated'));
   });
 
-  it('looks up the org of a token minted before orgs existed, defaulting a user who has none', async () => {
+  it('refuses a user with no org, even for a token minted before orgs existed', async () => {
     getUserByEmail.mockResolvedValue({ ...USER, orgId: undefined, roleIds: undefined, roles: undefined });
-    const without = reqWith(sign({}));
 
-    await run(authenticate, without);
-
-    expect(without.orgId).toBe(DEFAULT_ORG_ID);
-    expect(without.user).toMatchObject({ roleIds: [], roles: [] });
+    expect(await run(authenticate, reqWith(sign({})))).toEqual(status401('Not authenticated'));
   });
 
   it('builds a no-PIN register principal from the token without looking up a user', async () => {
@@ -230,13 +226,13 @@ describe('optionalAuth', () => {
     expect(expired.user).toBeUndefined();
   });
 
-  it('falls back to the default org when neither user nor token carries one', async () => {
+  it('attaches no user when neither the user nor the token carries an org', async () => {
     getUserByEmail.mockResolvedValue({ ...USER, orgId: undefined, roleIds: undefined, roles: undefined });
     const req = reqWith(sign({}));
 
     await run(optionalAuth, req);
 
-    expect(req.orgId).toBe(DEFAULT_ORG_ID);
-    expect(req.user).toMatchObject({ roleIds: [], roles: [] });
+    expect(req.user).toBeUndefined();
   });
+
 });

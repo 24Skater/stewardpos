@@ -55,6 +55,7 @@ function person(systemRole = 'admin') {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole, permissions: {} }],
   };
@@ -183,6 +184,7 @@ describe('who may manage keys', () => {
       keyHash: await bcrypt.hash('sp_evil123_secret', 4),
       scopes: ['admin'],
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       expiresAt: null,
     });
 

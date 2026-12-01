@@ -227,7 +227,7 @@ export class Seeder {
         await this.pgPool.query(
           `INSERT INTO roles (name, system_role, permissions) 
            VALUES ($1, $2, $3::jsonb) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [role.name, role.system_role, role.permissions]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {
@@ -350,9 +350,9 @@ export class Seeder {
 
     if (this.adapter === 'postgres' && this.pgPool) {
       await this.pgPool.query(
-        `INSERT INTO settings (id, tax_rate_default, store_name, store_email, store_phone, timezone, config) 
-         VALUES (1, $1, $2, $3, $4, $5, $6::jsonb) 
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO settings (tax_rate_default, store_name, store_email, store_phone, timezone, config) 
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb) 
+         ON CONFLICT (org_id) DO NOTHING`,
         [
           settings.tax_rate_default,
           settings.store_name,
@@ -395,7 +395,7 @@ export class Seeder {
         await this.pgPool.query(
           `INSERT INTO categories (name, icon) 
            VALUES ($1, $2) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [category.name, category.icon]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {
