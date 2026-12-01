@@ -25,6 +25,7 @@ import {
   setCart,
   snapshotFor,
   subscribe,
+  withRegisterLock,
   type DisplayCartView,
   type DisplayRepricer,
   type DisplayTipPrompt,
@@ -165,15 +166,21 @@ router.post('/tip', requireDisplayToken, tipLimiter, async (req: DisplayRequest,
     if (!display.isTouch) throw new ForbiddenError('This display was not paired as a touch screen');
 
     const tip = tipRequestSchema.parse(req.body);
-    const state = getState(display.registerId);
-    if (!state?.reprice || !state.hasSale || state.paymentStatus !== 'cart') {
-      throw new ConflictError('There is no sale waiting for a tip');
-    }
-    const { view, baseCents } = await state.reprice(tip);
-    if ('amountCents' in tip && tip.amountCents > baseCents) throw new ValidationError('That tip is more than the sale');
-
-    applyDisplayTip(display.registerId, tip, view);
-    res.json({ success: true, data: { tipCents: view.tipCents } });
+    const waiting = () => {
+      const state = getState(display.registerId);
+      return state?.reprice && state.hasSale && state.paymentStatus === 'cart' ? state.reprice : null;
+    };
+    const tipCents = await withRegisterLock(display.registerId, async () => {
+      const reprice = waiting();
+      if (!reprice) throw new ConflictError('There is no sale waiting for a tip');
+      const { view, baseCents } = await reprice(tip);
+      if ('amountCents' in tip && tip.amountCents > baseCents) throw new ValidationError('That tip is more than the sale');
+      // Re-checked right before writing: the register may have moved on to tender while we priced.
+      if (!waiting()) throw new ConflictError('There is no sale waiting for a tip');
+      applyDisplayTip(display.registerId, tip, view);
+      return view.tipCents;
+    });
+    res.json({ success: true, data: { tipCents } });
   } catch (error) {
     next(asValidationError(error));
   }
@@ -242,16 +249,16 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
     const body = cartSchema.parse(req.body);
     const register = await resolveCallerRegister(req);
     const hasSale = body.items.length + body.giftCards.length > 0;
-    if (!hasSale) {
-      setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', reprice: null, tip: null });
-      res.json({ success: true, data: await mirrorOf(register.id) });
-      return;
-    }
-
-    const reprice = repricerFor(req, body, register.allowOpenPrice);
-    const { view, baseCents } = await reprice(body.tip ?? null);
-    const prompt = body.paymentStatus === 'cart' ? await promptFor(baseCents, body.tip !== undefined) : null;
-    setCart(register.id, { view, prompt, paymentStatus: body.paymentStatus, reprice, tip: body.tip ?? null });
+    await withRegisterLock(register.id, async () => {
+      if (!hasSale) {
+        setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', reprice: null, tip: null });
+        return;
+      }
+      const reprice = repricerFor(req, body, register.allowOpenPrice);
+      const { view, baseCents } = await reprice(body.tip ?? null);
+      const prompt = body.paymentStatus === 'cart' ? await promptFor(baseCents, body.tip !== undefined) : null;
+      setCart(register.id, { view, prompt, paymentStatus: body.paymentStatus, reprice, tip: body.tip ?? null });
+    });
     res.json({ success: true, data: await mirrorOf(register.id) });
   } catch (error) {
     next(asValidationError(error));

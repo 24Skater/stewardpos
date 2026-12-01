@@ -110,6 +110,7 @@ vi.mock('../../../services/cartPricing', async (importOriginal) => {
 const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
 const { resetDisplayHub, THANK_YOU_MS } = await import('../../../services/displayHub');
+const { priceCart } = await import('../../../services/cartPricing');
 
 const permsFor = (permissions: Record<string, unknown>, orgId: string) => ({
   id: 'u1', email: 'u@example.com', orgId, status: 'active', roleIds: ['r1'],
@@ -389,6 +390,87 @@ describe('stream', () => {
     const response = await request(app).get('/api/display/stream').set({ 'X-Display-Token': token });
 
     expect(response.status).toBe(403);
+  });
+});
+
+/** Holds the next priceCart call until released, so a request can be left mid-reprice. */
+function stallNextPrice(): { release: () => void; started: Promise<void> } {
+  const real = vi.mocked(priceCart).getMockImplementation()!;
+  let release = (): void => undefined;
+  let begun = (): void => undefined;
+  const started = new Promise<void>((resolve) => (begun = resolve));
+  vi.mocked(priceCart).mockImplementationOnce(async (...args: Parameters<typeof priceCart>) => {
+    begun();
+    await new Promise<void>((resolve) => (release = resolve));
+    return real(...args);
+  });
+  return { release: () => release(), started };
+}
+// supertest only sends once awaited or .then()-ed
+const fire = <T>(test: PromiseLike<T>): Promise<T> => Promise.resolve(test);
+const cartOf = (quantity: number, extra: object = {}) => ({ items: [{ productId: 'p1', quantity }], ...extra });
+
+describe('races', () => {
+  it('lets the newer cart win when two PUTs finish out of order', async () => {
+    await putCart(CART);
+    const stall = stallNextPrice();
+    const older = fire(putCart(cartOf(1)));
+    await stall.started;
+    const newer = fire(putCart(cartOf(2)));
+    stall.release();
+    await Promise.all([older, newer]);
+
+    expect((await request(app).get('/api/display/choice').set(asCashier())).status).toBe(200);
+    const mirror = await putCart(cartOf(2));
+    expect(mirror.body.data.lines[0].quantity).toBe(2);
+  });
+
+  it('keeps a cart that lands during a tip and drops the tip priced against the old one', async () => {
+    const { token } = await pairDisplay(true);
+    await putCart(CART);
+    const stall = stallNextPrice();
+    const tip = fire(request(app).post('/api/display/tip').set({ 'X-Display-Token': token }).send({ presetBps: 1500 }));
+    await stall.started;
+    const newCart = fire(putCart(cartOf(2)));
+    stall.release();
+    const [, cartResponse] = await Promise.all([tip, newCart]);
+
+    expect(cartResponse.body.data).toMatchObject({ tipCents: 0 });
+    expect(cartResponse.body.data.lines[0].quantity).toBe(2);
+  });
+
+  it('refuses a tip that was waiting while the register moved to paying', async () => {
+    const { token } = await pairDisplay(true);
+    await putCart(CART);
+    const stall = stallNextPrice();
+    const paying = fire(putCart({ ...CART, paymentStatus: 'paying' }));
+    await stall.started;
+    const tip = fire(request(app).post('/api/display/tip').set({ 'X-Display-Token': token }).send({ presetBps: 1500 }));
+    stall.release();
+    const [, tipResponse] = await Promise.all([paying, tip]);
+
+    expect(tipResponse.status).toBe(409);
+    expect((await request(app).get('/api/display/choice').set(asCashier())).body.data).toBeNull();
+  });
+});
+
+describe('stream cap', () => {
+  it('closes the oldest stream when a display opens a third', async () => {
+    const { token } = await pairDisplay(true);
+    const first = await openStream(token);
+    const second = await openStream(token);
+    const third = await openStream(token);
+    try {
+      await Promise.all([first.next(), second.next(), third.next()]);
+      expect(await first.next()).toBeNull();
+      await putCart(CART);
+      expect(await second.next()).toMatchObject({ paymentStatus: 'cart' });
+      expect(await third.next()).toMatchObject({ paymentStatus: 'cart' });
+    } finally {
+      first.close();
+      second.close();
+      third.close();
+    }
   });
 });
 

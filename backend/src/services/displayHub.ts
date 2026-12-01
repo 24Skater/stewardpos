@@ -79,6 +79,27 @@ export const EMPTY_VIEW: DisplayCartView = {
 
 const states = new Map<string, RegisterDisplayState>();
 const listeners = new Map<string, Set<Listener>>();
+const locks = new Map<string, Promise<void>>();
+
+/** Most open streams one display may hold; a further one closes the oldest (a reconnect leaves the old socket half-open). */
+export const MAX_STREAMS_PER_DISPLAY = 2;
+
+/**
+ * Runs `fn` after every earlier call for this register has settled, so a cart and a tip, each of which
+ * reprices before it writes, cannot finish out of order. A failure rejects its own caller only.
+ */
+export function withRegisterLock<T>(registerId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(registerId) ?? Promise.resolve()).then(fn);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  locks.set(registerId, tail);
+  void tail.then(() => {
+    if (locks.get(registerId) === tail) locks.delete(registerId);
+  });
+  return run;
+}
 
 export function snapshotFor(registerId: string, isTouch: boolean, now = Date.now()): DisplaySnapshot {
   const state = states.get(registerId);
@@ -153,6 +174,11 @@ export function currentChoice(registerId: string): { id: string; tip: TipRequest
 
 export function subscribe(registerId: string, listener: Listener): () => void {
   const set = listeners.get(registerId) ?? new Set<Listener>();
+  const sameDisplay = [...set].filter((l) => l.displayId === listener.displayId);
+  for (const old of sameDisplay.slice(0, Math.max(0, sameDisplay.length - (MAX_STREAMS_PER_DISPLAY - 1)))) {
+    set.delete(old);
+    old.close();
+  }
   set.add(listener);
   listeners.set(registerId, set);
   listener.push(snapshotFor(registerId, listener.isTouch));
@@ -179,4 +205,5 @@ export function resetDisplayHub(): void {
   for (const state of states.values()) if (state.thankYouTimer) clearTimeout(state.thankYouTimer);
   states.clear();
   listeners.clear();
+  locks.clear();
 }
