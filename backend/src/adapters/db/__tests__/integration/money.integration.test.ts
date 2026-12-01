@@ -71,6 +71,7 @@ beforeAll(async () => {
     `${mark}-org`,
   ]);
   orgId = String(org.rows[0].id);
+  h.actAs(orgId);
 
   const location = await h.query(
     'INSERT INTO locations (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id',

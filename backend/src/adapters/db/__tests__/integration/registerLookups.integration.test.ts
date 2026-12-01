@@ -44,6 +44,7 @@ beforeAll(async () => {
   h = await connect();
   orgId = await makeOrg('org', 3);
   otherOrgId = await makeOrg('other', null);
+  h.actAs(orgId);
 
   const loc = async (org: string, name: string, status: string) =>
     String(
@@ -155,7 +156,11 @@ describe('org policy', () => {
   });
 
   it('reports an unlimited cap as null rather than 0', async () => {
-    expect(await h.adapter.getOrgPolicy(otherOrgId)).toEqual({ maxRegisters: null, pinLength: 4 });
+    expect(await h.as(otherOrgId).getOrgPolicy(otherOrgId)).toEqual({ maxRegisters: null, pinLength: 4 });
+  });
+
+  it("cannot read another org's policy: row-level security hides its organizations row", async () => {
+    expect(await h.adapter.getOrgPolicy(otherOrgId)).toBeNull();
   });
 
   it('returns null for an org that does not exist', async () => {

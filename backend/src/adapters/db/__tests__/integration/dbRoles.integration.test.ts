@@ -231,6 +231,55 @@ describe('the startup self-check', () => {
       await h.query('DROP ROLE t47_member2');
     }
   });
+
+  it('refuses a database where a tenant table is not forced or lacks the policy, naming it (T-50)', async () => {
+    await h.query('ALTER TABLE quick_keys NO FORCE ROW LEVEL SECURITY');
+    await h.query('DROP POLICY tenant_isolation ON organizations');
+    try {
+      await expect(check()).rejects.toThrow(/not in force as migration 057 sets it on: organizations, quick_keys\./);
+    } finally {
+      await h.query('ALTER TABLE quick_keys FORCE ROW LEVEL SECURITY');
+      await h.query(
+        `CREATE POLICY tenant_isolation ON organizations FOR ALL
+           USING (id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+           WITH CHECK (id = NULLIF(current_setting('app.org_id', true), '')::uuid)`
+      );
+    }
+    await expect(check()).resolves.toBeUndefined();
+  });
+
+  const restoreTenantPolicy = (table: string) =>
+    h.query(
+      `DROP POLICY IF EXISTS tenant_isolation ON ${table};
+       CREATE POLICY tenant_isolation ON ${table} FOR ALL
+         USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
+         WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)`
+    );
+
+  it('refuses a tenant_isolation policy rewritten to USING (true)', async () => {
+    await h.query('DROP POLICY tenant_isolation ON quick_keys');
+    await h.query('CREATE POLICY tenant_isolation ON quick_keys FOR ALL USING (true) WITH CHECK (true)');
+    try {
+      await expect(check()).rejects.toThrow(/sets it on: quick_keys\./);
+    } finally {
+      await restoreTenantPolicy('quick_keys');
+    }
+    await expect(check()).resolves.toBeUndefined();
+  });
+
+  it('refuses an extra permissive policy beside tenant_isolation, and any policy on a non-tenant table', async () => {
+    await h.query('CREATE POLICY t50_open ON customers FOR SELECT USING (true)');
+    await h.query('ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY');
+    await h.query('CREATE POLICY t50_open ON schema_migrations FOR SELECT USING (true)');
+    try {
+      await expect(check()).rejects.toThrow(/sets it on: customers, schema_migrations\./);
+    } finally {
+      await h.query('DROP POLICY t50_open ON customers');
+      await h.query('DROP POLICY t50_open ON schema_migrations');
+      await h.query('ALTER TABLE schema_migrations DISABLE ROW LEVEL SECURITY');
+    }
+    await expect(check()).resolves.toBeUndefined();
+  });
 });
 
 describe('the configured roles', () => {

@@ -26,6 +26,13 @@ async function openDrawer(float = 100) {
 
 beforeAll(async () => {
   h = await connect();
+  const org = await h.query('INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id', [
+    `${mark} org`,
+    `${mark}-org`,
+  ]);
+  orgId = String(org.rows[0].id);
+  // Under row-level security everything the register touches lives in the register's org.
+  h.actAs(orgId);
   const user = await h.adapter.createUser({
     email: `${mark}-cashier@example.com`,
     passwordHash: 'not-a-real-hash',
@@ -35,11 +42,6 @@ beforeAll(async () => {
   });
   cashier = String(user.id);
 
-  const org = await h.query('INSERT INTO organizations (name, slug) VALUES ($1, $2) RETURNING id', [
-    `${mark} org`,
-    `${mark}-org`,
-  ]);
-  orgId = String(org.rows[0].id);
 
   const location = await h.query(
     'INSERT INTO locations (org_id, name, slug) VALUES ($1, $2, $3) RETURNING id',
@@ -79,8 +81,8 @@ afterAll(async () => {
   ]);
   await h.query('DELETE FROM registers WHERE id = $1', [registerId]);
   await h.query('DELETE FROM locations WHERE id = $1', [locationId]);
-  await h.query('DELETE FROM organizations WHERE id = $1', [orgId]);
   await h.query('DELETE FROM users WHERE id = $1', [cashier]);
+  await h.query('DELETE FROM organizations WHERE id = $1', [orgId]);
   await h.close();
 });
 

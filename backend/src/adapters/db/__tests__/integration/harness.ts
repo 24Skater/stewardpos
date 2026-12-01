@@ -3,15 +3,16 @@ import { PostgresAdapter } from '../../PostgresAdapter';
 import { DEFAULT_ORG_ID, runWithOrg } from '../../../../services/orgContext';
 
 /**
- * Every adapter call made by a test runs as the default org, the way a request runs as its own: the
- * adapter refuses a statement with no org context. The real adapter is still `instanceof` itself.
+ * Every adapter call made by a test runs as one org, the way a request runs as its own: the adapter
+ * refuses a statement with no org context, and row-level security (migration 057) shows it only that
+ * org's rows. The real adapter is still `instanceof` itself.
  */
-function inDefaultOrg(adapter: PostgresAdapter): PostgresAdapter {
+function inOrg(adapter: PostgresAdapter, orgId: () => string): PostgresAdapter {
   return new Proxy(adapter, {
     get(target, prop, receiver) {
       const value: unknown = Reflect.get(target, prop, receiver);
       if (typeof value !== 'function') return value;
-      return (...args: unknown[]) => runWithOrg(DEFAULT_ORG_ID, () => value.apply(target, args));
+      return (...args: unknown[]) => runWithOrg(orgId(), () => value.apply(target, args));
     },
   });
 }
@@ -54,11 +55,16 @@ function assertTestDatabase(name: string | undefined): asserts name is string {
 }
 
 export interface Harness {
+  /** The adapter, acting as the default org until `actAs` names another. */
   adapter: PostgresAdapter;
+  /** Make `adapter` act as this org from now on: a file that arranges its own org works inside it. */
+  actAs: (orgId: string) => void;
+  /** The adapter acting as this org, for one call aimed at a second org. */
+  as: (orgId: string) => PostgresAdapter;
   /**
    * Direct SQL, for arranging state the adapter has no method to create. Runs as the database OWNER:
    * the adapter itself connects as the unprivileged app role, so arranging through its pool would hide
-   * a missing grant and could not TRUNCATE or alter anything.
+   * a missing grant and could not TRUNCATE or alter anything. Unnamed `org_id`s default to the acting org.
    */
   query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
   close: () => Promise<void>;
@@ -93,10 +99,18 @@ export async function connect(): Promise<Harness> {
   });
 
   // Arrange SQL names no org_id, and an insert with no org context is an error (migration 056), so the
-  // owner session acts as the default org, as the adapter proxy does. Session-wide (is_local = false).
-  pool.on('connect', (client) => {
-    void client.query("SELECT set_config('app.org_id', $1, false)", [DEFAULT_ORG_ID]);
-  });
+  // owner session acts as the adapter's current org. Session-wide (is_local = false): this pool is the
+  // harness's own. The owner is a superuser here, so its reads still see every org.
+  let acting = DEFAULT_ORG_ID;
+  const query = async (text: string, params?: unknown[]) => {
+    const client = await pool.connect();
+    try {
+      await client.query("SELECT set_config('app.org_id', $1, false)", [acting]);
+      return await client.query(text, params);
+    } finally {
+      client.release();
+    }
+  };
 
   // Fail here rather than inside the first test, so an unreachable database
   // reads as "no database" rather than as a broken query.
@@ -104,8 +118,12 @@ export async function connect(): Promise<Harness> {
   await adapter.testConnection();
 
   return {
-    adapter: inDefaultOrg(adapter),
-    query: (text, params) => pool.query(text, params),
+    adapter: inOrg(adapter, () => acting),
+    actAs: (orgId) => {
+      acting = orgId;
+    },
+    as: (orgId) => inOrg(adapter, () => orgId),
+    query,
     close: async () => {
       await Promise.all([pool.end(), adapter.close()]);
     },
