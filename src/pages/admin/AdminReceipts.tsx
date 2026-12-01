@@ -47,6 +47,7 @@ interface ReceiptOrder {
   taxTotal: number;
   total: number;
   paymentMethod: string;
+  externalSource?: string | null;
   customerEmail?: string;
   customerPhone?: string;
   items?: OrderItem[];
@@ -103,6 +104,7 @@ export default function AdminReceipts() {
   const [startDate, setStartDate] = useState<Date | undefined>(subMonths(new Date(), 1));
   const [endDate, setEndDate] = useState<Date | undefined>(new Date());
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptOrder | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [resendOpen, setResendOpen] = useState(false);
@@ -149,7 +151,7 @@ export default function AdminReceipts() {
       setLoading(true);
       const limit = pageSize;
       const offset = page * pageSize;
-      const isFiltered = Boolean(searchQuery || startDate || endDate || paymentFilter !== 'all');
+      const isFiltered = Boolean(searchQuery || startDate || endDate || sourceFilter.trim() || paymentFilter !== 'all');
 
       if (isFiltered) {
         const results = (await receiptsApi.search({
@@ -159,6 +161,7 @@ export default function AdminReceipts() {
           startDate: startDate?.getTime(),
           endDate: endDate?.getTime(),
           paymentMethod: paymentFilter === 'all' ? undefined : paymentFilter,
+          source: sourceFilter.trim() || undefined,
         })) as unknown as ReceiptOrder[];
 
         setReceipts(results);
@@ -431,6 +434,18 @@ export default function AdminReceipts() {
               </div>
 
               <div>
+                <Label htmlFor="receipt-source">Source</Label>
+                <Input
+                  id="receipt-source"
+                  placeholder="instore or shop name"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+                  className="w-[170px]"
+                />
+              </div>
+
+              <div>
                 <Label>Payment Method</Label>
                 <Select value={paymentFilter} onValueChange={setPaymentFilter}>
                   <SelectTrigger className="w-[150px]">
@@ -495,6 +510,7 @@ export default function AdminReceipts() {
                       <TableHead>Date</TableHead>
                       <TableHead>Customer</TableHead>
                       <TableHead>Payment</TableHead>
+                      <TableHead>Source</TableHead>
                       <TableHead className="text-right">Total</TableHead>
                       <TableHead>Returns</TableHead>
                       <TableHead className="text-right">Net</TableHead>
@@ -512,6 +528,7 @@ export default function AdminReceipts() {
                           {receipt.customerEmail || <span className="text-muted-foreground">Guest</span>}
                         </TableCell>
                         <TableCell className="capitalize">{receipt.paymentMethod}</TableCell>
+                        <TableCell>{receipt.externalSource ?? <span className="text-muted-foreground">In store</span>}</TableCell>
                         <TableCell className="text-right font-medium">${receipt.total.toFixed(2)}</TableCell>
                         <TableCell>
                           {receipt.hasReturns ? (

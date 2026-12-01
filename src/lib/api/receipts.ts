@@ -10,6 +10,8 @@ export interface ReceiptSearchQuery {
   minAmount?: number;
   maxAmount?: number;
   paymentMethod?: string;
+  /** 'instore', or the sender an inbound order came from. */
+  source?: string;
   limit?: number;
   offset?: number;
 }

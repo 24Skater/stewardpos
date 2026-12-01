@@ -105,6 +105,9 @@ import {
   mapOrderItemModifierRow,
   mapInboundOrderFields,
   isDuplicateExternalOrder,
+  statusChangedPayload,
+  type PickupSearch,
+  type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
   centsToDollars,
   centsToDollarsOrNull,
@@ -1851,6 +1854,75 @@ export class PostgresAdapter {
   }
 
   // Order Operations
+  /**
+   * Payments, and any store credit or gift card they spend, on the caller's client so a failure rolls
+   * the sale back with them: redeeming a credit in a separate step could burn it for a sale that never
+   * happened. Shared by createOrder and payPickupOrder.
+   */
+  private async applyPaymentsTx(
+    client: PoolClient,
+    orderId: string,
+    inputs: unknown,
+    ctx: { registerId?: unknown; giftCardActorId?: unknown }
+  ): Promise<{ payments: DbRow[]; giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> }> {
+    const payments = [];
+    const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
+    if (Array.isArray(inputs)) {
+      for (const payment of inputs as Array<Record<string, unknown>>) {
+        if (payment.method === 'store_credit') {
+          const redeemed = await client.query(
+            `UPDATE store_credits
+             SET remaining_amount_cents = remaining_amount_cents - $2,
+                 status = CASE WHEN remaining_amount_cents - $2 <= 0 THEN 'used' ELSE status END,
+                 used_at = CASE WHEN remaining_amount_cents - $2 <= 0 THEN NOW() ELSE used_at END,
+                 used_order_id = $3
+             WHERE UPPER(code) = UPPER($1)
+               AND status = 'active'
+               AND remaining_amount_cents >= $2
+               AND (expires_at IS NULL OR expires_at > NOW())
+             RETURNING id`,
+            [payment.reference, toCents(Number(payment.amount)), orderId]
+          );
+
+          if (redeemed.rowCount === 0) {
+            throw new ValidationError(
+              'That store credit is not available for the amount requested'
+            );
+          }
+        }
+
+        if (payment.method === 'gift_card') {
+          // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
+          // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
+          // `reference` is the card id.
+          const card = await this.redeemGiftCardTx(client, {
+            cardId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId: orderId,
+            actorId: (ctx.giftCardActorId as string | null | undefined) ?? null,
+            nowMs: Date.now(),
+          });
+          giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
+        }
+
+        const inserted = await client.query(
+          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id)
+           VALUES ($1, $2, $3, $4, $5)
+           RETURNING *`,
+          [
+            orderId,
+            payment.method,
+            toCents(Number(payment.amount)),
+            payment.reference ?? null,
+            ctx.registerId ?? null,
+          ]
+        );
+        payments.push(mapPaymentRow(inserted.rows[0]));
+      }
+    }
+    return { payments, giftCardsRedeemed };
+  }
+
   async createOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
     const client = await this.pool.connect();
     
@@ -1971,66 +2043,11 @@ export class PostgresAdapter {
         );
       }
 
-      // Payments, and any store credit they spend, inside the same transaction as
-      // the order and its stock movements. Redeeming a credit in a separate step
-      // would mean a failure between the two either burns a credit for a sale
-      // that never happened, or records a sale paid with a credit still worth
-      // its full value.
-      const payments = [];
-      const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
-      if (Array.isArray(order.payments)) {
-        for (const payment of order.payments as Array<Record<string, unknown>>) {
-          if (payment.method === 'store_credit') {
-            const redeemed = await client.query(
-              `UPDATE store_credits
-               SET remaining_amount_cents = remaining_amount_cents - $2,
-                   status = CASE WHEN remaining_amount_cents - $2 <= 0 THEN 'used' ELSE status END,
-                   used_at = CASE WHEN remaining_amount_cents - $2 <= 0 THEN NOW() ELSE used_at END,
-                   used_order_id = $3
-               WHERE UPPER(code) = UPPER($1)
-                 AND status = 'active'
-                 AND remaining_amount_cents >= $2
-                 AND (expires_at IS NULL OR expires_at > NOW())
-               RETURNING id`,
-              [payment.reference, toCents(Number(payment.amount)), newOrder.id]
-            );
-
-            if (redeemed.rowCount === 0) {
-              throw new ValidationError(
-                'That store credit is not available for the amount requested'
-              );
-            }
-          }
-
-          if (payment.method === 'gift_card') {
-            // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
-            // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
-            // `reference` is the card id.
-            const card = await this.redeemGiftCardTx(client, {
-              cardId: String(payment.reference),
-              amountCents: toCents(Number(payment.amount)),
-              orderId: newOrder.id,
-              actorId: (order.giftCardActorId as string | null | undefined) ?? null,
-              nowMs: Date.now(),
-            });
-            giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
-          }
-
-          const inserted = await client.query(
-            `INSERT INTO payments (order_id, method, amount_cents, reference, register_id)
-             VALUES ($1, $2, $3, $4, $5)
-             RETURNING *`,
-            [
-              newOrder.id,
-              payment.method,
-              toCents(Number(payment.amount)),
-              payment.reference ?? null,
-              order.registerId ?? null,
-            ]
-          );
-          payments.push(mapPaymentRow(inserted.rows[0]));
-        }
-      }
+      // Payments and any credit they spend share the order's transaction (see applyPaymentsTx).
+      const { payments, giftCardsRedeemed } = await this.applyPaymentsTx(client, newOrder.id, order.payments, {
+        registerId: order.registerId,
+        giftCardActorId: order.giftCardActorId,
+      });
 
       // Points spent on this sale are debited here, on the order's own client: a balance another register
       // already spent makes this throw and the whole sale rolls back, so a discount is never given without a debit.
@@ -2096,6 +2113,78 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error trying to get order by external id:', error);
       throw new DatabaseError('Failed to get order by external id');
+    }
+  }
+
+  /** Ids of pickup orders in these states (newest first), narrowed to a search when one is given. The caller loads each. */
+  async findPickupOrderIds(statuses: string[], search: PickupSearch | null, limit: number): Promise<string[]> {
+    try {
+      const match = search
+        ? "AND (pickup_code = $2::text OR LOWER(customer_name) LIKE $3::text ESCAPE '\\' OR customer_phone LIKE $4::text ESCAPE '\\')"
+        : '';
+      const args = search ? [search.code, search.namePattern, search.phonePattern] : [];
+      const result = await this.pool.query(
+        `SELECT id FROM orders WHERE fulfillment_status = ANY($1::text[]) ${match} ORDER BY created_at DESC LIMIT $${args.length + 2}`,
+        [statuses, ...args, limit]
+      );
+      return result.rows.map((r) => r.id);
+    } catch (error) {
+      logger.error('Error finding pickup orders:', error);
+      throw new DatabaseError('Failed to find pickup orders');
+    }
+  }
+
+  /** Moves an order between fulfillment states and queues `order.status_changed` in the same transaction; refuses if it is no longer in `from`. */
+  async transitionFulfillment(id: string, from: string, to: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const moved = await client.query(
+        'UPDATE orders SET fulfillment_status = $2 WHERE id = $1::uuid AND fulfillment_status = $3 RETURNING *',
+        [id, to, from]
+      );
+      if (moved.rowCount === 0) throw new ConflictError('This order was changed by someone else; reload and try again');
+      await insertOutboxEvent(client, 'order.status_changed', statusChangedPayload(moved.rows[0], from, to));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error changing fulfillment status:', error);
+      throw new DatabaseError('Failed to change fulfillment status');
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
+  async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const marked = await client.query(
+        `UPDATE orders SET paid = TRUE, payment_method = $2, amount_tendered_cents = $3, change_given_cents = $4,
+                register_id = $5::uuid, cashier_user_id = $6::uuid, drawer_session_id = $7::uuid
+         WHERE id = $1::uuid AND paid = FALSE AND fulfillment_status IS NOT NULL`,
+        [
+          id,
+          input.paymentMethod,
+          toCentsOrNull(input.amountTendered),
+          toCentsOrNull(input.changeGiven),
+          input.registerId,
+          input.cashierUserId ?? null,
+          input.drawerSessionId,
+        ]
+      );
+      if (marked.rowCount === 0) throw new ConflictError('This order is already paid');
+      await this.applyPaymentsTx(client, id, input.payments, { registerId: input.registerId, giftCardActorId: input.giftCardActorId });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error paying pickup order:', error);
+      throw new DatabaseError('Failed to record payment');
+    } finally {
+      client.release();
     }
   }
 
@@ -5297,6 +5386,13 @@ export class PostgresAdapter {
       if (filters.paymentMethod) {
         query += ` AND o.payment_method = $${paramIndex++}`;
         params.push(filters.paymentMethod);
+      }
+      // 'instore' is the sales rung at a register (no external source); anything else names a sender.
+      if (filters.source === 'instore') {
+        query += ' AND o.external_source IS NULL';
+      } else if (filters.source) {
+        query += ` AND o.external_source = $${paramIndex++}`;
+        params.push(filters.source);
       }
 
       query += ' GROUP BY o.id ORDER BY o.created_at DESC';

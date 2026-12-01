@@ -10,6 +10,7 @@ StewardPOS records an event in the same database transaction as the change that 
 |------|------|
 | `order.created` | A sale is completed |
 | `order.refunded` | A return or refund is recorded |
+| `order.status_changed` | A pickup order moves to a new fulfillment status (order id, source, external id, pickup code, from, to, paid; no customer details) |
 | `purchase_order.sent` | A purchase order is sent to its vendor |
 | `purchase_order.received` | A purchase order is received in full |
 | `gift_card.issued` | A gift card is issued (never includes the code) |

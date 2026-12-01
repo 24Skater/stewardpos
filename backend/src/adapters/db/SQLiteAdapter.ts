@@ -190,6 +190,9 @@ import {
   mapOrderItemModifierRow,
   mapInboundOrderFields,
   isDuplicateExternalOrder,
+  statusChangedPayload,
+  type PickupSearch,
+  type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
   centsToDollars,
   centsToDollarsOrNull,
@@ -1631,6 +1634,83 @@ export class SQLiteAdapter {
   }
 
   // Order Operations
+  /**
+   * Payments, and any store credit or gift card they spend, written on the caller's transaction so a
+   * failure rolls the sale back with them. Shared by createOrder and payPickupOrder.
+   */
+  private applyPaymentsTx(
+    orderId: string,
+    inputs: unknown,
+    ctx: { registerId?: unknown; giftCardActorId?: unknown; now: number }
+  ): { payments: DbRow[]; giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> } {
+    const now = ctx.now;
+    const payments: DbRow[] = [];
+    const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
+    if (Array.isArray(inputs)) {
+      for (const payment of inputs as Array<Record<string, unknown>>) {
+        if (payment.method === 'store_credit') {
+          const redeemCents = toCents(Number(payment.amount));
+          const redeemed = this.db
+            .prepare(
+              `UPDATE store_credits
+               SET remaining_amount_cents = remaining_amount_cents - ?,
+                   status = CASE WHEN remaining_amount_cents - ? <= 0 THEN 'used' ELSE status END,
+                   used_at = CASE WHEN remaining_amount_cents - ? <= 0 THEN ? ELSE used_at END,
+                   used_order_id = ?
+               WHERE UPPER(code) = UPPER(?)
+                 AND status = 'active'
+                 AND remaining_amount_cents >= ?
+                 AND (expires_at IS NULL OR expires_at > ?)`
+            )
+            .run(
+              redeemCents, redeemCents, redeemCents, now,
+              orderId, payment.reference, redeemCents, now
+            );
+
+          if (redeemed.changes === 0) {
+            throw new ValidationError(
+              'That store credit is not available for the amount requested'
+            );
+          }
+        }
+
+        if (payment.method === 'gift_card') {
+          // Locks the card and re-reads its balance inside this transaction; a shortfall throws
+          // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
+          const card = this.redeemGiftCardTx({
+            cardId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId: orderId,
+            actorId: (ctx.giftCardActorId as string | null | undefined) ?? null,
+            nowMs: now,
+          });
+          giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
+        }
+
+        const paymentId = crypto.randomUUID();
+        this.db
+          .prepare(
+            `INSERT INTO payments (id, order_id, method, amount_cents, reference, created_at, register_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            paymentId,
+            orderId,
+            payment.method,
+            toCents(Number(payment.amount)),
+            payment.reference ?? null,
+            now,
+            ctx.registerId ?? null
+          );
+
+        payments.push(
+          mapPaymentRow(this.db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId) as DbRow)
+        );
+      }
+    }
+    return { payments, giftCardsRedeemed };
+  }
+
   async createOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
     // Built lazily (inside the caller's try) so a closed connection surfaces as DatabaseError.
     const transaction = () => this.db.transaction(() => {
@@ -1752,72 +1832,11 @@ export class SQLiteAdapter {
           .run(createdOrder.id, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents);
       }
 
-      // See the Postgres adapter: payments and any store credit they spend belong
-      // in the same transaction as the order and its stock movements.
-      const payments: DbRow[] = [];
-      const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
-      if (Array.isArray(order.payments)) {
-        for (const payment of order.payments as Array<Record<string, unknown>>) {
-          if (payment.method === 'store_credit') {
-            const redeemCents = toCents(Number(payment.amount));
-            const redeemed = this.db
-              .prepare(
-                `UPDATE store_credits
-                 SET remaining_amount_cents = remaining_amount_cents - ?,
-                     status = CASE WHEN remaining_amount_cents - ? <= 0 THEN 'used' ELSE status END,
-                     used_at = CASE WHEN remaining_amount_cents - ? <= 0 THEN ? ELSE used_at END,
-                     used_order_id = ?
-                 WHERE UPPER(code) = UPPER(?)
-                   AND status = 'active'
-                   AND remaining_amount_cents >= ?
-                   AND (expires_at IS NULL OR expires_at > ?)`
-              )
-              .run(
-                redeemCents, redeemCents, redeemCents, now,
-                createdOrder.id, payment.reference, redeemCents, now
-              );
-
-            if (redeemed.changes === 0) {
-              throw new ValidationError(
-                'That store credit is not available for the amount requested'
-              );
-            }
-          }
-
-          if (payment.method === 'gift_card') {
-            // Locks the card and re-reads its balance inside this transaction; a shortfall throws
-            // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
-            const card = this.redeemGiftCardTx({
-              cardId: String(payment.reference),
-              amountCents: toCents(Number(payment.amount)),
-              orderId: createdOrder.id,
-              actorId: (order.giftCardActorId as string | null | undefined) ?? null,
-              nowMs: now,
-            });
-            giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
-          }
-
-          const paymentId = crypto.randomUUID();
-          this.db
-            .prepare(
-              `INSERT INTO payments (id, order_id, method, amount_cents, reference, created_at, register_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`
-            )
-            .run(
-              paymentId,
-              createdOrder.id,
-              payment.method,
-              toCents(Number(payment.amount)),
-              payment.reference ?? null,
-              now,
-              order.registerId ?? null
-            );
-
-          payments.push(
-            mapPaymentRow(this.db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId) as DbRow)
-          );
-        }
-      }
+      const { payments, giftCardsRedeemed } = this.applyPaymentsTx(createdOrder.id, order.payments, {
+        registerId: order.registerId,
+        giftCardActorId: order.giftCardActorId,
+        now,
+      });
 
       // Points spent on this sale are debited in the same transaction: a balance another register already
       // spent makes this throw and the whole sale rolls back, so a discount is never given without a debit.
@@ -1876,6 +1895,69 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error trying to get order by external id:', error);
       throw new DatabaseError('Failed to get order by external id');
+    }
+  }
+
+  /** Ids of pickup orders in these states (newest first), narrowed to a search when one is given. The caller loads each. */
+  async findPickupOrderIds(statuses: string[], search: PickupSearch | null, limit: number): Promise<string[]> {
+    try {
+      const marks = statuses.map(() => '?').join(',');
+      const match = search ? "AND (pickup_code = ? OR LOWER(customer_name) LIKE ? ESCAPE '\\' OR customer_phone LIKE ? ESCAPE '\\')" : '';
+      const args = search ? [search.code, search.namePattern, search.phonePattern] : [];
+      const rows = this.db
+        .prepare(`SELECT id FROM orders WHERE fulfillment_status IN (${marks}) ${match} ORDER BY created_at DESC LIMIT ?`)
+        .all(...statuses, ...args, limit) as DbRow[];
+      return rows.map((r) => r.id);
+    } catch (error) {
+      logger.error('Error finding pickup orders:', error);
+      throw new DatabaseError('Failed to find pickup orders');
+    }
+  }
+
+  /** Moves an order between fulfillment states and queues `order.status_changed` in the same transaction; refuses if it is no longer in `from`. */
+  async transitionFulfillment(id: string, from: string, to: string): Promise<void> {
+    try {
+      this.db.transaction(() => {
+        const moved = this.db
+          .prepare('UPDATE orders SET fulfillment_status = ? WHERE id = ? AND fulfillment_status = ?')
+          .run(to, id, from);
+        if (moved.changes === 0) throw new ConflictError('This order was changed by someone else; reload and try again');
+        const row = this.db.prepare('SELECT * FROM orders WHERE id = ?').get(id) as DbRow;
+        this.insertOutboxEvent('order.status_changed', statusChangedPayload(row, from, to));
+      })();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error('Error changing fulfillment status:', error);
+      throw new DatabaseError('Failed to change fulfillment status');
+    }
+  }
+
+  /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
+  async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
+    try {
+      this.db.transaction(() => {
+        const marked = this.db
+          .prepare(
+            `UPDATE orders SET paid = 1, payment_method = ?, amount_tendered_cents = ?, change_given_cents = ?,
+                    register_id = ?, cashier_user_id = ?, drawer_session_id = ?
+             WHERE id = ? AND paid = 0 AND fulfillment_status IS NOT NULL`
+          )
+          .run(
+            input.paymentMethod,
+            toCentsOrNull(input.amountTendered),
+            toCentsOrNull(input.changeGiven),
+            input.registerId,
+            input.cashierUserId ?? null,
+            input.drawerSessionId,
+            id
+          );
+        if (marked.changes === 0) throw new ConflictError('This order is already paid');
+        this.applyPaymentsTx(id, input.payments, { registerId: input.registerId, giftCardActorId: input.giftCardActorId, now: Date.now() });
+      })();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error('Error paying pickup order:', error);
+      throw new DatabaseError('Failed to record payment');
     }
   }
 
@@ -5152,6 +5234,13 @@ export class SQLiteAdapter {
       if (filters.paymentMethod) {
         query += ' AND o.payment_method = ?';
         params.push(filters.paymentMethod);
+      }
+      // 'instore' is the sales rung at a register (no external source); anything else names a sender.
+      if (filters.source === 'instore') {
+        query += ' AND o.external_source IS NULL';
+      } else if (filters.source) {
+        query += ' AND o.external_source = ?';
+        params.push(filters.source);
       }
 
       query += ' ORDER BY o.created_at DESC';
