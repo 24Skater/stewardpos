@@ -21,6 +21,8 @@ import { resolveOpenPrices, type OpenPriceLine } from './openPrice';
 import { GIFT_CARD_MAX_CENTS } from './giftCards';
 import { ValidationError } from '../utils/errors';
 import { loyaltyFor, type LoyaltyRequest } from '../loyalty';
+import { activeMembershipFor, membershipDiscounts } from './membershipBenefits';
+import type { BenefitUse } from '../adapters/db/memberships';
 
 /**
  * Pricing a cart authoritatively, for every caller that needs a total.
@@ -95,6 +97,8 @@ export interface PricedCart {
   loyaltyRedemption: { customerId: string; points: number; discountCents: number } | null;
   /** Sales net of discounts, excluding tax, tip and gift cards sold: what loyalty earns on, in cents. */
   netSalesCents: number;
+  /** Free membership items taken by this cart; the order transaction records them against the period. */
+  membershipUse: BenefitUse[];
 }
 
 interface TaxSettings {
@@ -114,7 +118,7 @@ export async function priceCart(
   items: CartLine[],
   appliedDiscounts: AppliedDiscountRequest[],
   actor: PricingActor,
-  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales; serviceLines?: ServiceLine[]; loyalty?: LoyaltyRequest } = {}
+  options: { tip?: TipRequest; taxExempt?: boolean; registerAllowsOpenPrice?: boolean; giftCards?: GiftCardSales; serviceLines?: ServiceLine[]; loyalty?: LoyaltyRequest; customerId?: string } = {}
 ): Promise<PricedCart> {
   const adapter = db.getAdapter();
 
@@ -174,11 +178,18 @@ export async function priceCart(
     mayGrantManualDiscount: actor.mayGrantManualDiscount,
   });
 
+  // An active member's benefits come off before tax like any discount; the customer is the one the register picked.
+  const customerId = options.customerId ?? options.loyalty?.customerId;
+  const membership = customerId ? await activeMembershipFor(customerId) : null;
+  const member = membership
+    ? membershipDiscounts(membership, undiscounted.items, toCents(undiscounted.subtotal) - undiscounted.giftCardSoldCents - validated.totalCents)
+    : { discounts: [], totalCents: 0, freeUse: [] };
+
   // Points are worth what the program says, never what the client says; they come off before tax like any discount.
   let loyaltyCents = 0;
   if (options.loyalty?.redeemPoints) {
     loyaltyCents = await loyaltyFor(settings, adapter).quote(options.loyalty.customerId, options.loyalty.redeemPoints);
-    const discountable = toCents(undiscounted.subtotal) - undiscounted.giftCardSoldCents - validated.totalCents;
+    const discountable = toCents(undiscounted.subtotal) - undiscounted.giftCardSoldCents - validated.totalCents - member.totalCents;
     if (loyaltyCents > discountable) {
       throw new ValidationError('Those loyalty points are worth more than what is left to pay');
     }
@@ -189,7 +200,7 @@ export async function priceCart(
     tax,
     giftCardCents,
     serviceLines,
-    requestedDiscount: toDollars(validated.totalCents + loyaltyCents),
+    requestedDiscount: toDollars(validated.totalCents + member.totalCents + loyaltyCents),
   });
   // Tip base is total minus tax (the pre-tax amount in both modes), and not a gift card sold.
   const tipCents = resolveTipCents(
@@ -202,7 +213,8 @@ export async function priceCart(
     ...repriced,
     tip: toDollars(tipCents),
     total: toDollars(toCents(repriced.total) + tipCents),
-    appliedDiscounts: validated.discounts,
+    appliedDiscounts: [...validated.discounts, ...member.discounts],
+    membershipUse: member.freeUse,
     openPriceLines,
     loyaltyRedemption:
       loyaltyCents > 0 && options.loyalty?.redeemPoints

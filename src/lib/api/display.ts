@@ -70,6 +70,8 @@ export interface DisplayCartRequest {
   tip?: TipRequest;
   taxExemption?: { certificateNumber: string; reason?: string };
   loyalty?: { customerId: string; redeemPoints?: number };
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
   paymentStatus?: 'cart' | 'paying' | 'paid';
 }
 

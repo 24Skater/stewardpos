@@ -35,6 +35,7 @@ import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/template
 import { phoneSchema } from '../../utils/phone';
 import { sendSms } from '../../services/sms';
 import componentsRoutes from './components';
+import membershipsRoutes from './memberships';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import { closeAllDisplays } from '../../services/displayHub';
@@ -44,6 +45,7 @@ router.use(authenticate);
 
 // Component management routes
 router.use('/components', componentsRoutes);
+router.use('/memberships', membershipsRoutes);
 
 // ===== User Management =====
 
@@ -1130,6 +1132,11 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM time_entry_edits;
         DELETE FROM time_breaks;
         DELETE FROM time_entries;
+        DELETE FROM membership_credit_ledger;
+        DELETE FROM membership_benefit_usage;
+        DELETE FROM subscription_renewals;
+        DELETE FROM subscriptions;
+        DELETE FROM membership_plans;
         DELETE FROM invoice_payments;
         DELETE FROM invoice_lines;
         DELETE FROM invoices;

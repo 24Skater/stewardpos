@@ -18,6 +18,7 @@ import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
 import { priceCart, pricingActor, taxExemptionSchema, giftCardSalesSchema, type PricedCart } from '../../services/cartPricing';
 import { DEFAULT_TIP_PRESETS_BPS, customTipCapCents, resolveTipCents, tipRequestSchema } from '../../services/tips';
+import { CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
 import { loyaltyRequestSchema } from '../../loyalty';
 import { redeemDisplayCode } from '../../services/customerDisplays';
 import {
@@ -227,6 +228,7 @@ const cartSchema = z.object({
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
   loyalty: loyaltyRequestSchema.optional(),
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   paymentStatus: z.enum(['cart', 'paying', 'paid']).default('cart'),
 });
 type CartBody = z.infer<typeof cartSchema>;
@@ -306,6 +308,7 @@ async function priceForDisplay(req: AuthRequest, body: CartBody, registerAllowsO
     registerAllowsOpenPrice,
     giftCards: body.giftCards,
     loyalty: body.loyalty,
+    customerId: body.customerId,
   });
   return { view: viewOf(priced, body.giftCards.map((sale) => sale.amountCents)), baseCents: priced.netSalesCents };
 }

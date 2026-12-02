@@ -22,6 +22,7 @@ export {
   useUpdateVendor,
   useVendors,
 } from './usePurchaseOrders';
+export { useCustomerMembership, useEnrol, useMembershipPlans, usePaySubscription, useSavePlan, useSubscriptionAction, useSubscriptions } from './useMemberships';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,

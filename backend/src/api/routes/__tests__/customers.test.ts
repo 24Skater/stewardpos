@@ -21,6 +21,9 @@ const permanentDeleteCustomer = vi.fn();
 const createAuditLog = vi.fn();
 const listSmsConsent = vi.fn();
 const setSmsConsent = vi.fn();
+const listSubscriptions = vi.fn();
+const listBenefitUsage = vi.fn();
+const getMembershipCreditCents = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
@@ -36,6 +39,9 @@ vi.mock('../../../services/database', () => ({
       createAuditLog,
       listSmsConsent,
       setSmsConsent,
+      listSubscriptions,
+      listBenefitUsage,
+      getMembershipCreditCents,
     }),
   },
 }));
@@ -77,6 +83,9 @@ beforeEach(() => {
   createAuditLog.mockResolvedValue({});
   listSmsConsent.mockResolvedValue([]);
   setSmsConsent.mockResolvedValue(undefined);
+  listSubscriptions.mockResolvedValue([]);
+  listBenefitUsage.mockResolvedValue([]);
+  getMembershipCreditCents.mockResolvedValue(0);
 });
 
 describe('GET /api/customers', () => {
@@ -262,5 +271,29 @@ describe('SMS consent on the customer form', () => {
     createCustomer.mockResolvedValue(WITH_PHONE);
     await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '5551234567' });
     expect(setSmsConsent).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/customers/:id/membership', () => {
+  const ID = '11111111-1111-4111-8111-111111111111';
+
+  it('names the active plan and the prepaid credit', async () => {
+    listSubscriptions.mockResolvedValue([{ id: 's1', planName: 'Gold', currentPeriodStart: '2026-03-01', benefits: {} }]);
+    getMembershipCreditCents.mockResolvedValue(1500);
+    const response = await request(app).get(`/api/customers/${ID}/membership`).set(auth());
+    expect(response.body.data).toEqual({ planName: 'Gold', creditCents: 1500 });
+    expect(listSubscriptions).toHaveBeenCalledWith({ customerId: ID, status: 'active' });
+  });
+
+  it('is null for a customer without an active membership', async () => {
+    const response = await request(app).get(`/api/customers/${ID}/membership`).set(auth());
+    expect(response.status).toBe(200);
+    expect(response.body.data).toBeNull();
+    expect(getMembershipCreditCents).not.toHaveBeenCalled();
+  });
+
+  it('needs customers.read', async () => {
+    getUserByEmail.mockResolvedValue(actor({ customers: { read: false } }));
+    expect((await request(app).get(`/api/customers/${ID}/membership`).set(auth())).status).toBe(403);
   });
 });

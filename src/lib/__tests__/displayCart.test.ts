@@ -32,6 +32,8 @@ describe('displayCartOf', () => {
       loyalty: { customerId: 'c1', redeemPoints: 10 },
     });
 
+    expect(displayCartOf({ ...base, customerId: 'c1' }).customerId).toBe('c1');
+    expect(displayCartOf(base)).not.toHaveProperty('customerId');
     expect(body).toMatchObject({ tip: { presetBps: 1500 }, taxExemption: { certificateNumber: 'C1' }, giftCards: [{ amountCents: 2500 }], loyalty: { customerId: 'c1', redeemPoints: 10 } });
   });
 });

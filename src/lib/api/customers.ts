@@ -9,9 +9,18 @@ import type { CreateCustomerRequest, Customer, UpdateCustomerRequest } from './t
  * intended fallback, and `purge` is the admin-only, irreversible override that
  * also drops the related records.
  */
+/** The customer's active membership, for the register badge. */
+export interface CustomerMembership {
+  planName: string;
+  /** Prepaid credit left, in cents. */
+  creditCents: number;
+}
+
 export const customersApi = {
   list: () => apiClient.get<Customer[]>('/api/customers'),
   get: (id: string) => apiClient.get<Customer>(`/api/customers/${id}`),
+  /** Null when the customer has no active membership. */
+  membership: (id: string) => apiClient.get<CustomerMembership | null>(`/api/customers/${id}/membership`),
   create: (body: CreateCustomerRequest) => apiClient.post<Customer>('/api/customers', body),
   update: (id: string, body: UpdateCustomerRequest) =>
     apiClient.put<Customer>(`/api/customers/${id}`, body),

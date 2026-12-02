@@ -14,6 +14,7 @@ export { apiKeysApi } from './apiKeys';
 export { authApi } from './auth';
 export { componentsApi } from './components';
 export { customersApi } from './customers';
+export type { CustomerMembership } from './customers';
 export { discountsApi } from './discounts';
 export { drawerApi } from './drawer';
 export { timeClockApi } from './timeClock';
@@ -74,6 +75,20 @@ export type {
   FromQuoteRequest,
   InvoicePaymentRequest,
 } from './invoices';
+export { membershipsApi } from './memberships';
+export type {
+  EnrolRequest,
+  MembershipPaymentMethod,
+  MembershipPaymentRequest,
+  MembershipPlan,
+  MembershipPlanInput,
+  PlanBenefits,
+  PlanInterval,
+  Subscription,
+  SubscriptionAction,
+  SubscriptionQuery,
+  SubscriptionStatus,
+} from './memberships';
 export { quickKeysApi } from './quickKeys';
 export type { QuickKey } from './quickKeys';
 export { receiptsApi } from './receipts';

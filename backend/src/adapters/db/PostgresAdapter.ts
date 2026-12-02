@@ -18,6 +18,23 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planFromRow,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type BenefitUse,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionCard,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
   assertAction,
@@ -1892,6 +1909,15 @@ export class PostgresAdapter {
           }
         }
 
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          await this.spendMembershipCreditTx(client, {
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
         if (payment.method === 'gift_card') {
           // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
           // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
@@ -2064,6 +2090,11 @@ export class PostgresAdapter {
           discountCents: redemption.discountCents,
           actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
         });
+      }
+
+      // Free membership items are counted in the order's transaction, under the usage row lock.
+      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) {
+        await this.recordBenefitUseTx(client, use);
       }
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
@@ -3025,7 +3056,12 @@ export class PostgresAdapter {
   }
 
   async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
-    return this.inTransaction('create invoice', async (client) => {
+    return this.inTransaction('create invoice', (client) => this.createInvoiceOn(client, input));
+  }
+
+  /** The body of createInvoice on the caller's transaction, so a renewal can bill atomically. */
+  private async createInvoiceOn(client: PoolClient, input: NewInvoice): Promise<CreatedInvoice> {
+    {
       const { source } = input;
       let customerId: string | null;
       let notes = input.notes;
@@ -3103,7 +3139,7 @@ export class PostgresAdapter {
         });
       }
       return { invoice: await this.loadInvoiceDetail(client, invoice), quoteAccepted };
-    });
+    }
   }
 
   private async loadInvoiceDetail(q: Pick<PoolClient, 'query'>, invoice: Invoice): Promise<InvoiceDetail> {
@@ -3218,6 +3254,257 @@ export class PostgresAdapter {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
     }
+  }
+
+  // ===== Memberships =====
+  // A renewal inserts its (subscription, period) row, the invoice and the move to the next period in one
+  // transaction, under the subscription's row lock: the unique key plus the locked re-check mean two runs
+  // can never bill the same period twice.
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} ORDER BY name, id`);
+      return r.rows.map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} WHERE id = $1`, [id]);
+      return r.rows[0] ? planFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO membership_plans (name, price_cents, "interval", benefits, active)
+         VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id`,
+        [input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active]
+      );
+      return (await this.getMembershipPlan(r.rows[0].id)) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE membership_plans SET name = COALESCE($2, name), price_cents = COALESCE($3::bigint, price_cents),
+           "interval" = COALESCE($4, "interval"), benefits = COALESCE($5::jsonb, benefits), active = COALESCE($6::boolean, active)
+         WHERE id = $1 RETURNING id`,
+        [id, patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+         patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active ?? null]
+      );
+      return r.rows[0] ? await this.getMembershipPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at)
+         VALUES ($1, $2, $3::date, $3::date) RETURNING id`,
+        [input.customerId, input.planId, input.startDate]
+      );
+      return (await this.getSubscription(r.rows[0].id)) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  private async readSubscription(q: Pick<PoolClient, 'query'>, id: string): Promise<Subscription | null> {
+    const r = await q.query(`${SUBSCRIPTION_SELECT} WHERE s.id = $1`, [id]);
+    return r.rows[0] ? subscriptionFromRow(r.rows[0]) : null;
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return await this.readSubscription(this.pool, id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) where.push(`s.customer_id = $${params.push(filter.customerId)}`);
+      if (filter.status) where.push(`s.status = $${params.push(filter.status)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const r = await this.pool.query(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`, params);
+      return r.rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.inTransaction('change subscription status', async (client) => {
+      const u = await client.query(
+        `UPDATE subscriptions SET status = $2, next_renewal_at = COALESCE($3::date, next_renewal_at)
+         WHERE id = $1 AND status = ANY($4::text[]) RETURNING id`,
+        [id, change.to, change.nextRenewalAt ?? null, change.from]
+      );
+      if (!u.rows[0]) return null;
+      const sub = (await this.readSubscription(client, id)) as Subscription;
+      if (change.event) await insertOutboxEvent(client, change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.inTransaction('renew subscription', async (client) => {
+      const locked = await client.query(
+        "SELECT id FROM subscriptions WHERE id = $1 AND status = 'active' AND next_renewal_at = $2::date FOR UPDATE",
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!locked.rows[0]) return null;
+      const renewal = await client.query(
+        `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES ($1, $2::date)
+         ON CONFLICT ON CONSTRAINT subscription_renewals_period DO NOTHING RETURNING id`,
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!renewal.rows[0]) return null;
+      const { invoice } = await this.createInvoiceOn(client, input.invoice);
+      await client.query('UPDATE subscription_renewals SET invoice_id = $2 WHERE id = $1', [renewal.rows[0].id, invoice.id]);
+      await client.query(
+        'UPDATE subscriptions SET current_period_start = $2::date, next_renewal_at = $3::date WHERE id = $1',
+        [input.subscriptionId, input.periodStart, input.nextRenewalAt]
+      );
+      const subscription = (await this.readSubscription(client, input.subscriptionId)) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        // The renewal row above is already unique per period; the partial unique index backs it up.
+        await client.query(
+          `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+           VALUES ($1::uuid, 'grant', $2::bigint, $3::date) ON CONFLICT DO NOTHING`,
+          [input.subscriptionId, credit, input.periodStart]
+        );
+      }
+      await insertOutboxEvent(client, 'subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE subscriptions SET stripe_customer_ref = $2::text, card_token_ref = $3::text,
+           payment_mode = CASE WHEN $3::text IS NULL THEN 'manual' ELSE 'card' END
+         WHERE id = $1 AND status <> 'cancelled' RETURNING id`,
+        [id, card.customerRef, card.paymentMethodRef]
+      );
+      return r.rows[0] ? await this.getSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query(
+        'UPDATE subscriptions SET last_reminder = $2 WHERE id = $1 AND last_reminder IS DISTINCT FROM $2 RETURNING id',
+        [id, key]
+      );
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
+    }
+  }
+
+  /** What a subscription has already taken free in a period, per product. */
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const r = await this.pool.query(
+        'SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = $1::uuid AND period_start = $2::date',
+        [subscriptionId, periodStart]
+      );
+      return r.rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  /** Prepaid credit left on a subscription: the sum of its ledger, in cents. */
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+        [subscriptionId]
+      );
+      return Number(r.rows[0].cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /**
+   * Adds to the period's usage only while it stays within the limit. The upsert's WHERE is evaluated
+   * after the row lock, so two sales racing for the last free item serialise and the loser matches nothing.
+   */
+  private async recordBenefitUseTx(client: PoolClient, use: BenefitUse): Promise<void> {
+    const r = await client.query(
+      `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty)
+       SELECT $1::uuid, $2::date, $3::uuid, $4::int WHERE $4::int <= $5::int
+       ON CONFLICT ON CONSTRAINT membership_benefit_usage_key
+       DO UPDATE SET qty = membership_benefit_usage.qty + EXCLUDED.qty
+       WHERE membership_benefit_usage.qty + EXCLUDED.qty <= $5::int
+       RETURNING qty`,
+      [use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit]
+    );
+    if (r.rowCount === 0) {
+      throw new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    }
+  }
+
+  /** Spends prepaid credit under the subscription's row lock, so concurrent sales cannot overdraw it. */
+  private async spendMembershipCreditTx(
+    client: PoolClient,
+    input: { subscriptionId: string; amountCents: number; orderId: string }
+  ): Promise<void> {
+    const locked = await client.query(
+      "SELECT id FROM subscriptions WHERE id = $1::uuid AND status = 'active' FOR UPDATE",
+      [input.subscriptionId]
+    );
+    if (!locked.rows[0]) throw new ValidationError('That membership is not active');
+    const balance = await client.query(
+      'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+      [input.subscriptionId]
+    );
+    if (Number(balance.rows[0].cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    await client.query(
+      `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id)
+       VALUES ($1::uuid, 'spend', $2::bigint, $3::uuid)`,
+      [input.subscriptionId, -input.amountCents, input.orderId]
+    );
   }
 
   // ===== Vendors, purchase orders and receiving =====

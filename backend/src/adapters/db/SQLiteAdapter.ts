@@ -19,6 +19,23 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planFromRow,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type BenefitUse,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionCard,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
   PO_ORG_ID,
@@ -1675,6 +1692,15 @@ export class SQLiteAdapter {
           }
         }
 
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          this.spendMembershipCreditTx({
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
         if (payment.method === 'gift_card') {
           // Locks the card and re-reads its balance inside this transaction; a shortfall throws
           // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
@@ -1854,6 +1880,8 @@ export class SQLiteAdapter {
           actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
         });
       }
+
+      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) this.recordBenefitUseTx(use);
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
@@ -2834,7 +2862,12 @@ export class SQLiteAdapter {
   }
 
   async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
-    return this.giftCardTransaction('create invoice', () => {
+    return this.giftCardTransaction('create invoice', () => this.createInvoiceSync(input));
+  }
+
+  /** The body of createInvoice for a caller already inside a transaction, so a renewal can bill atomically. */
+  private createInvoiceSync(input: NewInvoice): CreatedInvoice {
+    {
       const { source } = input;
       let customerId: string | null;
       let notes = input.notes;
@@ -2913,7 +2946,7 @@ export class SQLiteAdapter {
         this.insertOutboxEvent('quote.accepted', { id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents });
       }
       return { invoice: this.loadInvoiceDetail(invoice), quoteAccepted };
-    });
+    }
   }
 
   async getInvoice(id: string): Promise<InvoiceDetail | null> {
@@ -3027,6 +3060,233 @@ export class SQLiteAdapter {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
     }
+  }
+
+  // ===== Memberships =====
+  // Same contract as the Postgres adapter; BEGIN IMMEDIATE holds the write lock from the first read.
+
+  private toPlan(id: string): MembershipPlan | null {
+    const r = this.db.prepare(`${PLAN_SELECT} WHERE id = ?`).get(id) as DbRow | undefined;
+    return r ? planFromRow(r) : null;
+  }
+
+  private toSubscription(id: string): Subscription | null {
+    const r = this.db.prepare(`${SUBSCRIPTION_SELECT} WHERE s.id = ?`).get(id) as DbRow | undefined;
+    return r ? subscriptionFromRow(r) : null;
+  }
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      return (this.db.prepare(`${PLAN_SELECT} ORDER BY name, id`).all() as DbRow[]).map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      return this.toPlan(id);
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO membership_plans (name, price_cents, "interval", benefits, active) VALUES (?, ?, ?, ?, ?) RETURNING id')
+        .get(input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active ? 1 : 0) as DbRow;
+      return this.toPlan(r.id) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const changed = this.db
+        .prepare(
+          `UPDATE membership_plans SET name = COALESCE(?, name), price_cents = COALESCE(?, price_cents),
+             "interval" = COALESCE(?, "interval"), benefits = COALESCE(?, benefits), active = COALESCE(?, active)
+           WHERE id = ?`
+        )
+        .run(
+          patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+          patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active === undefined ? null : patch.active ? 1 : 0, id
+        ).changes;
+      return changed > 0 ? this.toPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at) VALUES (?, ?, ?, ?) RETURNING id')
+        .get(input.customerId, input.planId, input.startDate, input.startDate) as DbRow;
+      return this.toSubscription(r.id) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return this.toSubscription(id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) { where.push('s.customer_id = ?'); params.push(filter.customerId); }
+      if (filter.status) { where.push('s.status = ?'); params.push(filter.status); }
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = this.db.prepare(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`).all(...params) as DbRow[];
+      return rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.giftCardTransaction('change subscription status', () => {
+      const marks = change.from.map(() => '?').join(', ');
+      const changed = this.db
+        .prepare(`UPDATE subscriptions SET status = ?, next_renewal_at = COALESCE(?, next_renewal_at) WHERE id = ? AND status IN (${marks})`)
+        .run(change.to, change.nextRenewalAt ?? null, id, ...change.from).changes;
+      if (changed === 0) return null;
+      const sub = this.toSubscription(id) as Subscription;
+      if (change.event) this.insertOutboxEvent(change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.giftCardTransaction('renew subscription', () => {
+      const due = this.db
+        .prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active' AND next_renewal_at = ?")
+        .get(input.subscriptionId, input.periodStart);
+      if (!due) return null;
+      const renewal = this.db
+        .prepare(
+          `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES (?, ?)
+           ON CONFLICT (org_id, subscription_id, period_start) DO NOTHING RETURNING id`
+        )
+        .get(input.subscriptionId, input.periodStart) as DbRow | undefined;
+      if (!renewal) return null;
+      const { invoice } = this.createInvoiceSync(input.invoice);
+      this.db.prepare('UPDATE subscription_renewals SET invoice_id = ? WHERE id = ?').run(invoice.id, renewal.id);
+      this.db
+        .prepare('UPDATE subscriptions SET current_period_start = ?, next_renewal_at = ? WHERE id = ?')
+        .run(input.periodStart, input.nextRenewalAt, input.subscriptionId);
+      const subscription = this.toSubscription(input.subscriptionId) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        this.db
+          .prepare(
+            `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+             VALUES (?, 'grant', ?, ?) ON CONFLICT DO NOTHING`
+          )
+          .run(input.subscriptionId, credit, input.periodStart);
+      }
+      this.insertOutboxEvent('subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = this.db
+        .prepare(
+          `UPDATE subscriptions SET stripe_customer_ref = ?, card_token_ref = ?,
+             payment_mode = CASE WHEN ? IS NULL THEN 'manual' ELSE 'card' END
+           WHERE id = ? AND status <> 'cancelled'`
+        )
+        .run(card.customerRef, card.paymentMethodRef, card.paymentMethodRef, id);
+      return r.changes > 0 ? this.toSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      return this.db.prepare('UPDATE subscriptions SET last_reminder = ? WHERE id = ? AND last_reminder IS NOT ?').run(key, id, key).changes > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
+    }
+  }
+
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const rows = this.db
+        .prepare('SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = ? AND period_start = ?')
+        .all(subscriptionId, periodStart) as DbRow[];
+      return rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+        .get(subscriptionId) as DbRow;
+      return Number(row.cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /** Runs on the order's transaction; SQLite has one writer, so the check and the write cannot interleave. */
+  private recordBenefitUseTx(use: BenefitUse): void {
+    const full = new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    if (use.qty > use.limit) throw full;
+    const r = this.db
+      .prepare(
+        `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty) VALUES (?, ?, ?, ?)
+         ON CONFLICT (org_id, subscription_id, period_start, product_id)
+         DO UPDATE SET qty = qty + excluded.qty WHERE qty + excluded.qty <= ?`
+      )
+      .run(use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit);
+    if (r.changes === 0) throw full;
+  }
+
+  private spendMembershipCreditTx(input: { subscriptionId: string; amountCents: number; orderId: string }): void {
+    const active = this.db.prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active'").get(input.subscriptionId);
+    if (!active) throw new ValidationError('That membership is not active');
+    const balance = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+      .get(input.subscriptionId) as DbRow;
+    if (Number(balance.cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    this.db
+      .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id) VALUES (?, 'spend', ?, ?)")
+      .run(input.subscriptionId, -input.amountCents, input.orderId);
   }
 
   // ===== Vendors, purchase orders and receiving =====
