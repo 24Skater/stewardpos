@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
+import { CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
 import { loyaltyRequestSchema } from '../../loyalty';
 import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister } from '../middleware/registerContext';
@@ -87,6 +88,7 @@ const chargeSchema = z.object({
   taxExemption: taxExemptionSchema.optional(),
   /** Points to spend: the card is charged what the order will be after they come off. */
   loyalty: loyaltyRequestSchema.optional(),
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   currency: z.string().default('USD'),
   readerId: z.string().optional(),
   description: z.string().optional(),
@@ -100,7 +102,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
     const parsed = chargeSchema.safeParse(req.body);
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
 
-    const { items, giftCards, appliedDiscounts, tip, storeCreditCode, giftCardCode, taxExemption, loyalty, currency, readerId, description } =
+    const { items, giftCards, appliedDiscounts, tip, storeCreditCode, giftCardCode, taxExemption, loyalty, customerId, currency, readerId, description } =
       parsed.data;
     const dbAdapter = db.getAdapter();
     const register = await resolveCallerRegister(req);
@@ -114,6 +116,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
       registerAllowsOpenPrice: register.allowOpenPrice,
       giftCards,
       loyalty,
+      customerId,
     });
 
     // A store credit is settled out of band, so it reduces what the card is

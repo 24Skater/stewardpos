@@ -12,6 +12,7 @@ import AdminLayout from '@/components/AdminLayout';
 import {
   useEnrol,
   useMembershipPlans,
+  useProducts,
   usePaySubscription,
   useSavePlan,
   useSubscriptionAction,
@@ -19,7 +20,7 @@ import {
 } from '@/hooks/queries';
 import { queryKeys } from '@/hooks/queries/keys';
 import { customersApi } from '@/lib/api';
-import type { MembershipPaymentMethod, MembershipPlan, PlanInterval, Subscription } from '@/lib/api';
+import type { MembershipPaymentMethod, MembershipPlan, PlanBenefits, PlanInterval, Subscription } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 
 const INTERVALS: PlanInterval[] = ['month', 'quarter', 'year'];
@@ -28,6 +29,32 @@ const SELECT_CLASS = 'h-10 w-full rounded-md border border-input bg-background p
 const money = (dollars: number) => `$${dollars.toFixed(2)}`;
 const label = (value: string) => value.replace('_', ' ');
 
+interface FreeItemRow {
+  productId: string;
+  perPeriod: string;
+}
+
+/** The benefits the form describes, or an error message. Empty fields mean the benefit is not offered. */
+function benefitsFrom(discount: string, credit: string, rows: FreeItemRow[]): PlanBenefits | string {
+  const out: PlanBenefits = {};
+  if (discount.trim()) {
+    const discountBps = Math.round(Number(discount) * 100);
+    if (!Number.isSafeInteger(discountBps) || discountBps < 1 || discountBps > 10_000) return 'The member discount must be between 0.01 and 100 percent';
+    out.discountBps = discountBps;
+  }
+  if (credit.trim()) {
+    const prepaidCreditCents = Math.round(Number(credit) * 100);
+    if (!Number.isSafeInteger(prepaidCreditCents) || prepaidCreditCents < 1) return 'The prepaid credit must be greater than zero';
+    out.prepaidCreditCents = prepaidCreditCents;
+  }
+  const freeItems = rows.map((row) => ({ productId: row.productId, perPeriod: Number(row.perPeriod) }));
+  if (freeItems.some((item) => !item.productId || !Number.isInteger(item.perPeriod) || item.perPeriod < 1)) {
+    return 'Each free item needs a product and a whole number per period';
+  }
+  if (freeItems.length > 0) out.freeItems = freeItems;
+  return out;
+}
+
 /** `null` is a new plan; a plan is an edit. */
 function PlanDialog({ plan, onClose }: { plan: MembershipPlan | null; onClose: () => void }) {
   const save = useSavePlan();
@@ -35,18 +62,33 @@ function PlanDialog({ plan, onClose }: { plan: MembershipPlan | null; onClose: (
   const [price, setPrice] = useState(plan ? String(plan.price) : '');
   const [interval, setInterval] = useState<PlanInterval>(plan?.interval ?? 'month');
   const [active, setActive] = useState(plan?.active ?? true);
+  const [discount, setDiscount] = useState(plan?.benefits.discountBps ? String(plan.benefits.discountBps / 100) : '');
+  const [credit, setCredit] = useState(plan?.benefits.prepaidCreditCents ? String(plan.benefits.prepaidCreditCents / 100) : '');
+  const [freeItems, setFreeItems] = useState<FreeItemRow[]>(
+    (plan?.benefits.freeItems ?? []).map((item) => ({ productId: item.productId, perPeriod: String(item.perPeriod) }))
+  );
+  const products = useProducts();
   const [failure, setFailure] = useState<string | null>(null);
+  const editRow = (index: number, patch: Partial<FreeItemRow>) =>
+    setFreeItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setFailure(null);
+    const benefits = benefitsFrom(discount, credit, freeItems);
+    if (typeof benefits === 'string') {
+      setFailure(benefits);
+      return;
+    }
+    // Sent when set, or when an edit has to clear what the plan had; a plan that never had any sends none.
+    const sendBenefits = Object.keys(benefits).length > 0 || Object.keys(plan?.benefits ?? {}).length > 0;
     const priceCents = Math.round(Number(price) * 100);
     if (!Number.isSafeInteger(priceCents) || priceCents < 1) {
       setFailure('Enter a price greater than zero');
       return;
     }
     try {
-      await save.mutateAsync({ id: plan?.id, body: { name: name.trim(), priceCents, interval, active } });
+      await save.mutateAsync({ id: plan?.id, body: { name: name.trim(), priceCents, interval, active, ...(sendBenefits ? { benefits } : {}) } });
       onClose();
     } catch (err: unknown) {
       setFailure(getErrorMessage(err, 'The plan could not be saved'));
@@ -75,6 +117,39 @@ function PlanDialog({ plan, onClose }: { plan: MembershipPlan | null; onClose: (
               {INTERVALS.map((i) => <option key={i} value={i}>{i}</option>)}
             </select>
           </div>
+          <fieldset className="space-y-3 rounded-md border border-border p-3">
+            <legend className="px-1 text-sm font-medium">Member benefits</legend>
+            <p className="text-xs text-muted-foreground">Applied at the register to active members only. Leave a field empty to offer nothing.</p>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="plan-discount">Member discount (%)</Label>
+                <Input id="plan-discount" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="plan-credit">Prepaid credit per period</Label>
+                <Input id="plan-credit" inputMode="decimal" value={credit} onChange={(e) => setCredit(e.target.value)} />
+              </div>
+            </div>
+            {freeItems.map((row, index) => (
+              <div key={index} className="flex items-end gap-2">
+                <div className="flex-1 space-y-1">
+                  <Label htmlFor={`free-product-${index}`}>Free item</Label>
+                  <select id={`free-product-${index}`} className={SELECT_CLASS} value={row.productId} onChange={(e) => editRow(index, { productId: e.target.value })}>
+                    <option value="">Choose a product</option>
+                    {products.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </div>
+                <div className="w-24 space-y-1">
+                  <Label htmlFor={`free-qty-${index}`}>Per period</Label>
+                  <Input id={`free-qty-${index}`} inputMode="numeric" value={row.perPeriod} onChange={(e) => editRow(index, { perPeriod: e.target.value })} />
+                </div>
+                <Button type="button" variant="outline" onClick={() => setFreeItems((rows) => rows.filter((_, i) => i !== index))}>Remove</Button>
+              </div>
+            ))}
+            <Button type="button" variant="outline" size="sm" onClick={() => setFreeItems((rows) => [...rows, { productId: '', perPeriod: '1' }])}>
+              Add free item
+            </Button>
+          </fieldset>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} />
             Open to new members

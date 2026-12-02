@@ -26,6 +26,7 @@ import type {
   ValidatedPromo,
 } from "@/lib/api";
 import { useLoyaltyLookup } from "@/hooks/queries/useLoyalty";
+import { useCustomerMembership } from "@/hooks/queries/useMemberships";
 import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
 import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
@@ -527,6 +528,9 @@ export default function POS() {
     ? { customerId: selectedCustomer.id, ...(redeemPoints ? { redeemPoints } : {}) }
     : null;
   const loyaltyField = () => (loyaltyRequest ? { loyalty: loyaltyRequest } : {});
+  // The server prices an active membership from the customer; the badge only tells the cashier it will.
+  const { data: membership } = useCustomerMembership(selectedCustomer?.id);
+  const memberField = () => (selectedCustomer ? { customerId: selectedCustomer.id } : {});
   useEffect(() => {
     setRedeemPoints(null);
     setLoyaltyError(null);
@@ -550,6 +554,7 @@ export default function POS() {
     tip: sentTip,
     giftCards: giftSales,
     loyalty: loyaltyRequest,
+    customerId: selectedCustomer?.id ?? null,
   });
   const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
   const giftSoldDollars = giftSales.reduce((sum, cents) => sum + cents, 0) / 100;
@@ -580,6 +585,7 @@ export default function POS() {
             ...(sentTip ? { tip: sentTip } : {}),
             ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
             ...loyaltyField(),
+            ...memberField(),
           });
           if (!stale && q) {
             setLoyaltyError(null);
@@ -617,7 +623,7 @@ export default function POS() {
   const displayOn = settings?.features?.customerDisplay === true;
   const paying = terminalState.phase !== 'idle';
   const displayCart = useMemo(
-    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, loyalty: loyaltyRequest, paying }),
+    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, loyalty: loyaltyRequest, customerId: selectedCustomer?.id, paying }),
     // quoteKey captures every input but `paying`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [quoteKey, paying]
@@ -1058,6 +1064,7 @@ export default function POS() {
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
         ...loyaltyField(),
+        ...memberField(),
         paymentMethod: selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
@@ -1192,6 +1199,7 @@ export default function POS() {
         giftCardCode: appliedGift?.code,
         ...giftCardsField(),
         ...loyaltyField(),
+        ...memberField(),
         ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
@@ -1290,6 +1298,7 @@ export default function POS() {
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
         ...loyaltyField(),
+        ...memberField(),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
         ...customerFields(),
@@ -1898,7 +1907,7 @@ export default function POS() {
 
             {/* Customer Tab */}
             <TabsContent value="customer" className="mt-4 space-y-4">
-              <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} />
+              <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} membership={membership} />
               {selectedCustomer && (
                 <LoyaltyRedeem
                   lookup={loyaltyOn ? loyaltyLookup : undefined}

@@ -29,6 +29,7 @@ import {
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
+import { bindMembershipCredit, CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
 import { loyaltyRequestSchema, settleLoyaltySale, type LoyaltyRequest } from '../../loyalty';
 
 const router = Router();
@@ -141,6 +142,8 @@ const quoteSchema = z.object({
   taxExemption: taxExemptionSchema.optional(),
   /** Who earns, and points to spend; the server decides what the points are worth. */
   loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 const createOrderSchema = z.object({
@@ -155,6 +158,8 @@ const createOrderSchema = z.object({
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
   loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   paymentMethod: z.string(),
   /** Cash handed over. The server computes the change and rejects a shortfall. */
   cashTendered: z.number().min(0).optional(),
@@ -165,7 +170,7 @@ const createOrderSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other']),
+        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'membership_credit']),
         amount: z.number(),
         reference: z.string().optional(),
       })
@@ -293,13 +298,14 @@ function priceCart(
   taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
   registerAllowsOpenPrice: boolean,
   giftCards: GiftCardSales,
-  loyalty?: LoyaltyRequest
+  loyalty?: LoyaltyRequest,
+  customerId?: string
 ) {
   return priceCartService(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, loyalty }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, loyalty, customerId }
   );
 }
 
@@ -309,12 +315,12 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts, tip, taxExemption, giftCards, loyalty } = quoteSchema.parse(req.body);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards, loyalty, customerId } = quoteSchema.parse(req.body);
     // Only a cart carrying a manual price needs to know which register is asking.
     const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
       ? (await resolveCallerRegister(req)).allowOpenPrice
       : false;
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, loyalty);
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, loyalty, customerId);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -408,7 +414,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
 
     const priced = await priceCart(
       req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
-      register.allowOpenPrice, orderData.giftCards, orderData.loyalty
+      register.allowOpenPrice, orderData.giftCards, orderData.loyalty, orderData.customerId
     );
 
     // A discount whose catalog entry demands approval, or whose amount blew
@@ -461,7 +467,10 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     }
     // Codes are resolved (under the lockout) here, before anything is written; the redemption itself
     // happens inside the order transaction. From here a gift card payment carries the card id, never the code.
-    const payments = await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip));
+    const payments = await bindMembershipCredit(
+      await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip)),
+      orderData.customerId
+    );
     const sold = await prepareSales(req, orderData.giftCards.map((sale) => sale.amountCents));
 
     // A card-only lane (accepts_cash = false) must refuse a cash leg of a split

@@ -61,6 +61,8 @@ export interface CreateChargeRequest {
   giftCards?: Array<{ amountCents: number }>;
   /** Points to spend; the server prices them into the charge. */
   loyalty?: LoyaltyRequest;
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
   /** Must match the sale's own exemption, or the card is charged tax the sale does not carry. */
   taxExemption?: { certificateNumber: string; reason?: string };
   currency?: string;

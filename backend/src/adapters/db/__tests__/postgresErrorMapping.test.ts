@@ -42,6 +42,8 @@ const NOT_QUERIES = new Set([
   // Runs on the caller's client inside the caller's transaction; its failure path is
   // exercised through redeemGiftCard / createGiftCard, which wrap them.
   'redeemGiftCardTx',
+  'recordBenefitUseTx',
+  'spendMembershipCreditTx',
   'issueGiftCardTx',
   // Same: invoice helpers that read through the caller's client; covered via the public invoice methods.
   'readInvoice',
