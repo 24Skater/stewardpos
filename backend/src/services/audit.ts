@@ -20,6 +20,8 @@ export type AuditEntity =
   | 'service'
   | 'quote'
   | 'invoice'
+  | 'membership_plan'
+  | 'subscription'
   | 'vendor'
   | 'purchase_order'
   | 'discount'

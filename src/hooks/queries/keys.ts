@@ -53,6 +53,11 @@ export const queryKeys = {
     detail: (id: string) => ['purchaseOrders', 'detail', id] as const,
     suggested: ['purchaseOrders', 'suggested'] as const,
   },
+  memberships: {
+    all: ['memberships'] as const,
+    plans: ['memberships', 'plans'] as const,
+    subscriptions: (customerId: string, status: string) => ['memberships', 'subscriptions', customerId, status] as const,
+  },
   vendors: {
     all: ['vendors'] as const,
   },

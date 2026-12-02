@@ -18,6 +18,9 @@ export const EVENT_CATALOG = {
   'purchase_order.sent': 'A purchase order was sent to its vendor.',
   'purchase_order.received': 'A purchase order was received in full.',
   'order.status_changed': 'A pickup order moved to a new fulfillment status.',
+  'subscription.renewed': 'A membership period was billed: a renewal invoice was created.',
+  'subscription.past_due': 'A membership went past due: its renewal invoice stayed unpaid after the last reminder.',
+  'subscription.cancelled': 'A membership was cancelled.',
 } as const;
 
 export type EventType = keyof typeof EVENT_CATALOG;
