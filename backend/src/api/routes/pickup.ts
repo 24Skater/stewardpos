@@ -4,7 +4,7 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister } from '../middleware/registerContext';
 import { SHIFT_REQUIRED } from '../middleware/registerErrorCodes';
-import { ConflictError, NotFoundError, UnprocessableEntityError, ValidationError } from '../../utils/errors';
+import { ConflictError, NotFoundError, ServiceUnavailableError, UnprocessableEntityError, ValidationError } from '../../utils/errors';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
@@ -17,6 +17,8 @@ import { lockoutKeys } from '../../services/giftCardLockout';
 import { renderTemplate } from '../../services/templates';
 import { sendEmail } from '../../services/email';
 import { sendSms } from '../../services/sms';
+import { startPickupCharge, requireApprovedAttempt } from '../../services/pickupCard';
+import { TerminalUnavailableError } from '../../terminal/errors';
 import type { PickupSearch } from '../../adapters/db/types';
 
 const router = Router();
@@ -50,7 +52,7 @@ const paySchema = z
     payments: z
       .array(
         z.object({
-          method: z.enum(['cash', 'store_credit', 'gift_card', 'zelle', 'other']),
+          method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other']),
           amount: z.number(),
           reference: z.string().trim().min(1).max(128).optional(),
         })
@@ -59,6 +61,8 @@ const paySchema = z
       .max(10),
     /** Cash handed over; the server works out the change. */
     cashTendered: z.number().min(0).optional(),
+    /** From POST /orders/:id/card-charge; required for, and only valid with, a lone card payment. */
+    attemptId: z.string().uuid().optional(),
   })
   .strict();
 
@@ -157,11 +161,56 @@ router.post('/orders/:id/status', requirePermission('orders', 'write'), async (r
   }
 });
 
+/** Whether Card can be offered: the register has its own terminal or the store has card payments on. */
+router.get('/card-terminal', requirePermission('orders', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await requirePickupOn();
+    const register = await resolveCallerRegister(req);
+    const settings = await db.getAdapter().getSettings();
+    const card = ((settings?.config as Record<string, any> | undefined)?.paymentMethods ?? {}).card;
+    res.json({ success: true, data: { available: Boolean(register.terminalProvider || card?.enabled) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/pickup/orders/:id/card-charge
+ * Starts a terminal charge for the order's stored total on this register's reader. The order stays unpaid:
+ * /pay with the returned attemptId marks it paid once the charge is approved.
+ */
+router.post('/orders/:id/card-charge', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await requirePickupOn();
+    const adapter = db.getAdapter();
+    const order = await loadPickupOrder(req.params.id);
+    if (order.paid) throw new ConflictError('This order is already paid');
+    if (['CANCELED', 'REFUNDED'].includes(String(order.fulfillmentStatus))) {
+      throw new ConflictError(`An order that is ${order.fulfillmentStatus} takes no payment`);
+    }
+    const register = await resolveCallerRegister(req);
+    if (register.status !== 'active') throw new ConflictError(`Register ${register.displayCode} is not active`);
+    const openShift = await getOpenShift(adapter, register.id);
+    if (!openShift && register.requireSignIn) {
+      throw new ConflictError(`Register ${register.displayCode} requires a cashier to sign in with a PIN before taking payment`, SHIFT_REQUIRED);
+    }
+    const charge = await startPickupCharge(adapter, order as { id: string; total: unknown }, register, {
+      shiftId: openShift ? String(openShift.id) : undefined,
+      userId: req.user?.id,
+    });
+    res.status(202).json({ success: true, data: charge });
+  } catch (error) {
+    if (error instanceof TerminalUnavailableError) return next(new ServiceUnavailableError(error.message));
+    next(error);
+  }
+});
+
 /**
  * POST /api/pickup/orders/:id/pay  { payments, cashTendered? }
  * Normal tender at the register for an order that arrived unpaid. The amount owed is the server's stored
  * total, never anything the client sends; the tender must add up to it exactly, as at checkout.
- * Card is not offered: the processor flow prices a cart, and nothing here would tie a charge to this order.
+ * Card is a lone payment backed by an approved attemptId from /card-charge; the order is paid only once that
+ * charge is approved, and the attempt then belongs to this order.
  */
 router.post('/orders/:id/pay', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
@@ -183,6 +232,12 @@ router.post('/orders/:id/pay', requirePermission('orders', 'write'), async (req:
     }
 
     const tender = validateTender(parsed.data.payments, Number(order.total));
+    const hasCard = tender.payments.some((p) => p.method === 'card');
+    if (hasCard !== (parsed.data.attemptId !== undefined) || (hasCard && tender.payments.length > 1)) {
+      throw new ValidationError('A card payment must be the only payment and carry its attemptId');
+    }
+    const card = hasCard ? await requireApprovedAttempt(adapter, order as { id: string; total: unknown }, parsed.data.attemptId as string, register) : null;
+    if (card) tender.payments[0] = { ...tender.payments[0], reference: card.chargeId };
     if (!register.acceptsCash && cashPortion(tender.payments) > 0) {
       throw new UnprocessableEntityError(`Register ${register.displayCode} does not accept cash`);
     }
@@ -203,6 +258,15 @@ router.post('/orders/:id/pay', requirePermission('orders', 'write'), async (req:
       drawerSessionId: drawer?.id ?? null,
       giftCardActorId: giftCardActorOf(req),
     });
+    if (card) {
+      // The order is paid and atomic; failing to link the attempt only leaves it listed for reconciliation.
+      try {
+        await adapter.updatePaymentAttempt(card.attemptId, { status: 'completed', orderId: req.params.id });
+        await adapter.updateTerminalTransactionByChargeId(card.chargeId, { orderId: req.params.id, status: 'approved' });
+      } catch (error) {
+        logger.error(`Order ${req.params.id} paid but attempt ${card.attemptId} not linked`, error);
+      }
+    }
     if (openShift) await touchShift(adapter, String(openShift.id));
     await audit(req, {
       action: 'update',

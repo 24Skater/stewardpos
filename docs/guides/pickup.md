@@ -39,7 +39,7 @@ An order the customer pays for at pickup shows **Unpaid** and has no Mark picked
 - The amount is the order's own total, set by the server when the order arrived. The screen cannot change a price, and the server refuses a tender that does not add up to its figure.
 - Cash asks for the amount handed over and works out change. Cash is counted in this register's open drawer, and the sale is attributed to this register and cashier.
 - Zelle, other, store credit and gift card need the confirmation or code. Store credit and gift card balances are spent in the same step.
-- **Card is not offered here.** The card reader flow prices a cart, so nothing would tie a charge to this order. Take a card payment on a separate terminal and record it as Other with its reference.
+- **Card** is offered only when this register has a card terminal (or the store has card payments on). Choose Card and press **Charge card**: the order total is sent to the register's reader and the screen waits. The order is marked paid only when the charge is approved; a decline, a timeout or a pending charge leaves it unpaid and you can try again. The charge is tied to the order, so one approved charge pays it once, and paying an already paid order is refused. Card must be the only payment on the order.
 - Once paid, the order shows Paid and can be handed over. Paying twice is refused.
 
 An order flagged *sender charged a different amount* was paid outside with a different total than ours; have a manager look at it before handing it over.

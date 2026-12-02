@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 /** The counter pickup screen: lookup (shared codes list every match), status steps, tender for unpaid orders. */
 
-const pickupApi = { list: vi.fn(), move: vi.fn(), pay: vi.fn() };
+const pickupApi = { list: vi.fn(), move: vi.fn(), pay: vi.fn(), cardCharge: vi.fn(), cardTerminal: vi.fn() };
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
   return { ...actual, pickupApi };
@@ -34,6 +34,7 @@ function renderPage() {
 
 beforeEach(() => {
   Object.values(pickupApi).forEach((fn) => fn.mockReset());
+  pickupApi.cardTerminal.mockResolvedValue({ available: false });
 });
 
 describe('Pickup', () => {
@@ -139,5 +140,27 @@ describe('Pickup', () => {
     expect(await screen.findByText('No open order matches "zzz".')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
     expect(await screen.findByText('No orders are waiting at the counter.')).toBeInTheDocument();
+  });
+
+  it('hides Card when the register has no terminal', async () => {
+    pickupApi.list.mockResolvedValue([order('o1', { paid: false })]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Take payment' }));
+    expect(screen.queryByRole('option', { name: 'Card' })).not.toBeInTheDocument();
+  });
+
+  it('charges the reader and pays with the attempt once approved', async () => {
+    pickupApi.cardTerminal.mockResolvedValue({ available: true });
+    pickupApi.list.mockResolvedValue([order('o1', { paid: false })]);
+    pickupApi.cardCharge.mockResolvedValue({ attemptId: 'a1', chargeId: 'c1' });
+    pickupApi.pay.mockResolvedValue(order('o1'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Take payment' }));
+    await screen.findByRole('option', { name: 'Card' });
+    fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'card' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Charge card' }));
+
+    await waitFor(() => expect(pickupApi.pay).toHaveBeenCalledWith('o1', { payments: [{ method: 'card', amount: 11 }], attemptId: 'a1' }), { timeout: 5000 });
+    expect(pickupApi.cardCharge).toHaveBeenCalledWith('o1');
   });
 });
