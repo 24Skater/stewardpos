@@ -1,6 +1,6 @@
 # Memberships
 
-Plans, members and renewal invoices. Members pay by hand: each period the server raises an invoice and you record the payment. Card collection is not built; a subscription stores `paymentMode` (`manual` today) and an unused card reference for later.
+Plans, members and renewal invoices. Members pay by hand: each period the server raises an invoice and you record the payment. A member can instead keep a card on file and be charged automatically (see Card renewals).
 
 Admin screen: **Memberships** (`/admin/memberships`, `services` permission). API: `/api/admin/memberships`.
 
@@ -44,6 +44,25 @@ A past-due member is not billed again while the invoice is open. When the renewa
 ## Taking payment
 
 **Record payment** on the Memberships screen pays the open renewal invoice in full through the normal invoice payment path (`POST /api/admin/memberships/subscriptions/:id/payments`), so it is audited and counted like any invoice payment. Paying the invoice from the Invoices screen works too.
+
+## Card renewals
+
+A subscription has a `paymentMode`: `manual` or `card`. Card mode needs the org's Stripe secret key in Settings > Payments; without it nothing is charged.
+
+Only Stripe references are stored (customer `cus_...`, payment method `pm_...`); the card itself goes from the member's browser to Stripe and never reaches this server. To switch a member to card (all `services` write, under `/api/admin/memberships/subscriptions/:id`):
+
+1. `POST /card/setup` creates the Stripe customer (once) and a SetupIntent, and returns its `clientSecret`.
+2. The browser confirms it with Stripe.js and the card details.
+3. `POST /card` with `{ "setupToken": "<confirmed SetupIntent id>" }` keeps the references and sets `paymentMode` to `card`. `DELETE /card` returns to manual.
+
+Each period, right after the renewal invoice is raised, the job charges its balance off session. The charge uses the idempotency key `renewal:<subscriptionId>:<periodStart>` and runs outside the database transaction, so the hourly retry of an unpaid invoice reuses the same key and Stripe never charges twice. A success is recorded through the normal invoice payment (method card, reference the PaymentIntent id). A decline, a card needing authentication or a Stripe outage leaves the invoice unpaid and the usual reminders and the move to `past_due` apply. Retries run while the subscription is active; Stripe replays a recorded decline for 24 hours rather than charging again.
+
+Stripe tells the server about payments that settle later at the org's own URL, shown in Admin > Webhooks: `/api/webhooks/<orgId>/stripe`. Add the endpoint in the Stripe dashboard with these events (besides the card-reader ones already in use):
+
+- `payment_intent.succeeded`: a renewal payment the job did not record (it crashed, or the payment was still processing) is recorded once.
+- `invoice.payment_failed`: logged only; dunning follows our own invoices.
+
+Each event is claimed once per org on `webhook_events`, so a redelivery does nothing.
 
 ## Events
 

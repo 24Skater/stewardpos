@@ -120,9 +120,12 @@ describe('memberships across two orgs', () => {
     expect(await asA.changeSubscriptionStatus(b.sub.id, { from: ['active'], to: 'cancelled' })).toBeNull();
     expect(await asA.renewSubscription(renewal(b.sub.id, b.customerId))).toBeNull();
     expect(await asA.claimSubscriptionReminder(b.sub.id, 'x')).toBe(false);
+    expect(await asA.setSubscriptionCard(b.sub.id, { customerRef: 'cus_x', paymentMethodRef: 'pm_x' })).toBeNull();
 
     const { rows } = await h.query('SELECT status, last_reminder FROM subscriptions WHERE id = $1', [b.sub.id]);
     expect(rows[0]).toMatchObject({ status: 'active', last_reminder: null });
+    const card = await h.query('SELECT payment_mode, card_token_ref, stripe_customer_ref FROM subscriptions WHERE id = $1', [b.sub.id]);
+    expect(card.rows[0]).toMatchObject({ payment_mode: 'manual', card_token_ref: null, stripe_customer_ref: null });
     const plan = await h.query('SELECT name FROM membership_plans WHERE id = $1', [b.plan.id]);
     expect(plan.rows[0].name).toBe(`${mark} other`);
     const invoices = await h.query('SELECT 1 FROM invoices WHERE customer_id = $1', [b.customerId]);

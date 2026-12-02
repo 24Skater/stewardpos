@@ -49,6 +49,9 @@ export interface Subscription {
   nextRenewalAt: string;
   benefits: PlanBenefits;
   paymentMode: 'manual' | 'card';
+  /** Processor references only (`cus_...`, `pm_...`); never card data. */
+  cardCustomerRef: string | null;
+  cardPaymentMethodRef: string | null;
   lastReminder: string | null;
   /** The invoice of the newest renewal, and whether it is paid in full. */
   latestInvoiceId: string | null;
@@ -60,6 +63,12 @@ export interface NewSubscription {
   planId: string;
   /** The first period starts, and is billed, on this date. */
   startDate: string;
+}
+
+/** A null payment method returns the subscription to manual payment. */
+export interface SubscriptionCard {
+  customerRef: string | null;
+  paymentMethodRef: string | null;
 }
 
 export interface SubscriptionFilter {
@@ -104,7 +113,7 @@ export const PLAN_SELECT = `SELECT id, name, price_cents, "interval", CAST(benef
 export const SUBSCRIPTION_SELECT = `SELECT s.id, s.customer_id, c.name AS customer_name, c.email AS customer_email,
   c.phone AS customer_phone, s.plan_id, p.name AS plan_name, p.price_cents, p."interval", s.status,
   CAST(s.current_period_start AS TEXT) AS current_period_start, CAST(s.next_renewal_at AS TEXT) AS next_renewal_at,
-  CAST(p.benefits AS TEXT) AS benefits, s.payment_mode, s.last_reminder, r.invoice_id AS latest_invoice_id, (i.status = 'paid') AS latest_invoice_paid
+  CAST(p.benefits AS TEXT) AS benefits, s.payment_mode, s.stripe_customer_ref, s.card_token_ref, s.last_reminder, r.invoice_id AS latest_invoice_id, (i.status = 'paid') AS latest_invoice_paid
   FROM subscriptions s
   JOIN membership_plans p ON p.id = s.plan_id
   JOIN customers c ON c.id = s.customer_id
@@ -139,6 +148,8 @@ export function subscriptionFromRow(r: DbRow): Subscription {
     nextRenewalAt: String(r.next_renewal_at),
     benefits: JSON.parse(r.benefits),
     paymentMode: r.payment_mode,
+    cardCustomerRef: r.stripe_customer_ref ?? null,
+    cardPaymentMethodRef: r.card_token_ref ?? null,
     lastReminder: r.last_reminder ?? null,
     latestInvoiceId: r.latest_invoice_id ?? null,
     latestInvoicePaid: r.latest_invoice_paid === true || r.latest_invoice_paid === 1,

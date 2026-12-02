@@ -31,6 +31,7 @@ import {
   type NewSubscription,
   type RenewedSubscription,
   type Subscription,
+  type SubscriptionCard,
   type SubscriptionFilter,
   type SubscriptionRenewal,
   type SubscriptionStatusChange,
@@ -3207,6 +3208,23 @@ export class SQLiteAdapter {
       }));
       return { invoice, subscription };
     });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = this.db
+        .prepare(
+          `UPDATE subscriptions SET stripe_customer_ref = ?, card_token_ref = ?,
+             payment_mode = CASE WHEN ? IS NULL THEN 'manual' ELSE 'card' END
+           WHERE id = ? AND status <> 'cancelled'`
+        )
+        .run(card.customerRef, card.paymentMethodRef, card.paymentMethodRef, id);
+      return r.changes > 0 ? this.toSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
   }
 
   /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
