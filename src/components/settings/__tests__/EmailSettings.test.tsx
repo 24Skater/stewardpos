@@ -34,3 +34,12 @@ describe('EmailSettings', () => {
     expect(screen.getByLabelText('API key')).toHaveAttribute('type', 'password');
   });
 });
+
+describe('EmailSettings hosted own provider', () => {
+  it('marks From as required', async () => {
+    mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: false } });
+    render(<EmailSettings settings={withEmail({ provider: 'postmark', credentials: { apiKeyConfigured: true } })} onChange={vi.fn()} />);
+    expect(await screen.findByLabelText('From address (required)')).toBeInTheDocument();
+    expect((screen.getByLabelText('Server token') as HTMLInputElement).placeholder).toMatch(/Saved/);
+  });
+});

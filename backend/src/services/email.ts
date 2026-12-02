@@ -7,7 +7,9 @@ import { decryptCredentials } from './credentialCrypto';
 import { isHosted } from './platform/domain';
 import { hasAddon } from './platform/addons';
 import { currentOrgId } from './orgContext';
+import { assertPublicHost } from './ssrfGuard';
 import { sendViaMailgun, sendViaPostmark, sendViaSendgrid } from './emailTransports';
+import { HTTP_TIMEOUT_MS } from './emailTransports';
 import { ADDON_INACTIVE, NOT_SET_UP, bareAddress, capMessage, displayName, overDailyCap, type MailPurpose } from './tenantMail';
 
 /**
@@ -44,6 +46,8 @@ export interface EmailResult {
   status: EmailStatus;
   /** Why it failed, or how it was handled. Recorded, and shown to the caller. */
   detail: string;
+  /** What to show a person when `detail` could carry a server banner or hostname (connection errors). */
+  publicDetail?: string;
   /** The provider's id for the message, when it gave one. */
   messageId?: string;
 }
@@ -83,6 +87,18 @@ function envTarget(): EmailTarget {
  * touched the setting keeps using the environment, so upgrading changes nothing.
  * An explicit `off` is honoured: it is a choice, not an absence.
  */
+export const SMTP_HOST_REFUSED = 'That SMTP host is not allowed: it must resolve to a public address';
+
+/** True when every address the host resolves to is public. Run on save and again before every send. */
+export async function isPublicSmtpHost(host: string): Promise<boolean> {
+  try {
+    await assertPublicHost(host.trim().toLowerCase());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveTarget(settings: FeatureSettings | null, purpose: MailPurpose = 'tenant'): Promise<EmailTarget> {
   const hosted = isHosted();
   // Hosted: the platform's own mail uses the platform transport; an org's mail never falls back to it.
@@ -105,9 +121,13 @@ async function resolveTarget(settings: FeatureSettings | null, purpose: MailPurp
   const replyTo = hosted ? str((settings as { storeEmail?: unknown } | null)?.storeEmail) : undefined;
 
   if (provider === 'smtp') {
+    // Hosted: a tenant must not aim the server's SMTP client at loopback, the LAN or cloud metadata.
+    const host = str(c.host);
+    if (hosted && host && !(await isPublicSmtpHost(host))) return unavailable(SMTP_HOST_REFUSED);
     return {
       adapter: 'smtp',
       from,
+      replyTo,
       smtp: {
         host: str(c.host),
         port: c.port ? Number(c.port) : undefined,
@@ -118,7 +138,7 @@ async function resolveTarget(settings: FeatureSettings | null, purpose: MailPurp
     };
   }
   if (provider === 'resend') {
-    return { adapter: 'resend', from, resendApiKey: str(c.apiKey) };
+    return { adapter: 'resend', from, resendApiKey: str(c.apiKey), replyTo };
   }
   if (provider === 'sendgrid' || provider === 'mailgun' || provider === 'postmark') {
     return { adapter: provider, from, apiKey: str(c.apiKey), domain: str(c.domain), region: str(c.region), replyTo };
@@ -190,6 +210,7 @@ async function sendViaResend(target: EmailTarget, message: EmailMessage): Promis
 
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${target.resendApiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       from: target.from,
@@ -290,6 +311,7 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
     result = {
       status: 'failed',
       detail: error instanceof Error ? error.message : 'Unknown email failure',
+      publicDetail: 'The mail server could not be reached or refused the message',
     };
   }
   await recordAttempt(message, result, result.status === 'sent' ? via : undefined);

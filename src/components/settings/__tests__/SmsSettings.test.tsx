@@ -44,25 +44,20 @@ describe('SmsSettings', () => {
     });
   });
 
-  it('never shows a stored secret, and clearing the field keeps it', () => {
+  it('shows a saved secret as saved, never its value', () => {
     const onChange = vi.fn();
     render(
-      <SmsSettings settings={withSms({ provider: 'twilio', credentials: { authToken: 'enc:v1:abc' } })} onChange={onChange} />
+      <SmsSettings settings={withSms({ provider: 'twilio', credentials: { authTokenConfigured: true } })} onChange={onChange} />
     );
 
     const field = screen.getByLabelText('Auth token') as HTMLInputElement;
     expect(field.value).toBe('');
-    expect(field.placeholder).toMatch(/Stored/);
+    expect(field.placeholder).toMatch(/Saved/);
 
     fireEvent.change(field, { target: { value: 'new-token' } });
     expect(onChange).toHaveBeenLastCalledWith({
-      providers: { sms: { provider: 'twilio', credentials: { authToken: 'new-token' } } },
+      providers: { sms: { provider: 'twilio', credentials: { authTokenConfigured: true, authToken: 'new-token' } } },
     });
-
-    onChange.mockClear();
-    fireEvent.change(field, { target: { value: 'x' } });
-    fireEvent.change(field, { target: { value: '' } });
-    expect(onChange).toHaveBeenCalledTimes(1);
   });
 
   it('saves quiet hours next to the provider entry', () => {
@@ -121,5 +116,15 @@ describe('SmsSettings when hosted', () => {
     mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: false } });
     render(<SmsSettings settings={withSms({ provider: 'platform' })} onChange={vi.fn()} />);
     expect(await screen.findByTestId('sms-addon-state')).toHaveTextContent('Add it in your account');
+  });
+});
+
+describe('SmsSettings hosted gateway', () => {
+  it('shows a saved http provider as unset, with a note', async () => {
+    mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: false } });
+    render(<SmsSettings settings={withSms({ provider: 'http', credentials: {} })} onChange={vi.fn()} />);
+    const note = await screen.findByTestId('sms-addon-state');
+    expect(note).toHaveTextContent('HTTP gateway you saved earlier is not available');
+    expect(screen.queryByLabelText('Gateway URL')).not.toBeInTheDocument();
   });
 });

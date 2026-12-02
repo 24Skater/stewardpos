@@ -33,13 +33,13 @@ function platformSmsTarget(): SmsTarget {
 async function resolveTarget(settings: FeatureSettings | null, purpose: MailPurpose = 'tenant'): Promise<SmsTarget> {
   const entry = settings?.providers?.sms as { credentials?: Record<string, unknown> } | undefined;
   const provider = providerFor(settings, 'sms');
-  const own = { provider, credentials: decryptCredentials(entry?.credentials ?? {}) };
-  if (!isHosted()) return own;
+  const own = () => ({ provider, credentials: decryptCredentials(entry?.credentials ?? {}) });
+  if (!isHosted()) return own();
   if (purpose === 'platform') return platformSmsTarget();
   if (provider === 'platform') {
     return (await hasAddon(currentOrgId(), 'sms')) ? platformSmsTarget() : unavailableSms(ADDON_INACTIVE.sms);
   }
-  return provider === 'twilio' ? own : unavailableSms(NOT_SET_UP.sms);
+  return provider === 'twilio' ? own() : unavailableSms(NOT_SET_UP.sms);
 }
 
 export type SmsStatus = 'sent' | 'failed' | 'suppressed';

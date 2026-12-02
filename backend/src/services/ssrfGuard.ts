@@ -76,6 +76,11 @@ export async function assertSafeWebhookUrl(rawUrl: string, allowlist: string[]):
 
   if (url.protocol !== 'https:') throw new SsrfError('URL must use https');
 
+  await assertPublicHost(host);
+}
+
+/** Throws SsrfError unless every address `host` resolves to is public. Also guards hosted own-SMTP. */
+export async function assertPublicHost(host: string): Promise<void> {
   let addresses: string[];
   if (net.isIP(host)) {
     addresses = [host];

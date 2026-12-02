@@ -59,8 +59,8 @@ function currentEntry(settings: Settings): { provider: Provider; credentials: Cr
   return { provider: provider ?? 'off', credentials: credentials ?? {} };
 }
 
-/** Stored secrets arrive encrypted; they are never shown, and blank keeps them. */
-const isStoredSecret = (value: string | undefined) => Boolean(value?.startsWith('enc:v1:'));
+/** Saved secrets never reach the browser; the server sends a `<field>Configured` flag and a blank field keeps the saved value. */
+const isSaved = (credentials: Credentials, key: string) => Boolean((credentials as Record<string, unknown>)[`${key}Configured`]);
 
 /** Email provider choice, credentials, and a test send. */
 export default function EmailSettings({ settings, onChange }: EmailSettingsProps) {
@@ -77,7 +77,6 @@ export default function EmailSettings({ settings, onChange }: EmailSettingsProps
 
   const setField = (key: string, value: string) => {
     const next = { ...credentials };
-    if (value === '' && isStoredSecret(credentials[key])) return;
     next[key] = value;
     update({ credentials: next });
   };
@@ -140,13 +139,13 @@ export default function EmailSettings({ settings, onChange }: EmailSettingsProps
           <div className="grid gap-3 md:grid-cols-2">
             {FIELDS[provider].map(({ key, label, secret }) => (
               <div key={key} className="space-y-2">
-                <Label htmlFor={`email-${key}`}>{label}</Label>
+                <Label htmlFor={`email-${key}`}>{hosted && key === 'from' ? `${label} (required)` : label}</Label>
                 <Input
                   id={`email-${key}`}
                   type={secret ? 'password' : 'text'}
                   autoComplete="off"
-                  placeholder={isStoredSecret(credentials[key]) ? 'Stored - leave blank to keep' : ''}
-                  value={isStoredSecret(credentials[key]) ? '' : (credentials[key] ?? '')}
+                  placeholder={secret && isSaved(credentials, key) ? 'Saved - leave blank to keep' : ''}
+                  value={credentials[key] ?? ''}
                   onChange={(e) => setField(key, e.target.value)}
                 />
               </div>

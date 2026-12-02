@@ -2,6 +2,9 @@ import type { EmailAttachment, EmailMessage, EmailResult } from './email';
 
 /** Plain-HTTPS transports for the shop's own SendGrid, Mailgun or Postmark account. No SDKs. */
 
+/** A hung provider must not hold a request or job open. */
+export const HTTP_TIMEOUT_MS = 10_000;
+
 interface ApiTarget {
   from: string;
   replyTo?: string;
@@ -23,6 +26,7 @@ export async function sendViaSendgrid(t: ApiTarget, m: EmailMessage): Promise<Em
   if (!t.apiKey) return { status: 'failed', detail: 'SendGrid is selected but no API key is set' };
   const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
     method: 'POST',
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${t.apiKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       personalizations: [{ to: [{ email: m.to }] }],
@@ -44,6 +48,7 @@ export async function sendViaPostmark(t: ApiTarget, m: EmailMessage): Promise<Em
   if (!t.apiKey) return { status: 'failed', detail: 'Postmark is selected but no server token is set' };
   const res = await fetch('https://api.postmarkapp.com/email', {
     method: 'POST',
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { 'X-Postmark-Server-Token': t.apiKey, 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
       From: t.from,
@@ -77,6 +82,7 @@ export async function sendViaMailgun(t: ApiTarget, m: EmailMessage): Promise<Ema
   const host = t.region === 'eu' ? 'api.eu.mailgun.net' : 'api.mailgun.net';
   const res = await fetch(`https://${host}/v3/${encodeURIComponent(t.domain)}/messages`, {
     method: 'POST',
+    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     headers: { Authorization: `Basic ${Buffer.from(`api:${t.apiKey}`).toString('base64')}` },
     body: form,
   });

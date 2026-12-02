@@ -3,9 +3,10 @@ import { PRODUCT, platformClient } from './entitlements';
 export type Addon = 'email' | 'sms';
 
 /**
- * Whether the console says this org bought `addon`. Unlike the subscription check this fails closed:
- * with no console, no cached entitlement, or no `addons` field, the answer is no, so platform mail is
- * never sent for an org that has not paid for it.
+ * Whether the console says this org bought `addon`. Unlike the subscription check this fails closed
+ * when there is no cache: with no console, no cached entitlement, or no `addons` field, the answer is no.
+ * With a cached entitlement the client's 24h fail-open window applies, so a console outage does not
+ * suddenly stop mail for an org that has the add-on.
  */
 export async function hasAddon(orgId: string, addon: Addon): Promise<boolean> {
   const platform = platformClient();

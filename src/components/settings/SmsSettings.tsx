@@ -47,14 +47,17 @@ function currentEntry(settings: Settings): { provider: Provider; credentials: Cr
   return { provider: provider ?? 'off', credentials: credentials ?? {} };
 }
 
-/** Stored secrets arrive encrypted; they are never shown, and blank keeps them. */
-const isStoredSecret = (value: string | undefined) => Boolean(value?.startsWith('enc:v1:'));
+/** Saved secrets never reach the browser; the server sends a `<field>Configured` flag and a blank field keeps the saved value. */
+const isSaved = (credentials: Credentials, key: string) => Boolean((credentials as Record<string, unknown>)[`${key}Configured`]);
 
 /** SMS provider choice, credentials, quiet hours, and a test send. */
 export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
   const { toast } = useToast();
-  const { provider, credentials } = currentEntry(settings);
+  const { provider: savedProvider, credentials } = currentEntry(settings);
   const { hosted, addons } = useMailStatus();
+  // A hosted org cannot use the HTTP gateway (standalone only); show it as unset rather than as a working choice.
+  const gatewayRetired = hosted && savedProvider === 'http';
+  const provider: Provider = gatewayRetired ? 'off' : savedProvider;
   const quiet = (settings.providers?.smsQuietHours ?? {}) as QuietHours;
   const [testTo, setTestTo] = useState('');
   const [testing, setTesting] = useState(false);
@@ -65,7 +68,6 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
   };
 
   const setField = (key: string, value: string) => {
-    if (value === '' && isStoredSecret(credentials[key])) return;
     update({ credentials: { ...credentials, [key]: value } });
   };
 
@@ -120,6 +122,7 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
           <p className="text-sm text-muted-foreground" data-testid="sms-addon-state">
             {addons.sms ? 'Platform SMS: Included in your plan.' : 'Platform SMS: Add it in your account.'}
             {provider === 'off' && ' SMS is not set up for this organization, so nothing is sent.'}
+            {gatewayRetired && ' The HTTP gateway you saved earlier is not available on hosted plans; pick the add-on or your own Twilio account.'}
             {provider === 'platform' && !addons.sms && ' Nothing is sent until the add-on is active.'}
           </p>
         )}
@@ -133,8 +136,8 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
                   id={`sms-${key}`}
                   type={secret ? 'password' : 'text'}
                   autoComplete="off"
-                  placeholder={isStoredSecret(credentials[key]) ? 'Stored - leave blank to keep' : ''}
-                  value={isStoredSecret(credentials[key]) ? '' : (credentials[key] ?? '')}
+                  placeholder={secret && isSaved(credentials, key) ? 'Saved - leave blank to keep' : ''}
+                  value={credentials[key] ?? ''}
                   onChange={(e) => setField(key, e.target.value)}
                 />
               </div>
