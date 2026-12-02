@@ -121,6 +121,7 @@ export function buildPayments(
   amountDue: number,
   gift?: AppliedGiftCard | null,
   giftApplied = 0,
+  membershipApplied = 0,
 ): PaymentRequest[] | undefined {
   const payments: PaymentRequest[] = [];
   if (credit && creditApplied > 0) {
@@ -129,6 +130,10 @@ export function buildPayments(
   // The code travels in the request only; the server swaps it for the card id before storing.
   if (gift && giftApplied > 0) {
     payments.push({ method: 'gift_card', amount: giftApplied, reference: gift.code });
+  }
+  // The server binds this to the customer's active subscription; no reference is sent.
+  if (membershipApplied > 0) {
+    payments.push({ method: 'membership_credit', amount: membershipApplied });
   }
   if (payments.length === 0) return undefined;
 
@@ -159,6 +164,11 @@ export interface AppliedGiftCard {
 export function giftCardAppliedTo(owed: number, gift: AppliedGiftCard | null | undefined): number {
   if (!gift) return 0;
   return Math.min(gift.balanceCents, Math.max(Math.round(owed * 100), 0)) / 100;
+}
+
+/** How much of what is still owed (dollars) the member's prepaid credit (cents) can cover. */
+export function membershipCreditAppliedTo(owed: number, creditCents: number): number {
+  return Math.min(Math.max(creditCents, 0), Math.max(Math.round(owed * 100), 0)) / 100;
 }
 
 /**

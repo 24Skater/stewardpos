@@ -428,7 +428,7 @@ export interface QuotedCart {
   loyaltyRedemption?: { customerId: string; points: number; discountCents: number } | null;
 }
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit';
 
 /** Where an inbound pickup order is in its life; null on a register sale. */
 export type FulfillmentStatus =
