@@ -127,6 +127,7 @@ export type {
   MessageTemplate,
   TemplateChannel,
   TemplatePreview,
+  MailStatus,
 } from './admin';
 export type { AssumedTillSession, TillSession } from './auth';
 export type {

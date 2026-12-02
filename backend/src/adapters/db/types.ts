@@ -173,6 +173,8 @@ export interface MessageLogEntry {
   status: 'sent' | 'failed' | 'logged' | 'suppressed';
   providerMessageId?: string;
   error?: string;
+  /** 'platform' when sent through the platform add-on; counts toward the daily cap. */
+  via?: 'platform';
 }
 
 export interface MessageTemplateRow {

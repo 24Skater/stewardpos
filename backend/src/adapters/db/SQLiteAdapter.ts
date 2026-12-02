@@ -5395,8 +5395,8 @@ export class SQLiteAdapter {
   async createMessageLog(entry: MessageLogEntry): Promise<void> {
     try {
       this.db.prepare(
-        `INSERT INTO message_log (id, channel, template, recipient, status, provider_message_id, error, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO message_log (id, channel, template, recipient, status, provider_message_id, error, created_at, via)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         crypto.randomUUID(),
         entry.channel,
@@ -5405,11 +5405,24 @@ export class SQLiteAdapter {
         entry.status,
         entry.providerMessageId ?? null,
         entry.error ?? null,
-        Date.now()
+        Date.now(),
+        entry.via ?? null
       );
     } catch (error) {
       logger.error('Error writing message log:', error);
       throw new DatabaseError('Failed to write message log');
+    }
+  }
+
+  async countPlatformMessagesSince(channel: 'email' | 'sms', since: Date): Promise<number> {
+    try {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM message_log WHERE channel = ? AND via = 'platform' AND status = 'sent' AND created_at >= ?`)
+        .get(channel, since.getTime()) as { n: number };
+      return row.n;
+    } catch (error) {
+      logger.error('Error counting platform messages:', error);
+      throw new DatabaseError('Failed to count platform messages');
     }
   }
 

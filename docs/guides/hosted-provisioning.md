@@ -11,7 +11,12 @@ own server? Skip this page: leave every variable below unset and nothing changes
 | `PLATFORM_SERVICE_TOKEN` | This app's token, `stw_svc_pos_` plus a secret of at least 32 characters. The console holds the same value as `SERVICE_TOKEN_POS`. |
 | `PLATFORM_CONSOLE_URL` | The console's base URL, for subscription checks. |
 | `TRUST_PROXY` | The number of proxy hops in front of the app (1 behind the platform proxy). Required when hosted: at 0 the app refuses to start, because every tenant would share one rate-limit and gift-card lockout bucket keyed on the proxy's IP. Set it to exactly the real hop count: a higher value lets a client spoof its address through `X-Forwarded-For`. Only a whole number is accepted. The per-IP limits are login, pairing, gift-card lookup and the global limiter; the register, display, API-key and time-clock limiters key on the credential, which is already per tenant. |
-| `EMAIL_ADAPTER` | `smtp` or `resend`. Provisioning emails the new administrator a temporary password. |
+| `EMAIL_ADAPTER` | `smtp` or `resend`. Provisioning emails the new administrator a temporary password, always through this platform transport (`EMAIL_FROM` is the fixed platform From). |
+| `PLATFORM_EMAIL_DAILY_CAP` | Optional. Most platform-add-on emails one shop may send per UTC day (default 200). |
+| `PLATFORM_SMS_DAILY_CAP` | Optional. The same for platform-add-on texts (default 100). |
+| `PLATFORM_TWILIO_ACCOUNT_SID`, `PLATFORM_TWILIO_AUTH_TOKEN`, `PLATFORM_TWILIO_FROM` | Optional. The platform's Twilio account, used only for shops with the SMS add-on. |
+
+A shop's own mail never uses the platform transport unless the shop has the add-on and chose it; see [email-sms.md](./email-sms.md#hosted-shops-platform-add-on-or-your-own-provider).
 
 Restart the backend. `POST /api/internal/provision` now accepts the console's call and creates an
 organization with its roles, settings and first administrator. The legacy `/api/webhooks/<provider>` URL answers 404 when hosted; each shop uses `/api/webhooks/<orgId>/<provider>`.

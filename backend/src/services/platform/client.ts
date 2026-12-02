@@ -17,6 +17,8 @@ export type EntitlementState = (typeof ENTITLEMENT_STATES)[number];
 export interface Entitlement {
   state: EntitlementState;
   limits: Record<string, unknown>;
+  /** Paid add-ons, e.g. ['email','sms']. Absent until the console sends it (T-55). */
+  addons?: unknown;
   /** Epoch seconds, or null when the entitlement has no deadline. */
   expiresAt: number | null;
 }
@@ -106,6 +108,13 @@ export class PlatformClient {
       throw new PlatformUnavailableError(orgId);
     }
     return entry.entitlements[product]?.state;
+  }
+
+  /** Add-ons on one product's entitlement; empty when the console sends none or the product lacks write access. */
+  async getAddons(orgId: string, product: string): Promise<string[]> {
+    const entitlement = (await this.getEntry(orgId)).entitlements[product];
+    if (!entitlement || !canWrite(entitlement.state) || !Array.isArray(entitlement.addons)) return [];
+    return entitlement.addons.filter((a): a is string => typeof a === 'string');
   }
 
   private async getEntry(orgId: string): Promise<CacheEntry> {

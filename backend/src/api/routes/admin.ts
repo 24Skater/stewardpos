@@ -34,6 +34,8 @@ import { sendEmail } from '../../services/email';
 import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/templates';
 import { phoneSchema } from '../../utils/phone';
 import { sendSms } from '../../services/sms';
+import { hasAddon } from '../../services/platform/addons';
+import { isHosted } from '../../services/platform/domain';
 import componentsRoutes from './components';
 import membershipsRoutes from './memberships';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
@@ -861,6 +863,17 @@ router.put('/settings', requirePermission('settings', 'write'), async (req: Auth
 });
 
 // ===== Email =====
+
+/** GET /api/admin/mail-status - whether this is a hosted org and which add-ons the console says it has. */
+router.get('/mail-status', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const orgId = currentOrgId();
+    const [email, sms] = await Promise.all([hasAddon(orgId, 'email'), hasAddon(orgId, 'sms')]);
+    res.json({ success: true, data: { hosted: isHosted(), addons: { email, sms } } });
+  } catch (error) {
+    next(error);
+  }
+});
 
 const emailTestSchema = z.object({ to: z.string().email() });
 

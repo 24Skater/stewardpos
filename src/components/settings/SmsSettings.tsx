@@ -8,8 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { adminApi, type Settings } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
+import { useMailStatus } from './useMailStatus';
 
-type Provider = 'off' | 'twilio' | 'http';
+type Provider = 'off' | 'platform' | 'twilio' | 'http';
 type Credentials = Record<string, string>;
 interface QuietHours {
   start?: string;
@@ -27,7 +28,7 @@ interface Field {
   secret?: boolean;
 }
 
-const FIELDS: Record<Exclude<Provider, 'off'>, Field[]> = {
+const FIELDS: Record<Exclude<Provider, 'off' | 'platform'>, Field[]> = {
   twilio: [
     { key: 'accountSid', label: 'Account SID' },
     { key: 'authToken', label: 'Auth token', secret: true },
@@ -53,6 +54,7 @@ const isStoredSecret = (value: string | undefined) => Boolean(value?.startsWith(
 export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
   const { toast } = useToast();
   const { provider, credentials } = currentEntry(settings);
+  const { hosted, addons } = useMailStatus();
   const quiet = (settings.providers?.smsQuietHours ?? {}) as QuietHours;
   const [testTo, setTestTo] = useState('');
   const [testing, setTesting] = useState(false);
@@ -106,14 +108,23 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="off">Off</SelectItem>
-              <SelectItem value="twilio">Twilio</SelectItem>
-              <SelectItem value="http">HTTP gateway</SelectItem>
+              <SelectItem value="off">{hosted ? 'Not set up' : 'Off'}</SelectItem>
+              {hosted && <SelectItem value="platform">Platform add-on</SelectItem>}
+              <SelectItem value="twilio">{hosted ? 'My own Twilio account' : 'Twilio'}</SelectItem>
+              {!hosted && <SelectItem value="http">HTTP gateway</SelectItem>}
             </SelectContent>
           </Select>
         </div>
 
-        {provider !== 'off' && (
+        {hosted && (
+          <p className="text-sm text-muted-foreground" data-testid="sms-addon-state">
+            {addons.sms ? 'Platform SMS: Included in your plan.' : 'Platform SMS: Add it in your account.'}
+            {provider === 'off' && ' SMS is not set up for this organization, so nothing is sent.'}
+            {provider === 'platform' && !addons.sms && ' Nothing is sent until the add-on is active.'}
+          </p>
+        )}
+
+        {provider !== 'off' && provider !== 'platform' && (
           <div className="grid gap-3 md:grid-cols-2">
             {FIELDS[provider].map(({ key, label, secret }) => (
               <div key={key} className="space-y-2">

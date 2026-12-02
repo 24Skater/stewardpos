@@ -6,7 +6,8 @@ import type { Settings } from '@/lib/api';
 
 const smsTest = vi.fn();
 const toast = vi.fn();
-vi.mock('@/lib/api', () => ({ adminApi: { sms: { test: smsTest } } }));
+const mailStatus = vi.fn();
+vi.mock('@/lib/api', () => ({ adminApi: { sms: { test: smsTest }, mail: { status: mailStatus } } }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast, dismiss: vi.fn(), toasts: [] }) }));
 
 const { default: SmsSettings } = await import('../SmsSettings');
@@ -16,6 +17,7 @@ const withSms = (sms: unknown, extra: Record<string, unknown> = {}) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mailStatus.mockResolvedValue({ hosted: false, addons: { email: false, sms: false } });
 });
 
 describe('SmsSettings', () => {
@@ -103,5 +105,21 @@ describe('SmsSettings', () => {
     await waitFor(() =>
       expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Test text failed', variant: 'destructive' }))
     );
+  });
+});
+
+describe('SmsSettings when hosted', () => {
+  it('says SMS is not set up and shows the add-on state', async () => {
+    mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: true } });
+    render(<SmsSettings settings={{} as Settings} onChange={vi.fn()} />);
+    const note = await screen.findByTestId('sms-addon-state');
+    expect(note).toHaveTextContent('Included in your plan');
+    expect(note).toHaveTextContent('SMS is not set up for this organization');
+  });
+
+  it('prompts to add the add-on when the console does not report it', async () => {
+    mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: false } });
+    render(<SmsSettings settings={withSms({ provider: 'platform' })} onChange={vi.fn()} />);
+    expect(await screen.findByTestId('sms-addon-state')).toHaveTextContent('Add it in your account');
   });
 });

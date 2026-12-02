@@ -20,10 +20,11 @@ const CAN_RECEIVE: PurchaseOrderStatus[] = ['sent', 'partly_received'];
 
 const lineName = (l: PurchaseOrderLine) => `${l.productName ?? 'Unknown product'}${l.sku ? ` (${l.sku})` : ''}`;
 
-function emailMessage(status: string): string {
+function emailMessage(status: string, detail?: string): string {
   if (status === 'sent') return 'The purchase order was emailed to the vendor.';
   if (status === 'logged') return 'Email is not configured (written to the server log only); nothing was sent.';
   if (status === 'suppressed') return 'The purchase order email template is switched off; nothing was sent.';
+  if (status === 'failed' && detail) return `${detail}; nothing was sent.`;
   return `The email was not sent (${status.replace(/_/g, ' ')}).`;
 }
 
@@ -64,7 +65,7 @@ export default function PurchaseOrderDialog({ id, onClose }: { id: string; onClo
       URL.revokeObjectURL(url);
     }, 'The PDF could not be downloaded');
 
-  const email = () => run(async () => emailMessage((await purchaseOrdersApi.email(id)).emailStatus), 'The email could not be sent');
+  const email = () => run(async () => { const r = await purchaseOrdersApi.email(id); return emailMessage(r.emailStatus, r.emailDetail); }, 'The email could not be sent');
 
   const submitReceive = () => {
     const lines = Object.entries(qtys)
