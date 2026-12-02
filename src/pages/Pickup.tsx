@@ -45,6 +45,11 @@ export default function Pickup() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [cardAvailable, setCardAvailable] = useState(false);
+
+  useEffect(() => {
+    pickupApi.cardTerminal().then((r) => setCardAvailable(r.available), () => setCardAvailable(false));
+  }, []);
 
   const load = useCallback(async (q: string) => {
     setLoading(true);
@@ -162,6 +167,7 @@ export default function Pickup() {
             {payingId === order.id && !order.paid && (
               <PickupPayForm
                 order={order}
+                cardAvailable={cardAvailable}
                 onPaid={() => {
                   setPayingId(null);
                   void load(query);
