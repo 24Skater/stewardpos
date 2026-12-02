@@ -93,9 +93,18 @@ export class PlatformClient {
     this.onWarning = options.onWarning ?? (() => undefined);
   }
 
-  /** The effective state of one product for one org. Throws only when the console is down and nothing is cached. */
-  async getState(orgId: string, product: string): Promise<EntitlementState | undefined> {
+  /** The effective state of one product for one org. Throws only when the console is down and nothing is cached (or, with `maxStaleMs`, nothing fresh enough). */
+  async getState(
+    orgId: string,
+    product: string,
+    { maxStaleMs }: { maxStaleMs?: number } = {},
+  ): Promise<EntitlementState | undefined> {
     const entry = await this.getEntry(orgId);
+    // For callers that cannot ride out an outage on the 24h fail-open window (billing jobs): an answer older than
+    // this, served only because the console is unreachable, counts as unavailable.
+    if (maxStaleMs !== undefined && this.now() - entry.fetchedAt >= maxStaleMs) {
+      throw new PlatformUnavailableError(orgId);
+    }
     return entry.entitlements[product]?.state;
   }
 

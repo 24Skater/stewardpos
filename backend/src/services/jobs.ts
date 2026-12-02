@@ -1,7 +1,8 @@
 import logger from '../utils/logger';
 import db from './database';
 import { runWithOrg } from './orgContext';
-import { checkEntitlement, platformClient } from './platform/entitlements';
+import { canWrite } from './platform/client';
+import { PRODUCT, platformClient } from './platform/entitlements';
 import { listOrgIds } from './systemDb';
 
 /**
@@ -32,15 +33,19 @@ export interface ForEachOrgOptions {
   requires?: 'any' | 'active';
 }
 
+/** How old a cached entitlement may be, during a console outage, and still let a job bill or post. */
+const JOB_MAX_STALE_MS = 15 * 60 * 1000;
+
 /**
- * True when the org may be billed or posted for. Unlike request gating, an unreachable console with nothing
- * cached means NO: a delayed run is cheap, billing a revoked org is not. Standalone installs owe no subscription.
+ * True when the org may be billed or posted for. Unlike request gating, an outage is not ridden out on the
+ * cache for 24h: an unreadable or too-stale entitlement throws, so the caller skips the org. A delayed run is
+ * cheap, billing a revoked org is not. Standalone installs owe no subscription.
  */
 async function isActive(orgId: string): Promise<boolean> {
-  if (!platformClient()) return true;
-  const decision = await checkEntitlement(orgId, true);
-  // state null while hosted is checkEntitlement failing open on an outage.
-  return decision.allow && decision.state !== null;
+  const platform = platformClient();
+  if (!platform) return true;
+  const state = await platform.getState(orgId, PRODUCT, { maxStaleMs: JOB_MAX_STALE_MS });
+  return canWrite(state);
 }
 
 /**
