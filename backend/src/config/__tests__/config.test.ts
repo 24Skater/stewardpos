@@ -220,3 +220,47 @@ describe('adapters', () => {
     await expect(loadConfig({ JWT_SECRET: GOOD_SECRET, DB_ADAPTER: 'mysql' })).rejects.toThrow();
   });
 });
+
+describe('trustProxy when hosted', () => {
+  const HOSTED = {
+    ...POSTGRES,
+    ...ROLES,
+    PLATFORM_ROOT_DOMAIN: 'example.test',
+    PLATFORM_CONSOLE_URL: 'https://console.example.test',
+    PLATFORM_SERVICE_TOKEN: `stw_svc_pos_${'a'.repeat(32)}`,
+  };
+
+  it('refuses to start with TRUST_PROXY 0 or unset, naming the variable and the reason', async () => {
+    await expect(loadConfig({ ...HOSTED, TRUST_PROXY: '0' })).rejects.toThrow(/process.exit/);
+    await expect(loadConfig({ ...HOSTED, TRUST_PROXY: undefined })).rejects.toThrow(/process.exit/);
+
+    const printed = vi.mocked(console.error).mock.calls.flat().join(' ');
+    expect(printed).toMatch(/TRUST_PROXY must be set.*shares one rate-limit and gift-card lockout bucket/);
+  });
+
+  it('starts with TRUST_PROXY 1', async () => {
+    const config = await loadConfig({ ...HOSTED, TRUST_PROXY: '1' });
+
+    expect(config.trustProxy).toBe(1);
+  });
+
+  it('leaves a standalone install with TRUST_PROXY 0 alone', async () => {
+    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET, TRUST_PROXY: '0' });
+
+    expect(config.trustProxy).toBe(0);
+  });
+});
+
+describe('trustProxy format', () => {
+  it.each(['true', 'loopback', '2abc', '1,10.0.0.0/8'])('refuses %s', async (value) => {
+    await expect(loadConfig({ JWT_SECRET: GOOD_SECRET, TRUST_PROXY: value })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toMatch(/TRUST_PROXY must be a whole number/);
+  });
+
+  it('refuses TRUST_PROXY 0 when only PLATFORM_CONSOLE_URL is set', async () => {
+    await expect(
+      loadConfig({ ...POSTGRES, ...ROLES, PLATFORM_CONSOLE_URL: 'https://console.example.test', TRUST_PROXY: '0' })
+    ).rejects.toThrow(/process.exit/);
+  });
+});
