@@ -18,9 +18,10 @@ Foundations first, as hinted. Changes: T-08 (ReceiptDialog fakes "sent") goes fi
 9. Customer display: T-32
 10. Pickup and kitchen: T-33 -> {T-34, T-35}
 11. Memberships: T-36 -> {T-37, T-38}
-12. Accounting: T-39 -> T-40
+12. Accounting: T-39 -> {T-40, T-67}
 13. Offline: T-41 -> T-42 -> T-43
-14. Tenancy follow-ups (after T-51 and T-52 merge): {T-53, T-54, T-57} -> T-55 -> T-56. T-57 goes before T-36, T-38 and T-40.
+14. Tenancy follow-ups (after T-51 and T-52 merge): {T-53, T-54, T-57, T-58} -> T-55 -> T-56 -> T-62 -> T-63. T-57 goes before T-36, T-38 and T-40.
+15. Owner-decision follow-ups (run alongside 12-14): {T-59, T-60, T-64, T-65, T-66} -> T-61
 
 ## Tasks
 
@@ -76,9 +77,19 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-46 | Money to cents: quotes, discounts, archive | sonnet | M | T-44 | Y |
 | T-53 | Display stream cap and access re-check | sonnet | S | T-52 | Y |
 | T-54 | Hosted guards: TRUST_PROXY, legacy webhook path | sonnet | S | T-51, T-52 | Y |
-| T-55 | Tenant mail when hosted (owner decision first) | sonnet | M | T-52 | Y |
+| T-55 | Tenant email and SMS when hosted: add-on or own provider | sonnet | M | T-52 | Y |
 | T-56 | First admin by one-time invite link | sonnet | M | T-52, T-55 | Y |
 | T-57 | Jobs honour the org's entitlement | sonnet | S | T-52 | Y |
+| T-58 | Entitlement grace from the last sync | sonnet | S | T-52, T-57 | Y |
+| T-59 | Harden customer data in outbound webhooks | sonnet | M | T-35 | Y |
+| T-60 | Card payment at pickup | sonnet | M | T-34 | Y |
+| T-61 | Cancel and refund pickup orders | sonnet | M | T-34, T-60 | Y |
+| T-62 | One person, several organizations (design first) | opus, sonnet | L | T-56 | Y |
+| T-63 | Portfolio dashboard across organizations | sonnet | M | T-62 | Y |
+| T-64 | Card on file form for memberships | sonnet | M | T-38 | Y |
+| T-65 | Membership credit at the register | sonnet | S | T-37 | Y |
+| T-66 | Returns give back membership benefits | sonnet | M | T-37 | Y |
+| T-67 | Accounting import formats (QBO, IIF, Xero) | sonnet | M | T-39 | Y |
 
 ## Multi-tenancy impact on v1.1
 
@@ -94,7 +105,7 @@ Rules 1-6: STANDARDS 4-17, T-01; cents everywhere: T-44 to T-46. Integration rul
 
 ## Later (Not now)
 
-Tip pooling and payout; Xero, QuickBooks Desktop, bill sync; combos, bundles, weight-priced items; public pay links; Square Loyalty adapter; storefronts; display ad playlists; kitchen screen.
+Tip pooling and payout; live Xero and QuickBooks Desktop sync (file imports are T-67), bill sync; combos, bundles, weight-priced items; public pay links; Square Loyalty adapter; storefronts; display ad playlists; kitchen screen.
 
 ## PROPOSED (no tasks, nothing started)
 
@@ -116,3 +127,15 @@ Tip pooling and payout; Xero, QuickBooks Desktop, bill sync; combos, bundles, we
 3. Display tips: the display may send a tip choice only when tips are on and it was paired as a touch screen (T-32).
 4. Server PDFs: `pdfkit` is allowed in the backend (T-25, T-31).
 5. RLS takes the next free migration number when it lands. The multi-tenancy plan (T-47 to T-52) is [RLS.md](./RLS.md); v1.1 paused after T-32 until T-50 merged. That happened, and T-33 to T-35 have landed since. Phases 11-13 start once the tenancy follow-ups their tasks list are in.
+6. Hosted email (T-55): each shop picks the platform email add-on (monthly fee, billed by the console, flag on the entitlement) or its own provider (SMTP, SendGrid, Mailgun, Postmark). With neither, email is unavailable, never sent through the platform. Platform email has a daily cap per shop.
+7. Hosted SMS (T-55): the same as email, a platform add-on or the shop's own Twilio account.
+8. Console outage (T-58): access follows the last successful sync. A shop in good standing keeps working until the end of the period it has paid for, then a 14-day grace, then read-only until a sync succeeds. A successful sync always wins.
+9. `order.created` keeps the customer's email, phone and card fields, hardened: card brand and last 4 only, a per-endpoint contact-data switch, https for contact data when hosted, signed with a timestamp, no payloads in logs (T-59).
+10. Card payment at pickup is allowed (T-60).
+11. Pickup cancel and refund is its own task (T-61).
+12. One person may belong to several organizations (a volunteer who helps plant churches), switch between them, and see them together on a portfolio dashboard, then click in to manage each one (T-62, T-63). This lifts the T-56 "email is global" limit.
+13. Memberships get a Stripe card form in the app (T-64).
+14. The register gets a membership credit button (T-65).
+15. Returns give back free-item usage and membership credit (T-66).
+16. QuickBooks: each shop connects its own Intuit app tied to its own QuickBooks company. A guided screen takes the keys, shows the redirect URI, then tests, connects and pre-fills the mapping; a how-to guide covers the Intuit steps (T-40).
+17. Accounting exports include files that import into QuickBooks Online, QuickBooks Desktop (IIF) and Xero, with import guides (T-67).
