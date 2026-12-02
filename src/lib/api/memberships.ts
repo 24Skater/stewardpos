@@ -47,6 +47,8 @@ export interface Subscription {
   currentPeriodStart: string;
   nextRenewalAt: string;
   paymentMode: 'manual' | 'card';
+  /** A card is kept for automatic renewals; the card itself is only at Stripe. */
+  cardOnFile: boolean;
   latestInvoiceId: string | null;
   latestInvoicePaid: boolean;
 }
@@ -78,4 +80,8 @@ export const membershipsApi = {
   enrol: (body: EnrolRequest) => apiClient.post<Subscription>(`${base}/subscriptions`, body),
   act: (id: string, action: SubscriptionAction) => apiClient.post<Subscription>(`${base}/subscriptions/${id}/${action}`),
   pay: (id: string, body: MembershipPaymentRequest) => apiClient.post<Subscription>(`${base}/subscriptions/${id}/payments`, body),
+  beginCardSetup: (id: string) => apiClient.post<{ clientSecret: string }>(`${base}/subscriptions/${id}/card/setup`),
+  /** `setupToken` is the confirmed SetupIntent id (`seti_...`). */
+  saveCard: (id: string, setupToken: string) => apiClient.post<Subscription>(`${base}/subscriptions/${id}/card`, { setupToken }),
+  removeCard: (id: string) => apiClient.delete<Subscription>(`${base}/subscriptions/${id}/card`),
 };

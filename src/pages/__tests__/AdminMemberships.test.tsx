@@ -9,7 +9,8 @@ const membershipsApi = {
 };
 const customersApi = { list: vi.fn() };
 const productsApi = { list: vi.fn() };
-vi.mock('@/lib/api', () => ({ membershipsApi, customersApi, productsApi, invoicesApi: {} }));
+const adminApi = { settings: { get: vi.fn().mockResolvedValue({}) } };
+vi.mock('@/lib/api', () => ({ membershipsApi, customersApi, productsApi, adminApi, invoicesApi: {} }));
 vi.mock('@/components/AdminLayout', () => ({
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));

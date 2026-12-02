@@ -8,13 +8,26 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import AdminLayout from '@/components/AdminLayout';
+import CardOnFileDialog from '@/components/admin/CardOnFileDialog';
 import {
   useEnrol,
   useMembershipPlans,
   useProducts,
   usePaySubscription,
+  useRemoveCard,
   useSavePlan,
+  useSettings,
   useSubscriptionAction,
   useSubscriptions,
 } from '@/hooks/queries';
@@ -248,8 +261,10 @@ function PayDialog({ subscription, onClose }: { subscription: Subscription; onCl
   );
 }
 
-function SubscriptionRow({ sub, onPay }: { sub: Subscription; onPay: (sub: Subscription) => void }) {
+function SubscriptionRow({ sub, onPay, onAddCard }: { sub: Subscription; onPay: (sub: Subscription) => void; onAddCard: ((sub: Subscription) => void) | null }) {
   const act = useSubscriptionAction();
+  const removeCard = useRemoveCard();
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const run = async (action: 'pause' | 'resume' | 'cancel') => {
     setFailure(null);
@@ -259,20 +274,42 @@ function SubscriptionRow({ sub, onPay }: { sub: Subscription; onPay: (sub: Subsc
       setFailure(getErrorMessage(err, 'That could not be done'));
     }
   };
+  const doRemoveCard = async () => {
+    setFailure(null);
+    try {
+      await removeCard.mutateAsync(sub.id);
+    } catch (err: unknown) {
+      setFailure(getErrorMessage(err, 'The card could not be removed'));
+    }
+  };
   const canPay = sub.latestInvoiceId !== null && !sub.latestInvoicePaid && sub.status !== 'cancelled';
 
   return (
     <TableRow>
       <TableCell className="font-medium">{sub.customerName}</TableCell>
       <TableCell>{`${sub.planName} (${money(sub.price)})`}</TableCell>
-      <TableCell><Badge variant={sub.status === 'past_due' ? 'destructive' : 'secondary'} className="capitalize">{label(sub.status)}</Badge></TableCell>
+      <TableCell><Badge variant={sub.status === 'past_due' ? 'destructive' : 'secondary'} className="capitalize">{label(sub.status)}</Badge>{sub.cardOnFile && <Badge variant="outline" className="ml-1">Card on file</Badge>}</TableCell>
       <TableCell>{sub.status === 'cancelled' ? '' : sub.nextRenewalAt}</TableCell>
       <TableCell className="space-x-1 whitespace-nowrap">
         {canPay && <Button size="sm" variant="outline" onClick={() => onPay(sub)} aria-label={`Record payment for ${sub.customerName}`}>Record payment</Button>}
         {sub.status === 'active' && <Button size="sm" variant="ghost" onClick={() => run('pause')} aria-label={`Pause ${sub.customerName}`}>Pause</Button>}
         {sub.status === 'paused' && <Button size="sm" variant="ghost" onClick={() => run('resume')} aria-label={`Resume ${sub.customerName}`}>Resume</Button>}
+        {sub.status !== 'cancelled' && !sub.cardOnFile && onAddCard && <Button size="sm" variant="outline" onClick={() => onAddCard(sub)} aria-label={`Add card for ${sub.customerName}`}>Add card</Button>}
+        {sub.cardOnFile && <Button size="sm" variant="ghost" onClick={() => setConfirmingRemove(true)} aria-label={`Remove card for ${sub.customerName}`}>Remove card</Button>}
         {sub.status !== 'cancelled' && <Button size="sm" variant="ghost" onClick={() => run('cancel')} aria-label={`Cancel ${sub.customerName}`}>Cancel</Button>}
         {failure && <span role="alert" className="text-sm text-destructive">{failure}</span>}
+        <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{`Remove the card for ${sub.customerName}?`}</AlertDialogTitle>
+              <AlertDialogDescription>Renewals stop being charged automatically; each renewal invoice is paid by hand again.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep card</AlertDialogCancel>
+              <AlertDialogAction onClick={doRemoveCard}>Confirm remove card</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </TableCell>
     </TableRow>
   );
@@ -284,6 +321,11 @@ export default function AdminMemberships() {
   const [editing, setEditing] = useState<MembershipPlan | null | undefined>(undefined);
   const [enrolling, setEnrolling] = useState(false);
   const [paying, setPaying] = useState<Subscription | null>(null);
+  const [addingCard, setAddingCard] = useState<Subscription | null>(null);
+  const settings = useSettings();
+  // Publishable keys are public; anything else here (a pasted secret key) must never reach Stripe.js.
+  const storedKey = settings.data?.config?.stripePublishableKey?.trim() ?? '';
+  const publishableKey = storedKey.startsWith('pk_') ? storedKey : '';
 
   return (
     <AdminLayout>
@@ -349,7 +391,7 @@ export default function AdminMemberships() {
                 {subscriptions.data?.length === 0 && (
                   <TableRow><TableCell colSpan={5} className="py-8 text-center text-muted-foreground">No members yet</TableCell></TableRow>
                 )}
-                {subscriptions.data?.map((s) => <SubscriptionRow key={s.id} sub={s} onPay={setPaying} />)}
+                {subscriptions.data?.map((s) => <SubscriptionRow key={s.id} sub={s} onPay={setPaying} onAddCard={publishableKey ? setAddingCard : null} />)}
               </TableBody>
             </Table>
           </CardContent>
@@ -358,6 +400,9 @@ export default function AdminMemberships() {
         {editing !== undefined && <PlanDialog plan={editing} onClose={() => setEditing(undefined)} />}
         {enrolling && <EnrolDialog plans={plans.data ?? []} onClose={() => setEnrolling(false)} />}
         {paying && <PayDialog subscription={paying} onClose={() => setPaying(null)} />}
+        {addingCard && publishableKey && (
+          <CardOnFileDialog subscriptionId={addingCard.id} customerName={addingCard.customerName} publishableKey={publishableKey} onClose={() => setAddingCard(null)} />
+        )}
       </div>
     </AdminLayout>
   );

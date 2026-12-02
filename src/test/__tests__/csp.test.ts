@@ -69,6 +69,12 @@ describe('Content-Security-Policy', () => {
     }
   });
 
+  it('lets the Stripe card form load its script, frames and API', () => {
+    expect(directive('script-src')).toContain('https://js.stripe.com');
+    expect(directive('frame-src')).toEqual(expect.arrayContaining(['https://js.stripe.com', 'https://hooks.stripe.com']));
+    expect(directive('connect-src')).toContain('https://api.stripe.com');
+  });
+
   it("does not allow inline script, because the build emits none", () => {
     // Vite emits a single `<script type="module" src=...>`. If that ever
     // changes, this test failing is the signal to add a nonce rather than to

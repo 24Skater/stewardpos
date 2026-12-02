@@ -705,6 +705,8 @@ export interface StoreConfig {
    * leave the stored keys untouched.
    */
   terminalCredentials?: TerminalCredentials;
+  /** Stripe publishable key (`pk_...`). Public by design, so unlike the secret key it is returned on read; the card form for memberships needs it. */
+  stripePublishableKey?: string;
   /** Read-only: whether any terminal credential is stored. */
   terminalCredentialsConfigured?: boolean;
   /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */

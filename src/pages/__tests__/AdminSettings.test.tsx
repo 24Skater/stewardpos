@@ -189,6 +189,21 @@ describe('AdminSettings — payments', () => {
     });
   });
 
+  it('saves the Stripe publishable key and refuses one that is not pk_', async () => {
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Payments');
+    await screen.findByText('Saved');
+    fireEvent.change(screen.getByLabelText('Publishable Key'), { target: { value: 'sk_live_oops' } });
+    save();
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ description: 'The Stripe publishable key must start with pk_' })));
+    expect(adminApi.settings.update).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Publishable Key'), { target: { value: 'pk_test_1' } });
+    save();
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
+    expect(sentPayload().config.stripePublishableKey).toBe('pk_test_1');
+  });
+
   it.each([
     ['square', ['Access Token', 'Location ID', 'Device ID'], { squareAccessToken: 'v0', squareLocationId: 'v1', squareDeviceId: 'v2' }],
     ['clover', ['API Token', 'Merchant ID', 'Device ID'], { cloverApiToken: 'v0', cloverMerchantId: 'v1', cloverDeviceId: 'v2' }],
