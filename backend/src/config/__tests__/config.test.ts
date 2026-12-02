@@ -250,3 +250,17 @@ describe('trustProxy when hosted', () => {
     expect(config.trustProxy).toBe(0);
   });
 });
+
+describe('trustProxy format', () => {
+  it.each(['true', 'loopback', '2abc', '1,10.0.0.0/8'])('refuses %s', async (value) => {
+    await expect(loadConfig({ JWT_SECRET: GOOD_SECRET, TRUST_PROXY: value })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toMatch(/TRUST_PROXY must be a whole number/);
+  });
+
+  it('refuses TRUST_PROXY 0 when only PLATFORM_CONSOLE_URL is set', async () => {
+    await expect(
+      loadConfig({ ...POSTGRES, ...ROLES, PLATFORM_CONSOLE_URL: 'https://console.example.test', TRUST_PROXY: '0' })
+    ).rejects.toThrow(/process.exit/);
+  });
+});

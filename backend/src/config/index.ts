@@ -245,7 +245,7 @@ function buildConfig(): AppConfig {
       origin: process.env.CORS_ORIGIN || 'http://localhost:8080',
     },
 
-    trustProxy: parseInt(process.env.TRUST_PROXY || '0', 10),
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 
     rateLimit: {
       windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
@@ -297,6 +297,14 @@ function buildConfig(): AppConfig {
   };
 }
 
+/** A whole number of hops. Express also takes 'true', 'loopback' and subnet lists; none of those are supported here. */
+function parseTrustProxy(raw: string | undefined): number {
+  const value = (raw ?? '').trim();
+  if (value === '') return 0;
+  if (!/^\d+$/.test(value)) throw new Error(`TRUST_PROXY must be a whole number of proxy hops, got "${value}".`);
+  return Number(value);
+}
+
 // Validate and export configuration
 let config: AppConfig;
 
@@ -308,8 +316,9 @@ try {
   if (config.platform.rootDomain && config.database.adapter !== 'postgres') {
     throw new Error('PLATFORM_ROOT_DOMAIN needs DB_ADAPTER=postgres: SQLite is single-org and cannot host several tenants.');
   }
-  if (config.platform.rootDomain && config.trustProxy < 1) {
-    throw new Error('TRUST_PROXY must be set to the number of proxy hops (at least 1) when PLATFORM_ROOT_DOMAIN is set: at 0 every tenant shares one rate-limit and gift-card lockout bucket, keyed on the proxy IP.');
+  // Same condition as isHosted() in services/platform/domain.ts (not imported: it imports this module).
+  if ((config.platform.rootDomain?.trim() || config.platform.consoleUrl) && config.trustProxy < 1) {
+    throw new Error('TRUST_PROXY must be set to the number of proxy hops (at least 1) when hosted (PLATFORM_ROOT_DOMAIN or PLATFORM_CONSOLE_URL is set): at 0 every tenant shares one rate-limit and gift-card lockout bucket, keyed on the proxy IP.');
   }
 
   // After the shape is valid, before anything uses it: a production install must
