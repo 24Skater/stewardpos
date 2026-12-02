@@ -135,7 +135,7 @@ describe('enqueueEvent', () => {
     expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['loyalty.earned', 'loyalty.redeemed', 'timeclock.clocked_in', 'timeclock.clocked_out']));
     expect(Object.keys(EVENT_CATALOG)).toEqual(expect.arrayContaining(['purchase_order.sent', 'purchase_order.received']));
     expect(Object.keys(EVENT_CATALOG)).toContain('order.status_changed');
-    expect(Object.keys(EVENT_CATALOG)).toHaveLength(17);
+    expect(Object.keys(EVENT_CATALOG)).toHaveLength(20);
   });
 
   it('withOrderCreatedData adds the kitchen and store fields and keeps the order fields', () => {

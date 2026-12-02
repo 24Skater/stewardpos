@@ -18,6 +18,21 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planFromRow,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
   assertAction,
@@ -3025,7 +3040,12 @@ export class PostgresAdapter {
   }
 
   async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
-    return this.inTransaction('create invoice', async (client) => {
+    return this.inTransaction('create invoice', (client) => this.createInvoiceOn(client, input));
+  }
+
+  /** The body of createInvoice on the caller's transaction, so a renewal can bill atomically. */
+  private async createInvoiceOn(client: PoolClient, input: NewInvoice): Promise<CreatedInvoice> {
+    {
       const { source } = input;
       let customerId: string | null;
       let notes = input.notes;
@@ -3103,7 +3123,7 @@ export class PostgresAdapter {
         });
       }
       return { invoice: await this.loadInvoiceDetail(client, invoice), quoteAccepted };
-    });
+    }
   }
 
   private async loadInvoiceDetail(q: Pick<PoolClient, 'query'>, invoice: Invoice): Promise<InvoiceDetail> {
@@ -3217,6 +3237,161 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
+    }
+  }
+
+  // ===== Memberships =====
+  // A renewal inserts its (subscription, period) row, the invoice and the move to the next period in one
+  // transaction, under the subscription's row lock: the unique key plus the locked re-check mean two runs
+  // can never bill the same period twice.
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} ORDER BY name, id`);
+      return r.rows.map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} WHERE id = $1`, [id]);
+      return r.rows[0] ? planFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO membership_plans (name, price_cents, "interval", benefits, active)
+         VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id`,
+        [input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active]
+      );
+      return (await this.getMembershipPlan(r.rows[0].id)) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE membership_plans SET name = COALESCE($2, name), price_cents = COALESCE($3::bigint, price_cents),
+           "interval" = COALESCE($4, "interval"), benefits = COALESCE($5::jsonb, benefits), active = COALESCE($6::boolean, active)
+         WHERE id = $1 RETURNING id`,
+        [id, patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+         patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active ?? null]
+      );
+      return r.rows[0] ? await this.getMembershipPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at)
+         VALUES ($1, $2, $3::date, $3::date) RETURNING id`,
+        [input.customerId, input.planId, input.startDate]
+      );
+      return (await this.getSubscription(r.rows[0].id)) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  private async readSubscription(q: Pick<PoolClient, 'query'>, id: string): Promise<Subscription | null> {
+    const r = await q.query(`${SUBSCRIPTION_SELECT} WHERE s.id = $1`, [id]);
+    return r.rows[0] ? subscriptionFromRow(r.rows[0]) : null;
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return await this.readSubscription(this.pool, id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) where.push(`s.customer_id = $${params.push(filter.customerId)}`);
+      if (filter.status) where.push(`s.status = $${params.push(filter.status)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const r = await this.pool.query(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`, params);
+      return r.rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.inTransaction('change subscription status', async (client) => {
+      const u = await client.query(
+        `UPDATE subscriptions SET status = $2, next_renewal_at = COALESCE($3::date, next_renewal_at)
+         WHERE id = $1 AND status = ANY($4::text[]) RETURNING id`,
+        [id, change.to, change.nextRenewalAt ?? null, change.from]
+      );
+      if (!u.rows[0]) return null;
+      const sub = (await this.readSubscription(client, id)) as Subscription;
+      if (change.event) await insertOutboxEvent(client, change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.inTransaction('renew subscription', async (client) => {
+      const locked = await client.query(
+        "SELECT id FROM subscriptions WHERE id = $1 AND status = 'active' AND next_renewal_at = $2::date FOR UPDATE",
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!locked.rows[0]) return null;
+      const renewal = await client.query(
+        `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES ($1, $2::date)
+         ON CONFLICT ON CONSTRAINT subscription_renewals_period DO NOTHING RETURNING id`,
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!renewal.rows[0]) return null;
+      const { invoice } = await this.createInvoiceOn(client, input.invoice);
+      await client.query('UPDATE subscription_renewals SET invoice_id = $2 WHERE id = $1', [renewal.rows[0].id, invoice.id]);
+      await client.query(
+        'UPDATE subscriptions SET current_period_start = $2::date, next_renewal_at = $3::date WHERE id = $1',
+        [input.subscriptionId, input.periodStart, input.nextRenewalAt]
+      );
+      const subscription = (await this.readSubscription(client, input.subscriptionId)) as Subscription;
+      await insertOutboxEvent(client, 'subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query(
+        'UPDATE subscriptions SET last_reminder = $2 WHERE id = $1 AND last_reminder IS DISTINCT FROM $2 RETURNING id',
+        [id, key]
+      );
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
     }
   }
 

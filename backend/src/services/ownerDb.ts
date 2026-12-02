@@ -35,6 +35,7 @@ export function resetDemoData(): Promise<void> {
     // Invoices first: TRUNCATE orders CASCADE would otherwise empty invoice_payments alone and leave
     // invoices claiming payments they no longer have.
     await pool.query('TRUNCATE TABLE time_entry_edits, time_breaks, time_entries CASCADE');
+    await pool.query('TRUNCATE TABLE subscription_renewals, subscriptions, membership_plans CASCADE');
     await pool.query('TRUNCATE TABLE invoice_payments, invoice_lines, invoices, invoice_counters CASCADE');
     await pool.query('TRUNCATE TABLE purchase_order_lines, purchase_orders, vendors, po_counters CASCADE');
     // Cards go with the orders: a card left without its ledger would read as a zero balance.

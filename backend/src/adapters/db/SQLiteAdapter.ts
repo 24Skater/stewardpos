@@ -19,6 +19,21 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planFromRow,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
   PO_ORG_ID,
@@ -2834,7 +2849,12 @@ export class SQLiteAdapter {
   }
 
   async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
-    return this.giftCardTransaction('create invoice', () => {
+    return this.giftCardTransaction('create invoice', () => this.createInvoiceSync(input));
+  }
+
+  /** The body of createInvoice for a caller already inside a transaction, so a renewal can bill atomically. */
+  private createInvoiceSync(input: NewInvoice): CreatedInvoice {
+    {
       const { source } = input;
       let customerId: string | null;
       let notes = input.notes;
@@ -2913,7 +2933,7 @@ export class SQLiteAdapter {
         this.insertOutboxEvent('quote.accepted', { id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents });
       }
       return { invoice: this.loadInvoiceDetail(invoice), quoteAccepted };
-    });
+    }
   }
 
   async getInvoice(id: string): Promise<InvoiceDetail | null> {
@@ -3026,6 +3046,155 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
+    }
+  }
+
+  // ===== Memberships =====
+  // Same contract as the Postgres adapter; BEGIN IMMEDIATE holds the write lock from the first read.
+
+  private toPlan(id: string): MembershipPlan | null {
+    const r = this.db.prepare(`${PLAN_SELECT} WHERE id = ?`).get(id) as DbRow | undefined;
+    return r ? planFromRow(r) : null;
+  }
+
+  private toSubscription(id: string): Subscription | null {
+    const r = this.db.prepare(`${SUBSCRIPTION_SELECT} WHERE s.id = ?`).get(id) as DbRow | undefined;
+    return r ? subscriptionFromRow(r) : null;
+  }
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      return (this.db.prepare(`${PLAN_SELECT} ORDER BY name, id`).all() as DbRow[]).map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      return this.toPlan(id);
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO membership_plans (name, price_cents, "interval", benefits, active) VALUES (?, ?, ?, ?, ?) RETURNING id')
+        .get(input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active ? 1 : 0) as DbRow;
+      return this.toPlan(r.id) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const changed = this.db
+        .prepare(
+          `UPDATE membership_plans SET name = COALESCE(?, name), price_cents = COALESCE(?, price_cents),
+             "interval" = COALESCE(?, "interval"), benefits = COALESCE(?, benefits), active = COALESCE(?, active)
+           WHERE id = ?`
+        )
+        .run(
+          patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+          patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active === undefined ? null : patch.active ? 1 : 0, id
+        ).changes;
+      return changed > 0 ? this.toPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at) VALUES (?, ?, ?, ?) RETURNING id')
+        .get(input.customerId, input.planId, input.startDate, input.startDate) as DbRow;
+      return this.toSubscription(r.id) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return this.toSubscription(id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) { where.push('s.customer_id = ?'); params.push(filter.customerId); }
+      if (filter.status) { where.push('s.status = ?'); params.push(filter.status); }
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = this.db.prepare(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`).all(...params) as DbRow[];
+      return rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.giftCardTransaction('change subscription status', () => {
+      const marks = change.from.map(() => '?').join(', ');
+      const changed = this.db
+        .prepare(`UPDATE subscriptions SET status = ?, next_renewal_at = COALESCE(?, next_renewal_at) WHERE id = ? AND status IN (${marks})`)
+        .run(change.to, change.nextRenewalAt ?? null, id, ...change.from).changes;
+      if (changed === 0) return null;
+      const sub = this.toSubscription(id) as Subscription;
+      if (change.event) this.insertOutboxEvent(change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.giftCardTransaction('renew subscription', () => {
+      const due = this.db
+        .prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active' AND next_renewal_at = ?")
+        .get(input.subscriptionId, input.periodStart);
+      if (!due) return null;
+      const renewal = this.db
+        .prepare(
+          `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES (?, ?)
+           ON CONFLICT (org_id, subscription_id, period_start) DO NOTHING RETURNING id`
+        )
+        .get(input.subscriptionId, input.periodStart) as DbRow | undefined;
+      if (!renewal) return null;
+      const { invoice } = this.createInvoiceSync(input.invoice);
+      this.db.prepare('UPDATE subscription_renewals SET invoice_id = ? WHERE id = ?').run(invoice.id, renewal.id);
+      this.db
+        .prepare('UPDATE subscriptions SET current_period_start = ?, next_renewal_at = ? WHERE id = ?')
+        .run(input.periodStart, input.nextRenewalAt, input.subscriptionId);
+      const subscription = this.toSubscription(input.subscriptionId) as Subscription;
+      this.insertOutboxEvent('subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      return this.db.prepare('UPDATE subscriptions SET last_reminder = ? WHERE id = ? AND last_reminder IS NOT ?').run(key, id, key).changes > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
     }
   }
 

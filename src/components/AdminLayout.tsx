@@ -63,6 +63,7 @@ const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?
   { path: '/admin/services', label: 'Services', icon: Briefcase },
   { path: '/admin/quotes', label: 'Quotes', icon: FileCheck },
   { path: '/admin/invoices', label: 'Invoices', icon: Receipt },
+  { path: '/admin/memberships', label: 'Memberships', icon: Award },
   { path: '/admin/tax', label: 'Tax', icon: Percent },
   { path: '/admin/modifiers', label: 'Modifiers', icon: SlidersHorizontal },
   { path: '/admin/gift-cards', label: 'Gift Cards', icon: Gift, feature: 'giftCards' },

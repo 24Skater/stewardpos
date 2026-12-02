@@ -46,6 +46,9 @@ const NOT_QUERIES = new Set([
   // Same: invoice helpers that read through the caller's client; covered via the public invoice methods.
   'readInvoice',
   'loadInvoiceDetail',
+  'createInvoiceOn',
+  // Reads through the caller's client; covered via the public subscription methods.
+  'readSubscription',
   // Reads through the caller's client or pool; covered via the public time clock methods.
   'readTimeEntries',
   // Runs on the caller's client; covered via createOrder and payPickupOrder.
