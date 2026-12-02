@@ -8,7 +8,16 @@ Admin screen: **Memberships** (`/admin/memberships`, `services` permission). API
 
 A plan has a name, a price, a billing interval (`month`, `quarter`, `year`), optional `benefits` and an open or closed flag. A closed plan keeps its members but takes no new ones. A price change applies from each member's next renewal; invoices already raised do not change.
 
-`benefits` is stored with the plan (`discountBps`, `freeItems: [{ productId, perPeriod }]`, `prepaidCreditCents`). Billing does not apply them: nothing at checkout reads them yet.
+## Benefits at the register
+
+A plan can carry benefits, edited in the plan dialog (**Member benefits**): a member discount in percent, free items (a product and how many per period) and prepaid credit per period. They apply to a customer with an `active` subscription only; a paused, cancelled or past-due member gets nothing. The register sends the picked customer and the server prices everything, so a quote, a card charge and the sale agree. The picked customer shows a badge with the plan name and any credit left.
+
+- **Discount.** Taken off before tax, as a discount with source `membership`, after any other discount on the sale.
+- **Free items.** Up to `perPeriod` units of each product per subscription period are free (their price is a discount, so tax is computed on what remains). Use is recorded in `membership_benefit_usage` inside the order transaction, under a row lock, so two registers selling the last free item cannot both get it: the loser is refused and prices the cart again. A new period starts from zero.
+- **Prepaid credit.** Granted once per renewed period, in the same transaction as the renewal (a period is never granted twice). It is a ledger (`membership_credit_ledger`): the balance is the sum of grants and spends. A sale spends it with the `membership_credit` payment method; the server binds the payment to the customer's active subscription and refuses more than the balance. Unused credit carries over.
+- **Not yet.** Refunding a sale does not give back free item use or membership credit, and the register has no button for the credit tender yet (it is accepted by `POST /api/orders` with `customerId` and a `membership_credit` payment).
+
+`benefits` is stored with the plan as `discountBps`, `freeItems: [{ productId, perPeriod }]` and `prepaidCreditCents`.
 
 ## How a period is billed
 

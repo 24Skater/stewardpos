@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { membershipsApi } from '@/lib/api';
+import { customersApi, membershipsApi } from '@/lib/api';
 import type {
   EnrolRequest,
   MembershipPaymentRequest,
@@ -11,6 +11,15 @@ import { queryKeys } from './keys';
 
 export function useMembershipPlans() {
   return useQuery({ queryKey: queryKeys.memberships.plans, queryFn: () => membershipsApi.listPlans() });
+}
+
+/** The picked customer's active plan, for the register badge. Only asked once a customer is picked. */
+export function useCustomerMembership(customerId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.memberships.customer(customerId ?? ''),
+    queryFn: () => customersApi.membership(customerId as string),
+    enabled: !!customerId,
+  });
 }
 
 export function useSubscriptions(query: SubscriptionQuery = {}) {

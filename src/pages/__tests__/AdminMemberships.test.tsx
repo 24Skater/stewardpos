@@ -8,7 +8,8 @@ const membershipsApi = {
   listPlans: vi.fn(), createPlan: vi.fn(), updatePlan: vi.fn(), listSubscriptions: vi.fn(), enrol: vi.fn(), act: vi.fn(), pay: vi.fn(),
 };
 const customersApi = { list: vi.fn() };
-vi.mock('@/lib/api', () => ({ membershipsApi, customersApi, invoicesApi: {} }));
+const productsApi = { list: vi.fn() };
+vi.mock('@/lib/api', () => ({ membershipsApi, customersApi, productsApi, invoicesApi: {} }));
 vi.mock('@/components/AdminLayout', () => ({
   default: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -38,6 +39,8 @@ beforeEach(() => {
   membershipsApi.listPlans.mockResolvedValue([PLAN]);
   membershipsApi.listSubscriptions.mockResolvedValue([sub()]);
   customersApi.list.mockResolvedValue([{ id: 'c1', name: 'Ada' }]);
+  productsApi.list.mockReset();
+  productsApi.list.mockResolvedValue([{ id: 'prod-1', name: 'Tea' }]);
 });
 
 describe('AdminMemberships', () => {
@@ -84,6 +87,55 @@ describe('AdminMemberships', () => {
     fireEvent.click(within(dialog).getByLabelText('Open to new members'));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
     await waitFor(() => expect(membershipsApi.updatePlan).toHaveBeenCalledWith('p1', { name: 'Family', priceCents: 5000, interval: 'month', active: false }));
+  });
+
+  it('saves member benefits in basis points and cents', async () => {
+    membershipsApi.createPlan.mockResolvedValue(PLAN);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add plan' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Gold' } });
+    fireEvent.change(within(dialog).getByLabelText('Price'), { target: { value: '20' } });
+    fireEvent.change(within(dialog).getByLabelText('Member discount (%)'), { target: { value: '7.5' } });
+    fireEvent.change(within(dialog).getByLabelText('Prepaid credit per period'), { target: { value: '5.25' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add free item' }));
+    fireEvent.change(await within(dialog).findByLabelText('Free item'), { target: { value: 'prod-1' } });
+    fireEvent.change(within(dialog).getByLabelText('Per period'), { target: { value: '2' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
+    await waitFor(() =>
+      expect(membershipsApi.createPlan).toHaveBeenCalledWith({
+        name: 'Gold', priceCents: 2000, interval: 'month', active: true,
+        benefits: { discountBps: 750, prepaidCreditCents: 525, freeItems: [{ productId: 'prod-1', perPeriod: 2 }] },
+      })
+    );
+  });
+
+  it('shows saved benefits, can remove a free item, and refuses bad benefit values', async () => {
+    const withBenefits = { ...PLAN, benefits: { discountBps: 1000, freeItems: [{ productId: 'prod-1', perPeriod: 3 }] } };
+    membershipsApi.listPlans.mockResolvedValue([withBenefits]);
+    membershipsApi.updatePlan.mockResolvedValue(withBenefits);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Family' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('Member discount (%)')).toHaveValue('10');
+    expect(within(dialog).getByLabelText('Per period')).toHaveValue('3');
+
+    fireEvent.change(within(dialog).getByLabelText('Member discount (%)'), { target: { value: '150' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('between 0.01 and 100');
+    fireEvent.change(within(dialog).getByLabelText('Member discount (%)'), { target: { value: '' } });
+    fireEvent.change(within(dialog).getByLabelText('Prepaid credit per period'), { target: { value: '0' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('prepaid credit must be greater than zero');
+    fireEvent.change(within(dialog).getByLabelText('Prepaid credit per period'), { target: { value: '' } });
+    fireEvent.change(within(dialog).getByLabelText('Per period'), { target: { value: 'x' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Each free item needs');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save plan' }));
+    // Clearing every benefit of a plan that had some sends an empty set, so the server drops them.
+    await waitFor(() => expect(membershipsApi.updatePlan).toHaveBeenCalledWith('p1', { name: 'Family', priceCents: 5000, interval: 'month', active: true, benefits: {} }));
   });
 
   it('refuses a zero price and shows a server refusal', async () => {

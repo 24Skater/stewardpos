@@ -18,6 +18,18 @@ beforeEach(() => {
 });
 
 describe('CustomerPicker', () => {
+  it('shows the active membership plan and credit on the picked customer', () => {
+    render(<CustomerPicker selected={ada} onSelect={vi.fn()} membership={{ planName: 'Gold', creditCents: 1250 }} />);
+    expect(screen.getByText(/Gold member/)).toHaveTextContent('$12.50 credit');
+  });
+
+  it('shows no badge without a membership, or a credit figure without credit', () => {
+    const { rerender } = render(<CustomerPicker selected={ada} onSelect={vi.fn()} membership={null} />);
+    expect(screen.queryByText(/member/)).not.toBeInTheDocument();
+    rerender(<CustomerPicker selected={ada} onSelect={vi.fn()} membership={{ planName: 'Basic', creditCents: 0 }} />);
+    expect(screen.getByText(/Basic member/)).not.toHaveTextContent('credit');
+  });
+
   it('finds a customer by phone and picks them', async () => {
     const onSelect = vi.fn();
     render(<CustomerPicker selected={null} onSelect={onSelect} />);

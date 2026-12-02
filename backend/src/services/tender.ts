@@ -15,7 +15,7 @@ import { toCents, toDollars } from './pricing';
  * is change, and it lives on the order rather than on the payment.
  */
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit';
 
 export interface RequestedPayment {
   method: TenderMethod;
@@ -44,6 +44,7 @@ const METHOD_LABELS: Record<TenderMethod, string> = {
   gift_card: 'Gift Card',
   zelle: 'Zelle',
   other: 'Other',
+  membership_credit: 'Membership Credit',
 };
 
 /**

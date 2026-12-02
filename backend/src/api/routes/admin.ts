@@ -1132,6 +1132,8 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM time_entry_edits;
         DELETE FROM time_breaks;
         DELETE FROM time_entries;
+        DELETE FROM membership_credit_ledger;
+        DELETE FROM membership_benefit_usage;
         DELETE FROM subscription_renewals;
         DELETE FROM subscriptions;
         DELETE FROM membership_plans;

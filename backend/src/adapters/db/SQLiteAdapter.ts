@@ -25,6 +25,7 @@ import {
   planFromRow,
   subscriptionEventPayload,
   subscriptionFromRow,
+  type BenefitUse,
   type MembershipPlan,
   type NewMembershipPlan,
   type NewSubscription,
@@ -1690,6 +1691,15 @@ export class SQLiteAdapter {
           }
         }
 
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          this.spendMembershipCreditTx({
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
         if (payment.method === 'gift_card') {
           // Locks the card and re-reads its balance inside this transaction; a shortfall throws
           // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
@@ -1869,6 +1879,8 @@ export class SQLiteAdapter {
           actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
         });
       }
+
+      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) this.recordBenefitUseTx(use);
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
@@ -3181,6 +3193,15 @@ export class SQLiteAdapter {
         .prepare('UPDATE subscriptions SET current_period_start = ?, next_renewal_at = ? WHERE id = ?')
         .run(input.periodStart, input.nextRenewalAt, input.subscriptionId);
       const subscription = this.toSubscription(input.subscriptionId) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        this.db
+          .prepare(
+            `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+             VALUES (?, 'grant', ?, ?) ON CONFLICT DO NOTHING`
+          )
+          .run(input.subscriptionId, credit, input.periodStart);
+      }
       this.insertOutboxEvent('subscription.renewed', subscriptionEventPayload(subscription, {
         invoiceId: invoice.id, totalCents: invoice.totalCents,
       }));
@@ -3196,6 +3217,58 @@ export class SQLiteAdapter {
       logger.error('Error claiming subscription reminder:', error);
       throw new DatabaseError('Failed to claim subscription reminder');
     }
+  }
+
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const rows = this.db
+        .prepare('SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = ? AND period_start = ?')
+        .all(subscriptionId, periodStart) as DbRow[];
+      return rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+        .get(subscriptionId) as DbRow;
+      return Number(row.cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /** Runs on the order's transaction; SQLite has one writer, so the check and the write cannot interleave. */
+  private recordBenefitUseTx(use: BenefitUse): void {
+    const full = new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    if (use.qty > use.limit) throw full;
+    const r = this.db
+      .prepare(
+        `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty) VALUES (?, ?, ?, ?)
+         ON CONFLICT (org_id, subscription_id, period_start, product_id)
+         DO UPDATE SET qty = qty + excluded.qty WHERE qty + excluded.qty <= ?`
+      )
+      .run(use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit);
+    if (r.changes === 0) throw full;
+  }
+
+  private spendMembershipCreditTx(input: { subscriptionId: string; amountCents: number; orderId: string }): void {
+    const active = this.db.prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active'").get(input.subscriptionId);
+    if (!active) throw new ValidationError('That membership is not active');
+    const balance = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+      .get(input.subscriptionId) as DbRow;
+    if (Number(balance.cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    this.db
+      .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id) VALUES (?, 'spend', ?, ?)")
+      .run(input.subscriptionId, -input.amountCents, input.orderId);
   }
 
   // ===== Vendors, purchase orders and receiving =====

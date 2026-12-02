@@ -391,6 +391,8 @@ export interface QuoteCartRequest {
   giftCards?: GiftCardSale[];
   /** The customer and the points to spend; the server says what they are worth. */
   loyalty?: LoyaltyRequest;
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
 }
 
 /** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
@@ -488,6 +490,8 @@ export interface CreateOrderRequest {
   /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
   giftCards?: GiftCardSale[];
   loyalty?: LoyaltyRequest;
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;

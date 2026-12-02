@@ -9,6 +9,7 @@ interface DisplayCartInput {
   tip: TipRequest | null;
   giftSales: number[];
   loyalty: { customerId: string; redeemPoints?: number } | null;
+  customerId?: string | null;
   /** A card is being charged right now. */
   paying: boolean;
 }
@@ -32,6 +33,7 @@ export function displayCartOf(input: DisplayCartInput): DisplayCartRequest {
     ...(input.tip ? { tip: input.tip } : {}),
     ...(input.giftSales.length ? { giftCards: input.giftSales.map((amountCents) => ({ amountCents })) } : {}),
     ...(input.loyalty ? { loyalty: input.loyalty } : {}),
+    ...(input.customerId ? { customerId: input.customerId } : {}),
     paymentStatus: input.paying ? 'paying' : 'cart',
   };
 }

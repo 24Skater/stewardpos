@@ -10,7 +10,7 @@ export type PlanInterval = 'month' | 'quarter' | 'year';
 export type SubscriptionStatus = 'active' | 'paused' | 'cancelled' | 'past_due';
 export type SubscriptionEvent = 'subscription.renewed' | 'subscription.past_due' | 'subscription.cancelled';
 
-/** Stored with the plan; applying these at checkout is not part of billing. */
+/** Stored with the plan; the register applies them (services/membershipBenefits.ts). */
 export interface PlanBenefits {
   discountBps?: number;
   freeItems?: Array<{ productId: string; perPeriod: number }>;
@@ -47,6 +47,7 @@ export interface Subscription {
   status: SubscriptionStatus;
   currentPeriodStart: string;
   nextRenewalAt: string;
+  benefits: PlanBenefits;
   paymentMode: 'manual' | 'card';
   lastReminder: string | null;
   /** The invoice of the newest renewal, and whether it is paid in full. */
@@ -82,6 +83,16 @@ export interface SubscriptionRenewal {
   invoice: NewInvoice;
 }
 
+/** Free items taken on a sale, recorded inside the order transaction against the subscription period. */
+export interface BenefitUse {
+  subscriptionId: string;
+  periodStart: string;
+  productId: string;
+  qty: number;
+  /** The plan's `perPeriod`: the most that may ever be recorded for this product and period. */
+  limit: number;
+}
+
 export interface RenewedSubscription {
   invoice: InvoiceDetail;
   subscription: Subscription;
@@ -93,7 +104,7 @@ export const PLAN_SELECT = `SELECT id, name, price_cents, "interval", CAST(benef
 export const SUBSCRIPTION_SELECT = `SELECT s.id, s.customer_id, c.name AS customer_name, c.email AS customer_email,
   c.phone AS customer_phone, s.plan_id, p.name AS plan_name, p.price_cents, p."interval", s.status,
   CAST(s.current_period_start AS TEXT) AS current_period_start, CAST(s.next_renewal_at AS TEXT) AS next_renewal_at,
-  s.payment_mode, s.last_reminder, r.invoice_id AS latest_invoice_id, (i.status = 'paid') AS latest_invoice_paid
+  CAST(p.benefits AS TEXT) AS benefits, s.payment_mode, s.last_reminder, r.invoice_id AS latest_invoice_id, (i.status = 'paid') AS latest_invoice_paid
   FROM subscriptions s
   JOIN membership_plans p ON p.id = s.plan_id
   JOIN customers c ON c.id = s.customer_id
@@ -126,6 +137,7 @@ export function subscriptionFromRow(r: DbRow): Subscription {
     status: r.status,
     currentPeriodStart: String(r.current_period_start),
     nextRenewalAt: String(r.next_renewal_at),
+    benefits: JSON.parse(r.benefits),
     paymentMode: r.payment_mode,
     lastReminder: r.last_reminder ?? null,
     latestInvoiceId: r.latest_invoice_id ?? null,

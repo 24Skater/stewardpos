@@ -15,7 +15,7 @@ import { toCents, toDollars } from './pricing';
  * than refusing the sale and making them retry.
  */
 
-export type DiscountSource = 'quick_discount' | 'promo_code' | 'manual' | 'employee';
+export type DiscountSource = 'quick_discount' | 'promo_code' | 'manual' | 'employee' | 'membership';
 
 /** What the register says it applied. Only the source and identifier are trusted. */
 export interface AppliedDiscountRequest {

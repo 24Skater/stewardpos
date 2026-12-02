@@ -24,6 +24,7 @@ import {
   planFromRow,
   subscriptionEventPayload,
   subscriptionFromRow,
+  type BenefitUse,
   type MembershipPlan,
   type NewMembershipPlan,
   type NewSubscription,
@@ -1907,6 +1908,15 @@ export class PostgresAdapter {
           }
         }
 
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          await this.spendMembershipCreditTx(client, {
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
         if (payment.method === 'gift_card') {
           // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
           // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
@@ -2079,6 +2089,11 @@ export class PostgresAdapter {
           discountCents: redemption.discountCents,
           actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
         });
+      }
+
+      // Free membership items are counted in the order's transaction, under the usage row lock.
+      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) {
+        await this.recordBenefitUseTx(client, use);
       }
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
@@ -3374,6 +3389,15 @@ export class PostgresAdapter {
         [input.subscriptionId, input.periodStart, input.nextRenewalAt]
       );
       const subscription = (await this.readSubscription(client, input.subscriptionId)) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        // The renewal row above is already unique per period; the partial unique index backs it up.
+        await client.query(
+          `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+           VALUES ($1::uuid, 'grant', $2::bigint, $3::date) ON CONFLICT DO NOTHING`,
+          [input.subscriptionId, credit, input.periodStart]
+        );
+      }
       await insertOutboxEvent(client, 'subscription.renewed', subscriptionEventPayload(subscription, {
         invoiceId: invoice.id, totalCents: invoice.totalCents,
       }));
@@ -3393,6 +3417,77 @@ export class PostgresAdapter {
       logger.error('Error claiming subscription reminder:', error);
       throw new DatabaseError('Failed to claim subscription reminder');
     }
+  }
+
+  /** What a subscription has already taken free in a period, per product. */
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const r = await this.pool.query(
+        'SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = $1::uuid AND period_start = $2::date',
+        [subscriptionId, periodStart]
+      );
+      return r.rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  /** Prepaid credit left on a subscription: the sum of its ledger, in cents. */
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+        [subscriptionId]
+      );
+      return Number(r.rows[0].cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /**
+   * Adds to the period's usage only while it stays within the limit. The upsert's WHERE is evaluated
+   * after the row lock, so two sales racing for the last free item serialise and the loser matches nothing.
+   */
+  private async recordBenefitUseTx(client: PoolClient, use: BenefitUse): Promise<void> {
+    const r = await client.query(
+      `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty)
+       SELECT $1::uuid, $2::date, $3::uuid, $4::int WHERE $4::int <= $5::int
+       ON CONFLICT ON CONSTRAINT membership_benefit_usage_key
+       DO UPDATE SET qty = membership_benefit_usage.qty + EXCLUDED.qty
+       WHERE membership_benefit_usage.qty + EXCLUDED.qty <= $5::int
+       RETURNING qty`,
+      [use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit]
+    );
+    if (r.rowCount === 0) {
+      throw new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    }
+  }
+
+  /** Spends prepaid credit under the subscription's row lock, so concurrent sales cannot overdraw it. */
+  private async spendMembershipCreditTx(
+    client: PoolClient,
+    input: { subscriptionId: string; amountCents: number; orderId: string }
+  ): Promise<void> {
+    const locked = await client.query(
+      "SELECT id FROM subscriptions WHERE id = $1::uuid AND status = 'active' FOR UPDATE",
+      [input.subscriptionId]
+    );
+    if (!locked.rows[0]) throw new ValidationError('That membership is not active');
+    const balance = await client.query(
+      'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+      [input.subscriptionId]
+    );
+    if (Number(balance.rows[0].cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    await client.query(
+      `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id)
+       VALUES ($1::uuid, 'spend', $2::bigint, $3::uuid)`,
+      [input.subscriptionId, -input.amountCents, input.orderId]
+    );
   }
 
   // ===== Vendors, purchase orders and receiving =====
