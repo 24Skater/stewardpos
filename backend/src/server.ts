@@ -70,8 +70,7 @@ const startServer = async () => {
     });
     startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, () => forEachOrg('gift-card-expiry', () => expireDue()));
     startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, () => forEachOrg('loyalty-expiry', () => expireLoyaltyPoints()));
-    // T-57: pass { requires: 'active' } once forEachOrg supports it
-    startJob('membership-renewals', MEMBERSHIP_RENEWAL_SWEEP_MS, () => forEachOrg('membership-renewals', () => runRenewals(new Date())));
+    startJob('membership-renewals', MEMBERSHIP_RENEWAL_SWEEP_MS, () => forEachOrg('membership-renewals', () => runRenewals(new Date()), { requires: 'active' }));
     startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, () => forEachOrg('invoice-overdue', () => markOverdue()));
 
     startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, () => forEachOrg('time-clock-stale', () => sweepStaleEntries()));
