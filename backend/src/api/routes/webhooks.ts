@@ -1,7 +1,8 @@
-import { Router, Request, Response } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import db from '../../services/database';
 import logger from '../../utils/logger';
-import { DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
+import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
+import { orgExists } from '../../services/systemDb';
 import { getHandler, registerHandler } from '../../webhooks/registry';
 import type { InboundEvent } from '../../webhooks/registry';
 import { stripeHandler } from '../../webhooks/stripeHandler';
@@ -26,10 +27,27 @@ const router = Router();
 registerHandler(stripeHandler);
 registerHandler(twilioHandler);
 
+/** A well-formed id no org has, so a malformed id costs the same lookup as an unknown one. */
+const NO_ORG = '00000000-0000-0000-0000-000000000000';
+
 /**
- * The default org for now: one webhook URL per install. Per-org URLs, which know the org before the
- * signature check, are T-51.
+ * One URL per org: the org is known before the signature is checked, so the org's own secret
+ * verifies it. Unknown and malformed ids get the same answer, so the route cannot be used to probe.
  */
+router.post('/:orgId/:provider', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const candidate = String(req.params.orgId);
+    const orgId = isOrgId(candidate) ? candidate : NO_ORG;
+    if (!(await orgExists(db.getAdapter(), orgId)) || orgId === NO_ORG) {
+      return res.status(404).json({ error: 'Unknown organization' });
+    }
+    return await runWithOrg(orgId, () => receive(req, res));
+  } catch (error) {
+    return next(error);
+  }
+});
+
+/** The default org: one webhook URL per install, as before orgs existed. */
 router.post('/:provider', (req: Request, res: Response) => runWithOrg(DEFAULT_ORG_ID, () => receive(req, res)));
 
 async function receive(req: Request, res: Response) {
@@ -48,7 +66,7 @@ async function receive(req: Request, res: Response) {
   }
 
   const rawBody = req.body as Buffer;
-  if (!Buffer.isBuffer(rawBody) || !handler.verify(rawBody, req.headers, settings)) {
+  if (!Buffer.isBuffer(rawBody) || !handler.verify(rawBody, req.headers, settings, req.baseUrl + req.path)) {
     return res.status(400).json({ error: 'Signature verification failed' });
   }
 

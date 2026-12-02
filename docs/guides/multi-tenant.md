@@ -108,6 +108,20 @@ takes an id from the request reads it through RLS first (404 if not visible):
 the invoice's customer, a purchase order's vendor and products, and the customer
 on a loyalty points change.
 
+## Webhooks, uploads and jobs
+
+- **Inbound webhooks** use `/api/webhooks/:orgId/:provider`. The route confirms the org exists through
+  `systemDb.orgExists`, then verifies the signature and handles the event inside `runWithOrg(orgId)`, so it
+  uses that org's own settings and secret. See [webhooks](./webhooks.md).
+- **Uploads** are stored under `<orgId>/<kind>/<file>`, and the saved URL is `/uploads/<orgId>/<kind>/<file>`.
+  Files stored before orgs existed keep their `/uploads/<kind>/<file>` key and keep working, because a read
+  uses the key as stored. Uploading and deleting need a signed-in user with the permission for that kind. Reads
+  of `/uploads` are public (no sign-in) and rely on the unguessable file name; they are not org-checked.
+  Multer reads the body after the request context is set, so the upload handler re-enters the user's org
+  before it touches storage or the database.
+- **Jobs** run once per org through `forEachOrg`, and each sweep reads that org's own settings: the loyalty
+  expiry cutoff, the invoice "today" in the org's time zone, and the time clock's maximum shift.
+
 ## Adding a table
 
 New tables follow STANDARDS rule 5: `org_id UUID NOT NULL REFERENCES

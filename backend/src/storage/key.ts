@@ -17,20 +17,20 @@ import { ValidationError } from '../utils/errors';
  * uploaded that way could not be read back or deleted. Same rule, same reason.
  */
 export function assertSafeKey(prefix: string, filename: string): void {
-  for (const [label, segment] of [
-    ['prefix', prefix],
-    ['filename', filename],
-  ] as const) {
+  // A prefix is one segment (`logos`) or an org-scoped pair (`<orgId>/logos`); each must be plain.
+  const segments = [...prefix.split('/'), filename];
+  const labels = [...prefix.split('/').map(() => 'prefix'), 'filename'];
+  segments.forEach((segment, i) => {
     if (
       !segment ||
       segment !== path.basename(segment) ||
       segment === '.' ||
       segment === '..' ||
-      segment.includes('/') ||
-      segment.includes('\\') ||
-      segment.includes('\0')
+      segment.includes(String.fromCharCode(92)) ||
+      segment.includes(String.fromCharCode(0))
     ) {
-      throw new ValidationError(`Invalid storage ${label}`);
+      throw new ValidationError(`Invalid storage ${labels[i]}`);
     }
-  }
+  });
+  if (prefix.split('/').length > 2) throw new ValidationError('Invalid storage prefix');
 }

@@ -12,6 +12,7 @@ import logger from '../../utils/logger';
 import { ValidationError } from '../../utils/errors';
 import { storage as store } from '../../storage';
 import { matchesDeclaredType } from './imageSignature';
+import { currentOrgId, DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
 
 const router = Router();
 
@@ -137,7 +138,19 @@ function authorizeForType(action: PermissionAction) {
  * POST /api/upload/:type
  * Upload a file (logo, icon/favicon)
  */
-router.post('/:type', authorizeForType('write'), upload.single('file'), handleUploadErrors, async (req: AuthRequest, res: Response, next: NextFunction) => {
+/**
+ * Multer reads the body on its own tick, and the org context from `authenticate` is not reliably
+ * carried through it, so the handler re-enters it from the authenticated user.
+ */
+function reenterOrg(req: AuthRequest, _res: Response, next: NextFunction): void {
+  if (!req.orgId) {
+    next(new Error('Upload reached the handler with no organization'));
+    return;
+  }
+  runWithOrg(req.orgId, next);
+}
+
+router.post('/:type', authorizeForType('write'), upload.single('file'), handleUploadErrors, reenterOrg, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { type } = req.params;
     
@@ -171,7 +184,10 @@ router.post('/:type', authorizeForType('write'), upload.single('file'), handleUp
     // supplied reaches the store.
     const filename = `${randomUUID()}${ACCEPTED_IMAGE_TYPES[req.file.mimetype]}`;
 
-    await store().put(subdir, filename, req.file.buffer, req.file.mimetype);
+    // New files live under the org's own prefix. Files stored before orgs existed keep their old
+    // `<subdir>/<file>` key; their saved URLs still resolve because reads use the stored key.
+    const orgPrefix = `${currentOrgId()}/${subdir}`;
+    await store().put(orgPrefix, filename, req.file.buffer, req.file.mimetype);
 
     // Relative URL, for reverse-proxy compatibility — and adapter-independent:
     // the same path resolves whether the bytes are on a volume or in a bucket,
@@ -180,7 +196,7 @@ router.post('/:type', authorizeForType('write'), upload.single('file'), handleUp
     // the same table the write used, rather than being re-derived here - the
     // previous `type === 'logo' ? ... : 'icons'` would have pointed a product
     // image at the icons directory the moment a third kind existed.
-    const fileUrl = `/uploads/${subdir}/${filename}`;
+    const fileUrl = `/uploads/${orgPrefix}/${filename}`;
 
     logger.info(`File uploaded: ${type} - ${filename}`);
 
@@ -221,7 +237,12 @@ router.delete('/:type/:filename', authorizeForType('write'), async (req: AuthReq
     // one so the caller gets "Invalid filename" rather than a generic validation
     // error, and that one so the guarantee does not rest on every future caller
     // of the port remembering to check first.
-    if (await store().remove(subdir, filename)) {
+    // The org's own prefix first; the default org's pre-prefix files are removed from the old key.
+    const orgPrefix = `${currentOrgId()}/${subdir}`;
+    const removed =
+      (await store().remove(orgPrefix, filename)) ||
+      (currentOrgId() === DEFAULT_ORG_ID && (await store().remove(subdir, filename)));
+    if (removed) {
       logger.info(`File deleted: ${type} - ${filename}`);
       
       res.json({

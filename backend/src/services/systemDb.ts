@@ -112,6 +112,12 @@ export async function findDisplayCredentialsByPrefix(
   return (await rows(`SELECT * FROM customer_displays WHERE ${column} = $1`, [prefix])).map(mapCustomerDisplay);
 }
 
+/** Whether this organization exists: the public webhook route checks it before running anything as that org. */
+export async function orgExists(adapter: DatabaseAdapter, orgId: string): Promise<boolean> {
+  if (!(adapter instanceof PostgresAdapter)) return orgId === DEFAULT_ORG_ID;
+  return (await rows('SELECT 1 FROM organizations WHERE id = $1', [orgId])).length > 0;
+}
+
 /** Every organization, for jobs that sweep each one in turn. */
 export async function listOrgIds(adapter: DatabaseAdapter): Promise<string[]> {
   if (!(adapter instanceof PostgresAdapter)) return [DEFAULT_ORG_ID];

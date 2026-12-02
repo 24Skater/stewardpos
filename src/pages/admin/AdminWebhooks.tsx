@@ -28,6 +28,7 @@ export default function AdminWebhooks() {
   const [subs, setSubs] = useState<WebhookSubscription[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([]);
   const [statusFilter, setStatusFilter] = useState<WebhookDeliveryStatus | undefined>();
+  const [inbound, setInbound] = useState<{ stripe: string; twilio: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [formUrl, setFormUrl] = useState('');
   const [formEvents, setFormEvents] = useState<string[]>([EVENT_TYPES[0]]);
@@ -57,6 +58,10 @@ export default function AdminWebhooks() {
     }
   }, [fail, statusFilter]);
 
+  useEffect(() => {
+    // Inbound URLs carry this org's id, so each org gives its providers its own.
+    webhooksApi.inboundUrls().then(setInbound).catch((error: unknown) => fail(error, 'Failed to load inbound URLs'));
+  }, [fail]);
   useEffect(() => {
     void loadSubs();
   }, [loadSubs]);
@@ -143,6 +148,18 @@ export default function AdminWebhooks() {
           </TabsList>
 
           <TabsContent value="subscriptions">
+            {inbound && (
+              <Card className="mb-6">
+                <CardHeader>
+                  <CardTitle>Inbound URLs</CardTitle>
+                  <CardDescription>Give each provider its URL. They are specific to this store.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-1 font-mono text-sm break-all">
+                  <div>Stripe: {window.location.origin}{inbound.stripe}</div>
+                  <div>Twilio: {window.location.origin}{inbound.twilio}</div>
+                </CardContent>
+              </Card>
+            )}
             <Card>
               <CardHeader>
                 <CardTitle>Subscriptions</CardTitle>

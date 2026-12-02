@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 const SUB = { id: 's1', url: 'https://hooks.example.test/in', events: ['order.created'], active: true, createdAt: 0, rotating: false };
 
 const api = {
+  inboundUrls: vi.fn(),
   list: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
@@ -29,6 +30,7 @@ const { default: AdminWebhooks } = await import('../admin/AdminWebhooks');
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.inboundUrls.mockResolvedValue({ stripe: '/api/webhooks/org-1/stripe', twilio: '/api/webhooks/org-1/twilio' });
   api.list.mockResolvedValue([SUB]);
   api.deliveries.mockResolvedValue([]);
   api.create.mockResolvedValue({ ...SUB, secret: 'whsec_created_once' });
@@ -45,6 +47,12 @@ function renderPage() {
 }
 
 describe('AdminWebhooks', () => {
+  it('shows the inbound webhook URLs of the signed-in org', async () => {
+    renderPage();
+    expect(await screen.findByText(/\/api\/webhooks\/org-1\/stripe/)).toBeTruthy();
+    expect(screen.getByText(/\/api\/webhooks\/org-1\/twilio/)).toBeTruthy();
+  });
+
   it('shows the secret once after create, and not after it is dismissed', async () => {
     renderPage();
     await screen.findByText(SUB.url);
