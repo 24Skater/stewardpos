@@ -51,6 +51,7 @@ import {
   changeDueFor,
   creditAppliedTo,
   giftCardAppliedTo,
+  membershipCreditAppliedTo,
   getTotalDiscount as totalDiscountOf,
   lineKeyOf,
   quickCashOptionsFor,
@@ -65,6 +66,7 @@ import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/component
 import GiftCardCodesDialog from "@/components/GiftCardCodesDialog";
 import GiftCardBalanceDialog from "@/components/GiftCardBalanceDialog";
 import GiftCardTender from "@/components/GiftCardTender";
+import MembershipCreditTender from "@/components/MembershipCreditTender";
 import CashDrawerDialog from "@/components/CashDrawerDialog";
 import RegisterSwitcher from "@/components/RegisterSwitcher";
 import { useToast } from "@/hooks/use-toast";
@@ -417,6 +419,7 @@ export default function POS() {
   // Gift cards: the applied tender (its code lives in memory for this sale only), cards being sold
   // (amounts, never prices), and the codes of cards just sold, held only until the dialog closes.
   const [appliedGift, setAppliedGift] = useState<AppliedGiftCard | null>(null);
+  const [useMemberCredit, setUseMemberCredit] = useState(false);
   const [giftSales, setGiftSales] = useState<number[]>([]);
   const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
   const [giftSellOpen, setGiftSellOpen] = useState(false);
@@ -532,6 +535,7 @@ export default function POS() {
   const { data: membership } = useCustomerMembership(selectedCustomer?.id);
   const memberField = () => (selectedCustomer ? { customerId: selectedCustomer.id } : {});
   useEffect(() => {
+    setUseMemberCredit(false);
     setRedeemPoints(null);
     setLoyaltyError(null);
   }, [selectedCustomer?.id]);
@@ -649,9 +653,16 @@ export default function POS() {
     [appliedGift, creditApplied, totalWithTip]
   );
 
+  // The card charge is priced by the terminal route, which does not know about membership credit.
+  const memberCreditCents = selectedPaymentMethod === 'Card' ? 0 : membership?.creditCents ?? 0;
+  const memberCreditApplied = useMemo(
+    () => (useMemberCredit ? membershipCreditAppliedTo(amountDueAfterCredit(totalWithTip, creditApplied + giftApplied), memberCreditCents) : 0),
+    [useMemberCredit, totalWithTip, creditApplied, giftApplied, memberCreditCents]
+  );
+
   const amountDue = useMemo(
-    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied),
-    [creditApplied, giftApplied, totalWithTip]
+    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied + memberCreditApplied),
+    [creditApplied, giftApplied, memberCreditApplied, totalWithTip]
   );
 
   const openExemptDialog = () => {
@@ -668,7 +679,7 @@ export default function POS() {
   };
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
-    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied);
+    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied, memberCreditApplied);
 
   const changeDue = useMemo(
     () => changeDueFor(cashTendered, amountDue),
@@ -1103,6 +1114,7 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail("");
       setSelectedCustomer(null);
+      setUseMemberCredit(false);
       setTaxExemption(null);
       setAppliedDiscounts([]);
       // Reset to first enabled payment method for next sale
@@ -1337,6 +1349,7 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail('');
       setSelectedCustomer(null);
+      setUseMemberCredit(false);
       setTaxExemption(null);
       setAppliedDiscounts([]);
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
@@ -2057,6 +2070,13 @@ export default function POS() {
               onRemove={() => setAppliedGift(null)}
             />
           )}
+
+          <MembershipCreditTender
+            creditCents={memberCreditCents}
+            appliedAmount={memberCreditApplied}
+            on={useMemberCredit}
+            onToggle={setUseMemberCredit}
+          />
 
           {/* Cash tendered */}
           {selectedPaymentMethod === 'Cash' && amountDue > 0 && (

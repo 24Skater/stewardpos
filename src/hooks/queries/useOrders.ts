@@ -36,6 +36,8 @@ export function useCreateOrder() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.orders.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.products.all });
+      // The sale may have spent membership credit; refresh the register badge.
+      queryClient.invalidateQueries({ queryKey: queryKeys.memberships.all });
     },
   });
 }

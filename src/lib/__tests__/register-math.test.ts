@@ -3,6 +3,7 @@ import type { CartItem, Order, OrderItem, StoreCredit } from '@/lib/api';
 import {
   amountDueAfterCredit,
   buildPayments,
+  membershipCreditAppliedTo,
   giftCardAppliedTo,
   withGiftSales,
   calculateDiscountAmount,
@@ -343,5 +344,20 @@ describe('gift card tender math', () => {
     const totals = { subtotal: 10, discountTotal: 0, taxTotal: 1, total: 11 };
     expect(withGiftSales(totals, 25)).toEqual({ ...totals, total: 36 });
     expect(withGiftSales(totals, 0)).toBe(totals);
+  });
+});
+
+describe('membership credit', () => {
+  it('is capped at what is owed and at the balance', () => {
+    expect(membershipCreditAppliedTo(4, 1000)).toBe(4);
+    expect(membershipCreditAppliedTo(4, 150)).toBe(1.5);
+    expect(membershipCreditAppliedTo(0, 150)).toBe(0);
+  });
+
+  it('is a tender without a reference, before the remainder', () => {
+    expect(buildPayments('Cash', null, 0, 2.5, null, 0, 1.5)).toEqual([
+      { method: 'membership_credit', amount: 1.5 },
+      { method: 'cash', amount: 2.5 },
+    ]);
   });
 });
