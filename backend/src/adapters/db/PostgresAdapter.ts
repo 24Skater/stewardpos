@@ -931,6 +931,7 @@ export class PostgresAdapter {
         id: user.id,
         email: user.email,
         passwordHash: user.password_hash,
+        mustChangePassword: user.must_change_password === true,
         name: user.name,
         roleIds: user.role_ids || [],
         status: user.status,
@@ -3660,6 +3661,8 @@ export class PostgresAdapter {
       if (user.passwordHash !== undefined) {
         updates.push(`password_hash = $${paramIndex++}`);
         values.push(user.passwordHash);
+        // A new password is a chosen one: it ends a provisioned account's forced change.
+        updates.push('must_change_password = false');
       }
       if (user.status !== undefined) {
         updates.push(`status = $${paramIndex++}`);

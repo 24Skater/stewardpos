@@ -20,6 +20,7 @@ import db from '../../services/database';
 import config from '../../config';
 import logger from '../../utils/logger';
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 import { audit } from '../../services/audit';
 import {
   createRegister as createRegisterService,
@@ -133,7 +134,8 @@ const pairSchema = z.object({
 router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { code } = pairSchema.parse(req.body);
-    const result = await redeemPairingCode(db.getAdapter(), code);
+    // The host and subscription are checked before the code is spent, so a refused caller burns nothing.
+    const result = await redeemPairingCode(db.getAdapter(), code, (orgId) => assertTenantAccess(req, orgId));
 
     if (result === 'unknown') {
       throw new AuthenticationError('That pairing code is not valid');

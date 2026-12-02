@@ -132,7 +132,7 @@ describe('password lockout columns', () => {
     expect(Object.keys(user ?? {}).sort()).toEqual(
       [
         'createdAt', 'email', 'id', 'lastLoginAt', 'name', 'orgId',
-        'passwordFailedCount', 'passwordHash', 'passwordLockedUntil',
+        'mustChangePassword', 'passwordFailedCount', 'passwordHash', 'passwordLockedUntil',
         'roleIds', 'roles', 'status',
       ].sort()
     );

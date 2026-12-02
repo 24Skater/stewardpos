@@ -11,6 +11,8 @@ import { asValidationError } from '../../utils/zod';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
+import { checkEntitlement } from '../../services/platform/entitlements';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
@@ -50,12 +52,19 @@ const KEEPALIVE_MS = 25_000;
 const SYNC_MS = 2_000;
 const TIP_ATTEMPTS_PER_WINDOW = 30;
 
+/** A revoked display, or an org whose subscription is revoked, must not keep an open stream alive. */
+export async function streamMayContinue(row: { revokedAt?: unknown } | null, orgId: string): Promise<boolean> {
+  if (!row || row.revokedAt != null) return false;
+  return (await checkEntitlement(orgId, false)).allow;
+}
+
 const pairSchema = z.object({ code: z.string().trim().min(1, 'A pairing code is required') });
 
 router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { code } = pairSchema.parse(req.body);
-    const result = await redeemDisplayCode(db.getAdapter(), code);
+    // The host and subscription are checked before the code is spent, so a refused caller burns nothing.
+    const result = await redeemDisplayCode(db.getAdapter(), code, (orgId) => assertTenantAccess(req, orgId));
     if (result === 'unknown') throw new AuthenticationError('That pairing code is not valid');
     if (result === 'expired') throw new AuthenticationError('That pairing code has expired');
     if (result === 'already_redeemed') throw new AuthenticationError('That pairing code has already been used');
@@ -122,13 +131,14 @@ router.get('/stream', requireDisplayToken, async (req: DisplayRequest, res: Resp
       unsubscribe();
       res.end();
     };
-    // Also catches a revocation made on another instance: the revoked row is checked on every tick.
+    // Also catches a revocation made on another instance, and a subscription that has lapsed since the
+    // stream opened: both are checked on every tick.
     const keepalive = setInterval(() => {
       void db
         .getAdapter()
         .getCustomerDisplayById(display.id)
-        .then((row) => {
-          if (!row || row.revokedAt != null) finish();
+        .then(async (row) => {
+          if (!(await streamMayContinue(row, display.orgId))) finish();
           else res.write(': keepalive\n\n');
         })
         .catch((error: unknown) => logger.warn('Display keepalive check failed', error));

@@ -152,8 +152,8 @@ org's UUID. UUIDs are not guessable, and `WITH CHECK` still pins the row's own
 org. Add composite keys if a real path to a foreign id appears.
 
 **Still to do.** Per-org webhook URLs, upload key prefixes and per-org settings
-in jobs (T-51); a provisioning endpoint and the host check (T-52). Until T-52,
-organizations are created by hand.
+in jobs (T-51). The console creates organizations through the provisioning
+endpoint, and the host names the org: see `docs/guides/hosted-provisioning.md`.
 
 ## Testing a change to any of this
 

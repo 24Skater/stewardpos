@@ -45,6 +45,7 @@ import locationsRoutes from './api/routes/locations';
 import registersRoutes from './api/routes/registers';
 import registerDisplaysRoutes from './api/routes/registerDisplays';
 import displayRoutes from './api/routes/display';
+import internalRoutes from './api/routes/internal';
 
 /**
  * Builds the Express application.
@@ -143,7 +144,7 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use('/api/auth/login', loginLimiter);
+app.use(['/api/auth/login', '/api/auth/password'], loginLimiter);
 
 /**
  * Brute-force protection for device pairing.
@@ -232,6 +233,9 @@ app.use('/api/health', healthRoutes);
 
 // Setup routes (no auth required - must be before other routes)
 app.use('/api/setup', setupRoutes);
+
+// Console-to-app calls, checked against the platform service token rather than a session.
+app.use('/api/internal', internalRoutes);
 
 // API routes
 app.use('/api/auth', authRoutes);

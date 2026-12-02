@@ -706,6 +706,7 @@ export class SQLiteAdapter {
         id: user.id,
         email: user.email,
         passwordHash: user.password_hash,
+        mustChangePassword: Number(user.must_change_password ?? 0) === 1,
         name: user.name,
         roleIds,
         status: user.status,
@@ -3520,6 +3521,7 @@ export class SQLiteAdapter {
       if (user.passwordHash !== undefined) {
         updates.push('password_hash = ?');
         values.push(user.passwordHash);
+        updates.push('must_change_password = 0');
       }
       if (user.status !== undefined) {
         updates.push('status = ?');

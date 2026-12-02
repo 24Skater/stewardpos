@@ -41,6 +41,9 @@ export default function Login() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  /** Signed in on a temporary password: this form becomes "choose a new one" until it is changed. */
+  const [mustChange, setMustChange] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
   /**
    * Shown on the form rather than in a toast: a rejection here is an
    * instruction the reader has to act on, and a toast that fades takes it away
@@ -62,6 +65,10 @@ export default function Login() {
 
       if (response.token) {
         authStore.setToken(response.token, response.expiresIn);
+        if (response.mustChangePassword) {
+          setMustChange(true);
+          return;
+        }
         // The guards read the session through TanStack Query; without this they
         // would still hold the cached "signed out" answer and bounce straight back.
         await invalidateSession();
@@ -79,6 +86,56 @@ export default function Login() {
       setLoading(false);
     }
   };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setFailure(null);
+    try {
+      await authApi.changePassword({ currentPassword: password, newPassword });
+      await invalidateSession();
+      navigate(safeRedirect(searchParams.get('next')), { replace: true });
+    } catch (error: unknown) {
+      setFailure(getErrorMessage(error, 'Could not change your password'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (mustChange) {
+    return (
+      <AuthLayout>
+        <div className="flex flex-col items-center mb-8">
+          <Logo variant="lockup" className="mb-6" />
+          <h1 className="text-2xl font-bold text-foreground font-headline">Choose a new password</h1>
+          <p className="text-sm text-muted-foreground mt-1">The password you were emailed is temporary.</p>
+        </div>
+        <form onSubmit={handleChangePassword} className="space-y-4">
+          <div className="space-y-2">
+            <Label htmlFor="new-password">New password</Label>
+            <Input
+              id="new-password"
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              autoComplete="new-password"
+              minLength={12}
+              required
+            />
+          </div>
+          {failure && (
+            <div role="alert" className="flex items-start gap-2 text-sm text-destructive bg-destructive/10 rounded-md px-3 py-2">
+              <ShieldAlert className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{failure}</span>
+            </div>
+          )}
+          <Button type="submit" className="w-full" disabled={loading}>
+            {loading ? 'Saving...' : 'Save and continue'}
+          </Button>
+        </form>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout>

@@ -73,7 +73,9 @@ function generateDisplayToken(): { token: string; prefix: string; hash: string }
  */
 export async function redeemDisplayCode(
   adapter: DatabaseAdapter,
-  rawCode: string
+  rawCode: string,
+  /** Runs with the code's org before anything is redeemed; throws to refuse (host, subscription). */
+  guard?: (orgId: string) => Promise<void>
 ): Promise<RedeemDisplayCodeResult> {
   const code = normalizePairingCode(rawCode);
   const candidates =
@@ -95,6 +97,7 @@ export async function redeemDisplayCode(
   if (Number(matched.pairingExpiresAt) <= Date.now()) return 'expired';
 
   const display = matched;
+  await guard?.(String(display.orgId));
   return runWithOrg(String(display.orgId), async (): Promise<RedeemDisplayCodeResult> => {
     const register = await adapter.getRegisterById(String(display.registerId));
     if (!register) return 'unknown';
