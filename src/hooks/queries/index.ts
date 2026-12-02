@@ -22,7 +22,7 @@ export {
   useUpdateVendor,
   useVendors,
 } from './usePurchaseOrders';
-export { useCustomerMembership, useEnrol, useMembershipPlans, usePaySubscription, useSavePlan, useSubscriptionAction, useSubscriptions } from './useMemberships';
+export { useBeginCardSetup, useCustomerMembership, useEnrol, useMembershipPlans, usePaySubscription, useRemoveCard, useSaveCard, useSavePlan, useSubscriptionAction, useSubscriptions } from './useMemberships';
 export { useSettings, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,

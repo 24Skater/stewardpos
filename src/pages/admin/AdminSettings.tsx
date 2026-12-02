@@ -186,6 +186,11 @@ export default function AdminSettings() {
   };
 
   const handleSave = async () => {
+    const publishable = settings.config?.stripePublishableKey?.trim();
+    if (publishable && !publishable.startsWith('pk_')) {
+      toast({ title: 'Error saving settings', description: 'The Stripe publishable key must start with pk_', variant: 'destructive' });
+      return;
+    }
     try {
       setSaving(true);
       const payload = {
@@ -648,6 +653,15 @@ export default function AdminSettings() {
                                 value={terminalCreds.stripeSecretKey || ''}
                                 onChange={(e) => setTerminalCreds({ ...terminalCreds, stripeSecretKey: e.target.value })}
                               />
+                            </div>
+                            <div>
+                              <Label htmlFor="settings-publishable-key">Publishable Key</Label>
+                              <Input id="settings-publishable-key"
+                                placeholder="pk_live_..."
+                                value={settings.config?.stripePublishableKey || ''}
+                                onChange={(e) => setSettings({ ...settings, config: { ...settings.config, stripePublishableKey: e.target.value } })}
+                              />
+                              <p className="mt-1 text-xs text-muted-foreground">Public key (pk_...), used for the membership card form. Never paste the secret key here.</p>
                             </div>
                             <div>
                               <Label htmlFor="settings-terminal-location-id">Terminal Location ID</Label>

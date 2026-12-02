@@ -67,3 +67,17 @@ export function usePaySubscription() {
     ]),
   });
 }
+
+export function useBeginCardSetup() {
+  return useMutation({ mutationFn: (id: string) => membershipsApi.beginCardSetup(id) });
+}
+
+export function useSaveCard() {
+  const invalidate = useInvalidateMemberships();
+  return useMutation({ mutationFn: ({ id, setupToken }: { id: string; setupToken: string }) => membershipsApi.saveCard(id, setupToken), onSuccess: invalidate });
+}
+
+export function useRemoveCard() {
+  const invalidate = useInvalidateMemberships();
+  return useMutation({ mutationFn: (id: string) => membershipsApi.removeCard(id), onSuccess: invalidate });
+}
