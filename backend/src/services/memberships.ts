@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import { audit } from './audit';
 import { sendEmail } from './email';
 import { isFeatureOn } from './features';
+import { chargeLatestRenewal } from './membershipCards';
 import { addDays, recordPayment, storeToday } from './invoices';
 import { toDollars } from './pricing';
 import { sendSms } from './sms';
@@ -18,8 +19,8 @@ import type { InvoicePaymentMethod } from '../adapters/db/invoices';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errors';
 
 /**
- * Memberships billed by hand: each period the job raises an invoice; the customer pays it through
- * `recordPayment` (T-23). There is no card collection yet (`payment_mode` card is stored, never used).
+ * Each period the job raises an invoice. A manual member pays it through `recordPayment` (T-23); a card-mode
+ * member is charged right after, and a declined or unreachable card just leaves the invoice for dunning.
  *
  * Every date is the org's own calendar date (`storeToday`, from settings.timezone), so a renewal,
  * the -3 / 0 / +3 / +7 day messages and the move to past_due all land on the customer's local day.
@@ -165,10 +166,16 @@ export async function runRenewals(now: Date): Promise<RenewalRun> {
   for (const sub of await adapter.listSubscriptions({ status: 'active' })) {
     try {
       if (sub.nextRenewalAt <= today) {
-        if (await renewOne(sub, today, now.getTime())) run.renewed += 1;
+        const renewed = await renewOne(sub, today, now.getTime());
+        if (renewed) {
+          run.renewed += 1;
+          await chargeLatestRenewal(renewed);
+        }
         continue;
       }
-      const unpaid = sub.latestInvoiceId !== null && !sub.latestInvoicePaid;
+      let unpaid = sub.latestInvoiceId !== null && !sub.latestInvoicePaid;
+      // Next pass retries a card that has not paid yet; the charge key is the same, so it cannot double-charge.
+      if (unpaid && (await chargeLatestRenewal(sub))) unpaid = false;
       const outcome = unpaid ? await dun(sub, today) : null;
       if (outcome) run[outcome] += 1;
       const daysUntil = daysBetween(today, sub.nextRenewalAt);
@@ -269,6 +276,7 @@ export function subscriptionToWire(s: Subscription) {
     currentPeriodStart: s.currentPeriodStart,
     nextRenewalAt: s.nextRenewalAt,
     paymentMode: s.paymentMode,
+    cardOnFile: s.cardPaymentMethodRef !== null,
     latestInvoiceId: s.latestInvoiceId,
     latestInvoicePaid: s.latestInvoicePaid,
   };

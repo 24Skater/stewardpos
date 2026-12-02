@@ -6,6 +6,7 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import db from '../../services/database';
 import { audit } from '../../services/audit';
 import * as memberships from '../../services/memberships';
+import * as cards from '../../services/membershipCards';
 
 const router = Router();
 router.use(authenticate);
@@ -22,6 +23,9 @@ router.use(authenticate);
  * POST /subscriptions/:id/resume
  * POST /subscriptions/:id/cancel   final
  * POST /subscriptions/:id/payments pay the newest renewal invoice by hand (integer cents)
+ * POST /subscriptions/:id/card/setup  start card-on-file setup; returns a Stripe client secret
+ * POST /subscriptions/:id/card         { setupToken } keep the confirmed card (references only) and bill by card
+ * DELETE /subscriptions/:id/card       back to manual payment
  *
  * Money in responses is dollars; requests carry cents, like invoices.
  */
@@ -60,6 +64,8 @@ const paymentSchema = z.object({
   amountCents: z.number().int().min(1).optional(),
   reference: z.string().min(1).max(255).optional(),
 });
+
+const cardSchema = z.object({ setupToken: z.string().trim().min(1).max(255) });
 
 function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
@@ -122,6 +128,20 @@ for (const [name, action] of Object.entries(transitions)) {
 router.post('/subscriptions/:id/payments', requirePermission('services', 'write'), handle(async (req, res) => {
   const sub = await memberships.payLatestInvoice(req, parse(idSchema, req.params.id), parse(paymentSchema, req.body));
   res.status(201).json({ success: true, data: memberships.subscriptionToWire(sub) });
+}));
+
+router.post('/subscriptions/:id/card/setup', requirePermission('services', 'write'), handle(async (req, res) => {
+  res.json({ success: true, data: await cards.beginCardSetup(req, parse(idSchema, req.params.id)) });
+}));
+
+router.post('/subscriptions/:id/card', requirePermission('services', 'write'), handle(async (req, res) => {
+  const sub = await cards.completeCardSetup(req, parse(idSchema, req.params.id), parse(cardSchema, req.body).setupToken);
+  res.json({ success: true, data: memberships.subscriptionToWire(sub) });
+}));
+
+router.delete('/subscriptions/:id/card', requirePermission('services', 'write'), handle(async (req, res) => {
+  const sub = await cards.removeCard(req, parse(idSchema, req.params.id));
+  res.json({ success: true, data: memberships.subscriptionToWire(sub) });
 }));
 
 export default router;

@@ -30,6 +30,7 @@ import {
   type NewSubscription,
   type RenewedSubscription,
   type Subscription,
+  type SubscriptionCard,
   type SubscriptionFilter,
   type SubscriptionRenewal,
   type SubscriptionStatusChange,
@@ -3403,6 +3404,22 @@ export class PostgresAdapter {
       }));
       return { invoice, subscription };
     });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE subscriptions SET stripe_customer_ref = $2::text, card_token_ref = $3::text,
+           payment_mode = CASE WHEN $3::text IS NULL THEN 'manual' ELSE 'card' END
+         WHERE id = $1 AND status <> 'cancelled' RETURNING id`,
+        [id, card.customerRef, card.paymentMethodRef]
+      );
+      return r.rows[0] ? await this.getSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
   }
 
   /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
