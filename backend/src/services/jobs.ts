@@ -1,6 +1,7 @@
 import logger from '../utils/logger';
 import db from './database';
 import { runWithOrg } from './orgContext';
+import { checkEntitlement, platformClient } from './platform/entitlements';
 import { listOrgIds } from './systemDb';
 
 /**
@@ -26,16 +27,51 @@ export function startJob(name: string, intervalMs: number, fn: () => Promise<voi
   return timer;
 }
 
+export interface ForEachOrgOptions {
+  /** 'active' skips orgs whose subscription does not allow writes; use it for jobs that bill or post. Default 'any'. */
+  requires?: 'any' | 'active';
+}
+
+/**
+ * True when the org may be billed or posted for. Unlike request gating, an unreachable console with nothing
+ * cached means NO: a delayed run is cheap, billing a revoked org is not. Standalone installs owe no subscription.
+ */
+async function isActive(orgId: string): Promise<boolean> {
+  if (!platformClient()) return true;
+  const decision = await checkEntitlement(orgId, true);
+  // state null while hosted is checkEntitlement failing open on an outage.
+  return decision.allow && decision.state !== null;
+}
+
 /**
  * Run a sweep once per organization, each inside that org's context. One org failing is logged and
- * does not stop the others.
+ * does not stop the others. With `requires: 'active'`, an org that is not entitled, or whose entitlement
+ * cannot be read, is skipped; each such run logs how many were skipped.
  */
-export async function forEachOrg(name: string, fn: () => Promise<unknown>): Promise<void> {
+export async function forEachOrg(
+  name: string,
+  fn: () => Promise<unknown>,
+  { requires = 'any' }: ForEachOrgOptions = {},
+): Promise<void> {
+  let skipped = 0;
   for (const orgId of await listOrgIds(db.getAdapter())) {
+    if (requires === 'active') {
+      let active = false;
+      try {
+        active = await isActive(orgId);
+      } catch (error) {
+        logger.error(`Job ${name} could not read the entitlement for organization ${orgId}; skipping it:`, error);
+      }
+      if (!active) {
+        skipped++;
+        continue;
+      }
+    }
     try {
       await runWithOrg(orgId, fn);
     } catch (error) {
       logger.error(`Job ${name} failed for organization ${orgId}:`, error);
     }
   }
+  if (requires === 'active') logger.info(`Job ${name} skipped ${skipped} organization(s) that are not active.`);
 }
