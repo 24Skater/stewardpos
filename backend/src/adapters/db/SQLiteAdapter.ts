@@ -6889,6 +6889,21 @@ export class SQLiteAdapter {
     }
   }
 
+  /** The oldest unsettled card attempt for a pickup order, or null; what stops a second charge. */
+  async findOpenPickupAttempt(orderId: string): Promise<PaymentAttempt | null> {
+    try {
+      const row = this.db.prepare(
+        `SELECT * FROM payment_attempts
+         WHERE json_extract(cart_snapshot, '$.pickupOrderId') = ? AND order_id IS NULL AND status IN ('pending', 'authorized')
+         ORDER BY created_at ASC, id ASC LIMIT 1`
+      ).get(orderId) as DbRow | undefined;
+      return row ? mapPaymentAttempt(row) : null;
+    } catch (error) {
+      logger.error('Error finding open pickup attempt:', error);
+      throw new DatabaseError('Failed to load the payment attempt');
+    }
+  }
+
   async getPaymentAttemptByChargeId(chargeId: string): Promise<PaymentAttempt | null> {
     try {
       const row = this.db.prepare(

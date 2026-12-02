@@ -39,9 +39,20 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
+  /** A charge already waiting on the reader (double tap, retry) answers 409 CARD_PENDING with its attempt: resume it. */
+  const startOrResume = async (): Promise<string> => {
+    try {
+      return (await pickupApi.cardCharge(order.id)).attemptId;
+    } catch (err: unknown) {
+      const body = err instanceof ApiClientError ? (err.body as { code?: string; data?: { attemptId?: string } } | undefined) : undefined;
+      if (body?.code === 'CARD_PENDING' && body.data?.attemptId) return body.data.attemptId;
+      throw err;
+    }
+  };
+
   /** Charge the reader, then ask the server to settle until it says approved, declined or we give up. */
   const payByCard = async () => {
-    const { attemptId } = await pickupApi.cardCharge(order.id);
+    const attemptId = await startOrResume();
     for (let i = 0; i < CARD_POLL_LIMIT && mounted.current; i += 1) {
       await new Promise((r) => setTimeout(r, CARD_POLL_MS));
       try {

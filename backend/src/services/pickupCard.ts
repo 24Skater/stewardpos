@@ -9,6 +9,14 @@ export const CARD_PENDING = 'CARD_PENDING';
 export const CARD_NOT_APPROVED = 'CARD_NOT_APPROVED';
 const CURRENCY = 'USD';
 
+/** An unsettled attempt already exists: never charge again. Pending is reported as such, authorized is handed back to pay with. */
+function reuseOpenAttempt(attempt: { id: string; status: string; chargeId: string | null; amountCents: number }) {
+  if (attempt.status === 'pending') {
+    throw new ConflictError('A card charge for this order is already waiting on the reader', CARD_PENDING, { attemptId: attempt.id });
+  }
+  return { chargeId: attempt.chargeId ?? '', status: 'approved' as const, attemptId: attempt.id, amount: attempt.amountCents };
+}
+
 /** The terminal charge for a pickup order's stored total. The attempt carries the order id, which is what binds the two. */
 export async function startPickupCharge(
   adapter: DatabaseAdapter,
@@ -18,6 +26,8 @@ export async function startPickupCharge(
 ) {
   const { terminal, provider } = await resolveTerminal(adapter, register);
   const amountCents = toCents(Number(order.total));
+  const existing = await adapter.findOpenPickupAttempt(order.id);
+  if (existing) return reuseOpenAttempt(existing);
   const attempt = await adapter.createPaymentAttempt({
     registerId: register.id,
     cashierUserId: cashier.userId,
@@ -27,6 +37,13 @@ export async function startPickupCharge(
     provider,
     cartSnapshot: { pickupOrderId: order.id },
   });
+  // Claim-then-check instead of a row lock held across the reader round trip: every request inserts its
+  // attempt first, and only the oldest open one may charge; a loser marks its own row failed and reuses it.
+  const winner = await adapter.findOpenPickupAttempt(order.id);
+  if (winner && winner.id !== attempt.id) {
+    await adapter.updatePaymentAttempt(attempt.id, { status: 'failed', failureReason: 'Superseded by an earlier charge for this order' });
+    return reuseOpenAttempt(winner);
+  }
   const startedAt = Date.now();
   let result;
   try {

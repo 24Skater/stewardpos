@@ -7126,6 +7126,22 @@ export class PostgresAdapter {
     }
   }
 
+  /** The oldest unsettled card attempt for a pickup order, or null; what stops a second charge. */
+  async findOpenPickupAttempt(orderId: string): Promise<PaymentAttempt | null> {
+    try {
+      const result = await this.pool.query(
+        `SELECT * FROM payment_attempts
+         WHERE cart_snapshot->>'pickupOrderId' = $1 AND order_id IS NULL AND status IN ('pending', 'authorized')
+         ORDER BY created_at ASC, id ASC LIMIT 1`,
+        [orderId]
+      );
+      return result.rows[0] ? mapPaymentAttempt(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error finding open pickup attempt:', error);
+      throw new DatabaseError('Failed to load the payment attempt');
+    }
+  }
+
   async getPaymentAttemptByChargeId(chargeId: string): Promise<PaymentAttempt | null> {
     try {
       const result = await this.pool.query(
