@@ -3,6 +3,7 @@ import db from '../../services/database';
 import logger from '../../utils/logger';
 import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
 import { orgExists } from '../../services/systemDb';
+import { isHosted } from '../../services/platform/domain';
 import { getHandler, registerHandler } from '../../webhooks/registry';
 import type { InboundEvent } from '../../webhooks/registry';
 import { stripeHandler } from '../../webhooks/stripeHandler';
@@ -48,7 +49,11 @@ router.post('/:orgId/:provider', async (req: Request, res: Response, next: NextF
 });
 
 /** The default org: one webhook URL per install, as before orgs existed. */
-router.post('/:provider', (req: Request, res: Response) => runWithOrg(DEFAULT_ORG_ID, () => receive(req, res)));
+router.post('/:provider', (req: Request, res: Response) => {
+  // Hosted: there is no default shop, so this answers like an unknown org.
+  if (isHosted()) return res.status(404).json({ error: 'Unknown organization' });
+  return runWithOrg(DEFAULT_ORG_ID, () => receive(req, res));
+});
 
 async function receive(req: Request, res: Response) {
   const provider = String(req.params.provider);

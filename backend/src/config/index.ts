@@ -308,6 +308,9 @@ try {
   if (config.platform.rootDomain && config.database.adapter !== 'postgres') {
     throw new Error('PLATFORM_ROOT_DOMAIN needs DB_ADAPTER=postgres: SQLite is single-org and cannot host several tenants.');
   }
+  if (config.platform.rootDomain && config.trustProxy < 1) {
+    throw new Error('TRUST_PROXY must be set to the number of proxy hops (at least 1) when PLATFORM_ROOT_DOMAIN is set: at 0 every tenant shares one rate-limit and gift-card lockout bucket, keyed on the proxy IP.');
+  }
 
   // After the shape is valid, before anything uses it: a production install must
   // not be running on the secrets this repository publishes. The length check

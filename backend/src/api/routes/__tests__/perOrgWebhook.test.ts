@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import crypto from 'crypto';
 
@@ -30,6 +30,7 @@ vi.mock('../../../services/database', () => ({
 vi.mock('../../../services/systemDb', () => ({ orgExists }));
 
 const { default: app } = await import('../../../app');
+const { default: config } = await import('../../../config');
 
 function signed(secret: string) {
   const body = JSON.stringify({ id: 'evt_1', object: 'event', type: 'payment_intent.succeeded', data: { object: { id: 'pi_1' } } });
@@ -82,5 +83,25 @@ describe('/api/webhooks/:orgId/:provider', () => {
 
     expect(response.status).toBe(200);
     expect(claims).toEqual([DEFAULT]);
+  });
+
+  describe('when hosted', () => {
+    const original = { ...config.platform };
+    beforeEach(() => {
+      config.platform.rootDomain = 'example.test';
+    });
+    afterEach(() => {
+      Object.assign(config.platform, original);
+    });
+
+    it('answers the legacy path like an unknown org, and the per-org path still verifies', async () => {
+      const legacy = await post('/api/webhooks/stripe', SECRETS[DEFAULT]);
+      const perOrg = await post(`/api/webhooks/${ORG_A}/stripe`, SECRETS[ORG_A]);
+
+      expect(legacy.status).toBe(404);
+      expect(legacy.body).toEqual({ error: 'Unknown organization' });
+      expect(claims).toEqual([ORG_A]);
+      expect(perOrg.status).toBe(200);
+    });
   });
 });
