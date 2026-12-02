@@ -2,7 +2,7 @@ import config from '../../config';
 import logger from '../../utils/logger';
 import { PlatformClient, canWrite, type EntitlementState } from './client';
 
-const PRODUCT = 'pos';
+export const PRODUCT = 'pos';
 
 export type EntitlementDecision =
   | { allow: true; state: EntitlementState | null }
