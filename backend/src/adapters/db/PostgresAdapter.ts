@@ -700,7 +700,7 @@ async function setTaxClassRates(
   ]);
 }
 
-const WEBHOOK_SUB_COLS = `id, url, events, active, created_at,
+const WEBHOOK_SUB_COLS = `id, url, events, active, created_at, include_customer_contact,
   (secret_prev_enc IS NOT NULL AND secret_prev_expires_at > NOW()) AS rotating`;
 
 function toWebhookSubscription(r: DbRow): WebhookSubscription {
@@ -710,6 +710,7 @@ function toWebhookSubscription(r: DbRow): WebhookSubscription {
     events: r.events,
     active: r.active,
     createdAt: new Date(r.created_at).getTime(),
+    includeCustomerContact: r.include_customer_contact !== false,
     rotating: Boolean(r.rotating),
   };
 }
@@ -1370,6 +1371,21 @@ export class PostgresAdapter {
     }
   }
 
+  /** Whether the subscription behind a delivery gets customer email and phone. Unknown delivery: no. */
+  async getDeliveryContactScope(deliveryId: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `SELECT s.include_customer_contact FROM webhook_deliveries d
+         JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.id = $1::uuid`,
+        [deliveryId]
+      );
+      return result.rows[0] ? result.rows[0].include_customer_contact !== false : false;
+    } catch (error) {
+      logger.error('Error reading webhook data scope:', error);
+      throw new DatabaseError('Failed to read webhook data scope');
+    }
+  }
+
   async markDelivery(id: string, mark: DeliveryMark): Promise<void> {
     try {
       await this.pool.query(
@@ -1779,12 +1795,18 @@ export class PostgresAdapter {
     }
   }
 
-  async createWebhookSubscription(url: string, secretEnc: string, events: string[]): Promise<WebhookSubscription> {
+  async createWebhookSubscription(
+    url: string,
+    secretEnc: string,
+    events: string[],
+    includeCustomerContact = true
+  ): Promise<WebhookSubscription> {
     try {
       const result = await this.pool.query(
-        `INSERT INTO webhook_subscriptions (url, secret_enc, events) VALUES ($1, $2, $3::jsonb)
+        `INSERT INTO webhook_subscriptions (url, secret_enc, events, include_customer_contact)
+         VALUES ($1, $2, $3::jsonb, $4)
          RETURNING ${WEBHOOK_SUB_COLS}`,
-        [url, secretEnc, JSON.stringify(events)]
+        [url, secretEnc, JSON.stringify(events), includeCustomerContact]
       );
       return toWebhookSubscription(result.rows[0]);
     } catch (error) {
@@ -1795,14 +1817,21 @@ export class PostgresAdapter {
 
   async updateWebhookSubscription(
     id: string,
-    patch: { url?: string; events?: string[]; active?: boolean }
+    patch: { url?: string; events?: string[]; active?: boolean; includeCustomerContact?: boolean }
   ): Promise<WebhookSubscription | null> {
     try {
       const result = await this.pool.query(
         `UPDATE webhook_subscriptions
-         SET url = COALESCE($2, url), events = COALESCE($3::jsonb, events), active = COALESCE($4, active)
+         SET url = COALESCE($2, url), events = COALESCE($3::jsonb, events), active = COALESCE($4, active),
+             include_customer_contact = COALESCE($5::boolean, include_customer_contact)
          WHERE id = $1 RETURNING ${WEBHOOK_SUB_COLS}`,
-        [id, patch.url ?? null, patch.events ? JSON.stringify(patch.events) : null, patch.active ?? null]
+        [
+          id,
+          patch.url ?? null,
+          patch.events ? JSON.stringify(patch.events) : null,
+          patch.active ?? null,
+          patch.includeCustomerContact ?? null,
+        ]
       );
       return result.rows[0] ? toWebhookSubscription(result.rows[0]) : null;
     } catch (error) {

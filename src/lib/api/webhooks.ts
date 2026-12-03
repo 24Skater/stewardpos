@@ -8,6 +8,10 @@ export interface WebhookSubscription {
   events: string[];
   active: boolean;
   createdAt: number;
+  /** Whether customer email and phone are sent to this endpoint. */
+  includeCustomerContact: boolean;
+  /** Present when contact data would go to a plain-http endpoint. */
+  warning?: string;
   /** True while a rotated-out secret still signs alongside the new one. */
   rotating: boolean;
 }
@@ -34,9 +38,9 @@ export interface WebhookDelivery {
 export const webhooksApi = {
   inboundUrls: () => apiClient.get<{ stripe: string; twilio: string }>('/api/admin/webhooks/inbound-urls'),
   list: () => apiClient.get<WebhookSubscription[]>('/api/admin/webhooks'),
-  create: (body: { url: string; events: string[] }) =>
+  create: (body: { url: string; events: string[]; includeCustomerContact?: boolean }) =>
     apiClient.post<WebhookSubscriptionWithSecret>('/api/admin/webhooks', body),
-  update: (id: string, body: { url?: string; events?: string[]; active?: boolean }) =>
+  update: (id: string, body: { url?: string; events?: string[]; active?: boolean; includeCustomerContact?: boolean }) =>
     apiClient.put<WebhookSubscription>(`/api/admin/webhooks/${id}`, body),
   remove: (id: string) => apiClient.delete<void>(`/api/admin/webhooks/${id}`),
   rotateSecret: (id: string) =>

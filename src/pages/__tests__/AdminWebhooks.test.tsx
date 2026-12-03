@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 
 /** Webhook screen: the signing secret is shown once, on create and rotate, then gone. */
 
-const SUB = { id: 's1', url: 'https://hooks.example.test/in', events: ['order.created'], active: true, createdAt: 0, rotating: false };
+const SUB = { id: 's1', url: 'https://hooks.example.test/in', events: ['order.created'], active: true, createdAt: 0, includeCustomerContact: true, rotating: false };
 
 const api = {
   inboundUrls: vi.fn(),
@@ -63,7 +63,7 @@ describe('AdminWebhooks', () => {
 
     const field = (await screen.findByLabelText('Secret value')) as HTMLInputElement;
     expect(field.value).toBe('whsec_created_once');
-    expect(api.create).toHaveBeenCalledWith({ url: 'https://new.example.test/h', events: ['order.created'] });
+    expect(api.create).toHaveBeenCalledWith({ url: 'https://new.example.test/h', events: ['order.created'], includeCustomerContact: true });
 
     fireEvent.click(screen.getByText('Done'));
     await waitFor(() => expect(screen.queryByLabelText('Secret value')).not.toBeInTheDocument());
@@ -78,6 +78,29 @@ describe('AdminWebhooks', () => {
 
     const field = (await screen.findByLabelText('Secret value')) as HTMLInputElement;
     expect(field.value).toBe('whsec_rotated_once');
+  });
+
+  it('turns customer contact data off, and warns when the server does', async () => {
+    api.update.mockResolvedValue({ ...SUB, includeCustomerContact: false, warning: 'This endpoint uses http' });
+    renderPage();
+    await screen.findByText(SUB.url);
+
+    fireEvent.click(screen.getByLabelText(`Customer contact data for ${SUB.url}`));
+
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith('s1', { includeCustomerContact: false }));
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: 'This endpoint uses http' }));
+  });
+
+  it('sends the contact data choice when creating', async () => {
+    renderPage();
+    await screen.findByText(SUB.url);
+
+    fireEvent.click(screen.getByText('Add webhook'));
+    fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://new.example.test/h' } });
+    fireEvent.click(screen.getByLabelText(/Include customer email and phone/));
+    fireEvent.click(screen.getByText('Create'));
+
+    await waitFor(() => expect(api.create).toHaveBeenCalledWith(expect.objectContaining({ includeCustomerContact: false })));
   });
 
   it('disables an active webhook', async () => {
@@ -149,7 +172,7 @@ describe('AdminWebhooks', () => {
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Error', variant: 'destructive' }))
     );
-    expect(api.create).toHaveBeenCalledWith({ url: 'https://10.0.0.1/h', events: ['order.created', 'customer.created'] });
+    expect(api.create).toHaveBeenCalledWith({ url: 'https://10.0.0.1/h', events: ['order.created', 'customer.created'], includeCustomerContact: true });
     expect(screen.getByLabelText('URL')).toBeInTheDocument();
   });
 

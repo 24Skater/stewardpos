@@ -4,6 +4,8 @@ import { callSibling } from './siblingClient';
 import { decryptSecret } from './credentialCrypto';
 import { assertSafeWebhookUrl, readAllowlist } from './ssrfGuard';
 import { runWithOrg } from './orgContext';
+import { isHosted } from './platform/domain';
+import { stripCustomerContact } from './outbox';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -15,6 +17,11 @@ export const DELIVERY_BATCH_SIZE = 20;
 
 export function signPayload(secret: string, timestamp: number, body: string): string {
   return crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
+}
+
+/** True when customer contact data would go to a plain-http endpoint. */
+export function isInsecureContactEndpoint(url: string, includeCustomerContact: boolean): boolean {
+  return includeCustomerContact && !/^https:\/\//i.test(url);
 }
 
 /** `failures` includes the one that just happened. */
@@ -43,6 +50,10 @@ export interface WebhookSubscription {
   events: string[];
   active: boolean;
   createdAt: number;
+  /** Whether customer email and phone are sent to this endpoint. */
+  includeCustomerContact: boolean;
+  /** Set on create and update when contact data would go to a plain-http endpoint (standalone only). */
+  warning?: string;
   /** True while a rotated-out secret is still being sent alongside the new one. */
   rotating: boolean;
 }
@@ -71,6 +82,8 @@ export interface DeliveryMark {
 interface DeliveryAdapter {
   claimDueDeliveries(limit: number): Promise<DueDelivery[]>;
   markDelivery(id: string, mark: DeliveryMark): Promise<void>;
+  /** Whether the delivery's subscription gets customer email and phone. */
+  getDeliveryContactScope(deliveryId: string): Promise<boolean>;
   getSettings(): Promise<{ providers?: Record<string, unknown> } | null | undefined>;
 }
 
@@ -80,12 +93,25 @@ async function deliverOne(
   now: number,
   allowlist: string[]
 ): Promise<void> {
+  const includeContact = await adapter.getDeliveryContactScope(d.id);
+  const attempts = d.attempts + 1;
+  if (isHosted() && isInsecureContactEndpoint(d.url, includeContact)) {
+    // Retrying cannot fix this; the owner has to switch the endpoint to https or turn contact data off.
+    await adapter.markDelivery(d.id, {
+      status: 'dead',
+      attempts,
+      nextAttemptAt: now,
+      lastStatusCode: null,
+      lastError: 'Endpoint receives customer contact data and must use https',
+    });
+    return;
+  }
   const body = JSON.stringify({
     id: d.eventId,
     type: d.eventType,
     createdAt: new Date(d.createdAt).toISOString(),
     orgId: d.orgId,
-    data: d.payload,
+    data: includeContact ? d.payload : stripCustomerContact(d.payload),
   });
   const timestamp = Math.floor(now / 1000);
   let secret: string;
@@ -103,7 +129,6 @@ async function deliverOne(
     return;
   }
 
-  const attempts = d.attempts + 1;
   // Re-checked on every send: a hostname can be re-pointed at a private address after it was saved.
   try {
     await assertSafeWebhookUrl(d.url, allowlist);
