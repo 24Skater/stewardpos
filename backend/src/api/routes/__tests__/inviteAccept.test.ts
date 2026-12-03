@@ -25,7 +25,7 @@ const query = vi.fn(async (text: string, values: unknown[] = []) => {
     }
     return { rows: live ? [{ user_id: 'u1' }] : [] };
   }
-  if (text.startsWith('SELECT email')) return { rows: [{ email: user.email, name: user.name }] };
+  if (text.startsWith('SELECT u.email')) return { rows: [{ email: user.email, name: user.name }] };
   if (text.startsWith('UPDATE users')) {
     user.passwordHash = String(values[0]);
     user.mustChange = false;
@@ -52,6 +52,7 @@ const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
 const { clearHostOrgCache } = await import('../../../services/platform/access');
 const { hashInviteToken } = await import('../../../services/inviteToken');
+const { LOCK_KEY } = await import('../../../services/orgProvisioning');
 
 const original = { ...config.platform };
 const hostA = 'alpha-stewardpos.app.platform.test';
@@ -60,6 +61,7 @@ const accept = (body: Record<string, unknown>, host = hostA) =>
 
 beforeEach(() => {
   statements.length = 0;
+  query.mockClear();
   spendOpen = false;
   Object.assign(invite, { usedAt: null, expiresAt: new Date(Date.now() + 3_600_000) });
   Object.assign(user, { passwordHash: 'old', mustChange: true });
@@ -79,6 +81,31 @@ describe('POST /api/auth/invite/accept', () => {
     expect(user.passwordHash).toMatch(/^\$2[aby]\$/);
     expect(user.mustChange).toBe(false);
     expect(JSON.stringify(response.body)).not.toContain(GOOD);
+  });
+
+  it('takes the provisioning advisory lock before it spends the invite', async () => {
+    await accept({ token: TOKEN, password: GOOD });
+
+    const texts = query.mock.calls.map((c) => c[0]);
+    const lock = query.mock.calls.find((c) => c[0].startsWith('SELECT pg_advisory_xact_lock'))!;
+    expect(lock[1]).toEqual([LOCK_KEY]);
+    expect(texts.findIndex((t) => t.startsWith('SELECT pg_advisory_xact_lock'))).toBeLessThan(
+      texts.findIndex((t) => t.startsWith('UPDATE user_invites'))
+    );
+  });
+
+  it('does not hash the password while it holds the lock', async () => {
+    await accept({ token: 'ab'.repeat(32), password: 'short' });
+
+    expect(query.mock.calls.some((c) => c[0].startsWith('SELECT pg_advisory_xact_lock'))).toBe(false);
+  });
+
+  it('clears the lockout counters with the new password', async () => {
+    await accept({ token: TOKEN, password: GOOD });
+
+    const update = query.mock.calls.find((c) => c[0].startsWith('UPDATE users'))!;
+    expect(update[0]).toContain('password_failed_count = 0');
+    expect(update[0]).toContain('password_locked_until = NULL');
   });
 
   it('refuses a token used twice', async () => {

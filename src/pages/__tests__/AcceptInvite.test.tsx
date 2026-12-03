@@ -48,6 +48,18 @@ describe('AcceptInvite', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/invalid or has expired/);
   });
 
+  it('removes the token from the address bar but still uses it', async () => {
+    acceptInvite.mockResolvedValueOnce(undefined);
+    window.history.replaceState(null, '', `/accept-invite#token=${TOKEN}`);
+    renderAt(`/accept-invite#token=${TOKEN}`);
+
+    await waitFor(() => expect(window.location.hash).toBe(''));
+    fireEvent.change(await screen.findByLabelText(/password/i), { target: { value: 'a-much-longer-passphrase' } });
+    fireEvent.click(screen.getByRole('button', { name: /set password/i }));
+
+    await waitFor(() => expect(acceptInvite).toHaveBeenCalledWith({ token: TOKEN, password: 'a-much-longer-passphrase' }));
+  });
+
   it('explains a link with no token instead of showing a form', async () => {
     renderAt('/accept-invite');
 

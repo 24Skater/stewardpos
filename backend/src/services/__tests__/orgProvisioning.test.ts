@@ -9,12 +9,19 @@ const calls: { text: string; values: unknown[] }[] = [];
 let users: Record<string, unknown>[] = [];
 let invites: Record<string, unknown>[] = [];
 let userInsertConflicts = false;
+let spendAfterRead = false;
 
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
   calls.push({ text, values });
   if (text.startsWith('INSERT INTO organizations')) return { rows: [{ id: ORG }] };
   if (text === 'SELECT id, email, must_change_password FROM users') return { rows: users };
-  if (text.startsWith('SELECT used_at FROM user_invites')) return { rows: invites };
+  if (text.startsWith('SELECT used_at FROM user_invites')) {
+    const seen = invites;
+    // The accept that wins the race commits after this read and before the replay's DELETE.
+    if (spendAfterRead) invites = invites.map((i) => ({ ...i, used_at: new Date() }));
+    return { rows: seen };
+  }
+  if (text.startsWith('DELETE FROM user_invites')) return { rows: invites.filter((i) => i.used_at == null).map(() => ({ id: 'i1' })) };
   if (text.startsWith('INSERT INTO users')) return { rows: userInsertConflicts ? [] : [{ id: 'u1' }] };
   return { rows: [] };
 });
@@ -41,6 +48,7 @@ beforeEach(() => {
   users = [];
   invites = [];
   userInsertConflicts = false;
+  spendAfterRead = false;
   sendEmail.mockReset().mockResolvedValue({ status: 'sent', detail: 'ok' });
   warn.mockReset();
   config.platform.rootDomain = 'platform.test';
@@ -54,12 +62,37 @@ describe('provisionOrg owner invite', () => {
     expect(result.ok && result.created).toBe(true);
     const url = result.ok ? result.inviteUrl! : '';
     expect(url).toMatch(/^https:\/\/grace-stewardpos\.app\.platform\.test\/accept-invite#token=[0-9a-f]{64}$/);
-    const [userId, storedHash, expiresAt] = inviteInsert().values as [string, string, Date];
+    const insert = inviteInsert();
+    const [userId, storedHash, ttlSeconds] = insert.values as [string, string, number];
     expect(userId).toBe('u1');
     expect(storedHash).toBe(hashInviteToken(tokenOf(url)));
     expect(JSON.stringify(calls)).not.toContain(tokenOf(url));
-    expect(expiresAt.getTime() - Date.now()).toBeGreaterThan(71.9 * 3_600_000);
-    expect(expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(72 * 3_600_000);
+    // Expiry is computed by the database clock, from a 72 hour interval.
+    expect(insert.text).toContain('NOW() + make_interval(secs => $3)');
+    expect(ttlSeconds).toBe(72 * 3600);
+  });
+
+  it('takes the provisioning advisory lock before it reads the invites', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: false }];
+    invites = [{ used_at: null }];
+
+    await provisionOrg(request);
+
+    const at = (prefix: string) => calls.findIndex((c) => c.text.startsWith(prefix));
+    expect(at('SELECT pg_advisory_xact_lock')).toBeGreaterThan(-1);
+    expect(at('SELECT pg_advisory_xact_lock')).toBeLessThan(at('SELECT used_at FROM user_invites'));
+  });
+
+  it('issues no new invite when the one it read as unused is spent before its DELETE', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: false }];
+    invites = [{ used_at: null }];
+    spendAfterRead = true;
+
+    const result = await provisionOrg(request);
+
+    expect(result).toEqual({ ok: true, created: true });
+    expect(calls.some((c) => c.text.startsWith('INSERT INTO user_invites'))).toBe(false);
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it('no longer flags the account for a forced password change', async () => {
@@ -114,6 +147,26 @@ describe('provisionOrg owner invite', () => {
 
     expect(result.ok && result.inviteUrl).toBeTruthy();
     expect(inviteInsert()).toBeDefined();
+  });
+
+  it('replaces the temporary password of such an owner with the unusable one', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: true }];
+
+    await provisionOrg(request);
+
+    const reset = calls.find((c) => c.text.startsWith('UPDATE users SET password_hash'))!;
+    expect(reset.text).toContain('AND must_change_password');
+    expect(reset.values[0]).toBe('u1');
+    expect(String(reset.values[1])).toMatch(/^\$2[aby]\$/);
+  });
+
+  it('does not touch the password of an owner who is only waiting on an invite', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: false }];
+    invites = [{ used_at: null }];
+
+    await provisionOrg(request);
+
+    expect(calls.some((c) => c.text.startsWith('UPDATE users'))).toBe(false);
   });
 
   it.each([

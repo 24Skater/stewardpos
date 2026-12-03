@@ -26,6 +26,7 @@ organization with its roles, settings and first administrator. The legacy `/api/
 
 - Its administrator opens the emailed link (`https://{slug}-stewardpos.app.<root>/accept-invite#token=...`), chooses a password that meets the usual policy, signs in, and then sees only its own data. The link works once and expires after 72 hours. Only a hash of the token is stored, and no password, token or link is written to a log.
 - The provisioning response also carries `inviteUrl`. When the mail cannot be sent the call still answers 201 (or 200 on a replay), so the console can show the link instead; copy it from there. Calling provisioning again before the link is used issues a new one and the old one stops working. After the owner has set a password a replay issues nothing.
+- A replay also re-invites an owner whose account still has `must_change_password` set, whether from an operator password reset or from before invites existed. The link replaces that temporary password, so the old one stops working.
 - An owner address that already belongs to a user in another shop stays a 409 (`owner_email_taken`) until one person can hold accounts in several organizations (T-62).
 - The same account on another shop's host is refused like a wrong password.
 - A lapsed subscription (READ_ONLY) lets staff look but not change anything; a cancelled one stops

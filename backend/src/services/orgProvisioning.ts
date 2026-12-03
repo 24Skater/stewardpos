@@ -28,7 +28,7 @@ export type ProvisionResult =
   | { ok: false; status: 400 | 409; error: string };
 
 /** Arbitrary constant; one provisioning per org at a time, so a retry racing the first call waits. */
-const LOCK_KEY = 4_740_002;
+export const LOCK_KEY = 4_740_002;
 const UNIQUE_VIOLATION = '23505';
 const SLUG_CONSTRAINT = 'organizations_slug_key';
 const EMAIL_CONSTRAINT = 'users_email_key';
@@ -157,18 +157,26 @@ async function grantOwner(client: Client, rawEmail: string, unusableHash: string
   const invites = (await client.query('SELECT used_at FROM user_invites WHERE user_id = $1', [only.id])).rows;
   const awaitingInvite = invites.length > 0 && invites.every((invite) => invite.used_at == null);
   if (only.must_change_password !== true && !awaitingInvite) return {};
-  await issueInvite(client, String(only.id), tokenHash);
-  return { invited: email };
+  // An owner still on a temporary password (an org from before invites, or an operator reset) loses it now:
+  // the link replaces it, so the emailed or reset password stops working.
+  if (only.must_change_password === true) {
+    await client.query('UPDATE users SET password_hash = $2 WHERE id = $1 AND must_change_password', [only.id, unusableHash]);
+  }
+  // Defence in depth with the advisory lock: if the invite we read as unused is gone (spent meanwhile), issue nothing.
+  const issued = await issueInvite(client, String(only.id), tokenHash, only.must_change_password !== true);
+  return issued ? { invited: email } : {};
 }
 
 /** One live invite per user: a replay replaces the token, so the link mailed before stops working. */
-async function issueInvite(client: Client, userId: string, tokenHash: string): Promise<void> {
-  await client.query('DELETE FROM user_invites WHERE user_id = $1 AND used_at IS NULL', [userId]);
-  await client.query('INSERT INTO user_invites (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
-    userId,
-    tokenHash,
-    new Date(Date.now() + INVITE_TTL_MS),
-  ]);
+async function issueInvite(client: Client, userId: string, tokenHash: string, requireReplaced = false): Promise<boolean> {
+  const removed = await client.query('DELETE FROM user_invites WHERE user_id = $1 AND used_at IS NULL RETURNING id', [userId]);
+  if (requireReplaced && removed.rows.length === 0) return false;
+  // The database clock, so the accept route's `expires_at > NOW()` compares like with like.
+  await client.query(
+    'INSERT INTO user_invites (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + make_interval(secs => $3))',
+    [userId, tokenHash, INVITE_TTL_MS / 1000]
+  );
+  return true;
 }
 
 /** Best effort: a failed send is not a failed provisioning, because the caller also gets the link. */

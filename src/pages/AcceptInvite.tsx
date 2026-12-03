@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthLayout, Button, Input, Label } from '@steward-apps/ui';
 import { authApi } from '@/lib/api';
@@ -13,7 +13,11 @@ import Logo from '@/components/Logo';
  */
 export default function AcceptInvite() {
   const { hash } = useLocation();
-  const token = new URLSearchParams(hash.replace(/^#/, '')).get('token');
+  // Copied once, then the fragment is dropped from the address bar so the token is not left in history or screenshots.
+  const [token] = useState(() => new URLSearchParams(hash.replace(/^#/, '')).get('token'));
+  useEffect(() => {
+    if (window.location.hash) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
