@@ -40,6 +40,7 @@ import { hasAddon } from '../../services/platform/addons';
 import { isHosted } from '../../services/platform/domain';
 import componentsRoutes from './components';
 import membershipsRoutes from './memberships';
+import accountingRoutes from './accounting';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import { closeAllDisplays } from '../../services/displayHub';
@@ -50,6 +51,7 @@ router.use(authenticate);
 // Component management routes
 router.use('/components', componentsRoutes);
 router.use('/memberships', membershipsRoutes);
+router.use('/accounting', accountingRoutes);
 
 // ===== User Management =====
 

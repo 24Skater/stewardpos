@@ -41,6 +41,15 @@ import {
 } from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
+  journalFactsSql,
+  mappingFromRow,
+  syncFromRow,
+  type AccountMapping,
+  type AccountingSync,
+  type JournalFact,
+  type JournalFactKind,
+} from './accounting';
+import {
   assertAction,
   assertEditable,
   planReceive,
@@ -3262,6 +3271,94 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
+    }
+  }
+
+  // ===== Accounting =====
+
+  async getJournalFacts(fromMs: number, toMs: number): Promise<JournalFact[]> {
+    try {
+      const sql = journalFactsSql({
+        ts: (col) => `CAST(EXTRACT(EPOCH FROM ${col}) * 1000 AS BIGINT)`,
+        within: (col) => `${col} >= to_timestamp($1 / 1000.0) AND ${col} < to_timestamp($2 / 1000.0)`,
+      });
+      const r = await this.pool.query(sql, [fromMs, toMs]);
+      return r.rows.map((row) => ({
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents),
+      }));
+    } catch (error) {
+      logger.error('Error reading journal facts:', error);
+      throw new DatabaseError('Failed to read journal facts');
+    }
+  }
+
+  async listAccountMappings(): Promise<AccountMapping[]> {
+    try {
+      const r = await this.pool.query('SELECT id, source_kind, source_id, account_ref FROM account_mappings ORDER BY source_kind, source_id NULLS FIRST');
+      return r.rows.map(mappingFromRow);
+    } catch (error) {
+      logger.error('Error listing account mappings:', error);
+      throw new DatabaseError('Failed to list account mappings');
+    }
+  }
+
+  async setAccountMapping(sourceKind: string, sourceId: string | null, accountRef: string): Promise<AccountMapping> {
+    try {
+      const updated = await this.pool.query(
+        `UPDATE account_mappings SET account_ref = $3
+         WHERE source_kind = $1 AND source_id IS NOT DISTINCT FROM $2::text
+         RETURNING id, source_kind, source_id, account_ref`,
+        [sourceKind, sourceId, accountRef]
+      );
+      if (updated.rows[0]) return mappingFromRow(updated.rows[0]);
+      const r = await this.pool.query(
+        `INSERT INTO account_mappings (source_kind, source_id, account_ref) VALUES ($1, $2, $3)
+         RETURNING id, source_kind, source_id, account_ref`,
+        [sourceKind, sourceId, accountRef]
+      );
+      return mappingFromRow(r.rows[0]);
+    } catch (error) {
+      logger.error('Error saving account mapping:', error);
+      throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  async deleteAccountMapping(id: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query('DELETE FROM account_mappings WHERE id = $1 RETURNING id', [id]);
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error deleting account mapping:', error);
+      throw new DatabaseError('Failed to delete account mapping');
+    }
+  }
+
+  async recordAccountingSync(input: AccountingSync): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO accounting_sync_log (provider, business_date, status, external_ref, error)
+         VALUES ($1, $2::date, $3, $4, $5)
+         ON CONFLICT (org_id, provider, business_date)
+         DO UPDATE SET status = EXCLUDED.status, external_ref = EXCLUDED.external_ref, error = EXCLUDED.error`,
+        [input.provider, input.businessDate, input.status, input.externalRef, input.error]
+      );
+    } catch (error) {
+      logger.error('Error recording accounting sync:', error);
+      throw new DatabaseError('Failed to record accounting sync');
+    }
+  }
+
+  async listAccountingSyncs(provider: string): Promise<AccountingSync[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT provider, business_date::text AS business_date, status, external_ref, error
+         FROM accounting_sync_log WHERE provider = $1 ORDER BY business_date`,
+        [provider]
+      );
+      return r.rows.map(syncFromRow);
+    } catch (error) {
+      logger.error('Error listing accounting syncs:', error);
+      throw new DatabaseError('Failed to list accounting syncs');
     }
   }
 

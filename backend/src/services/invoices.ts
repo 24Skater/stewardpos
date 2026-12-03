@@ -37,9 +37,14 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /** Today's date in the store's timezone as `YYYY-MM-DD`; an unknown zone falls back to UTC. */
 export async function storeToday(nowMs: number = Date.now()): Promise<string> {
   const settings = (await db.getAdapter().getSettings()) as { timezone?: string } | null;
+  return dateInZone(nowMs, settings?.timezone);
+}
+
+/** The calendar date of an instant in an IANA zone as `YYYY-MM-DD`; an unknown zone falls back to UTC. */
+export function dateInZone(nowMs: number, timeZone?: string): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
-      timeZone: settings?.timezone || 'UTC',
+      timeZone: timeZone || 'UTC',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',

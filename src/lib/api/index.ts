@@ -75,6 +75,16 @@ export type {
   FromQuoteRequest,
   InvoicePaymentRequest,
 } from './invoices';
+export { accountingApi } from './accounting';
+export type {
+  AccountMapping,
+  AccountMappingInput,
+  DailySummary,
+  JournalLine,
+  JournalRange,
+  JournalSourceKind,
+  UnmappedSource,
+} from './accounting';
 export { membershipsApi } from './memberships';
 export type {
   EnrolRequest,
