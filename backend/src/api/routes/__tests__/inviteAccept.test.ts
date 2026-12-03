@@ -14,6 +14,7 @@ const invite = { id: 'inv-1', orgId: ORG_A, usedAt: null as Date | null, expires
 const user = { email: 'pastor@example.com', name: 'pastor', passwordHash: 'old', mustChange: true };
 const statements: string[] = [];
 let spendOpen = false;
+let failUsersUpdate = false;
 
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
   statements.push(text);
@@ -27,6 +28,7 @@ const query = vi.fn(async (text: string, values: unknown[] = []) => {
   }
   if (text.startsWith('SELECT u.email')) return { rows: [{ email: user.email, name: user.name }] };
   if (text.startsWith('UPDATE users')) {
+    if (failUsersUpdate) throw new Error('connection lost');
     user.passwordHash = String(values[0]);
     user.mustChange = false;
   }
@@ -161,6 +163,21 @@ describe('POST /api/auth/invite/accept', () => {
 });
 
 describe('rate limiting', () => {
+  it('rolls back the spend when setting the password fails, so the invite still works', async () => {
+    failUsersUpdate = true;
+    let response;
+    try {
+      response = await accept({ token: TOKEN, password: GOOD });
+    } finally {
+      failUsersUpdate = false;
+    }
+
+    expect(response.status).toBe(500);
+    expect(statements).toContain('ROLLBACK');
+    expect(invite.usedAt).toBeNull();
+    expect(user.passwordHash).toBe('old');
+  });
+
   it('throttles repeated failures like the other auth routes', async () => {
     const statuses: number[] = [];
     for (let i = 0; i < 12; i++) statuses.push((await accept({ token: 'cd'.repeat(32), password: GOOD })).status);
