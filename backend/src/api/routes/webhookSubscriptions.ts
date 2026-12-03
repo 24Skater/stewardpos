@@ -11,6 +11,8 @@ import { audit } from '../../services/audit';
 import { EVENT_CATALOG } from '../../services/outbox';
 import { encryptSecret } from '../../services/credentialCrypto';
 import { assertSafeWebhookUrl, readAllowlist, SsrfError } from '../../services/ssrfGuard';
+import { isHosted } from '../../services/platform/domain';
+import { isInsecureContactEndpoint } from '../../services/webhookDelivery';
 
 /**
  * Webhook subscription admin. Secrets are returned once, on create and rotate,
@@ -27,8 +29,24 @@ const eventTypes = Object.keys(EVENT_CATALOG) as [string, ...string[]];
 const createSchema = z.object({
   url: z.string().url().max(2048),
   events: z.array(z.enum(eventTypes)).min(1),
+  includeCustomerContact: z.boolean().default(true),
 });
 const updateSchema = partialUpdate(createSchema.extend({ active: z.boolean() }));
+
+const HTTP_CONTACT_WARNING =
+  'This endpoint uses http, so customer email and phone travel unencrypted. Use https, or turn off customer contact data.';
+
+/**
+ * Customer contact data over plain http: refused when hosted, a warning otherwise.
+ * Returns the warning to send back, if any.
+ */
+function checkContactTransport(url: string, includeCustomerContact: boolean): string | undefined {
+  if (!isInsecureContactEndpoint(url, includeCustomerContact)) return undefined;
+  if (isHosted()) {
+    throw new ValidationError('An endpoint that receives customer contact data must use https. Use an https URL or turn off customer contact data.');
+  }
+  return HTTP_CONTACT_WARNING;
+}
 
 function newSecret(): string {
   return `whsec_${crypto.randomBytes(32).toString('base64url')}`;
@@ -43,6 +61,17 @@ async function checkUrl(url: string): Promise<void> {
     if (error instanceof SsrfError) throw new ValidationError(error.message);
     throw error;
   }
+}
+
+/** The transport check for an update, against the url and contact setting the subscription will have afterwards. */
+async function checkPatchTransport(
+  id: string,
+  patch: { url?: string; includeCustomerContact?: boolean }
+): Promise<string | undefined> {
+  if (patch.url === undefined && patch.includeCustomerContact === undefined) return undefined;
+  const current = (await db.getAdapter().listWebhookSubscriptions()).find((s) => s.id === id);
+  if (!current) return undefined; // the update then answers 404
+  return checkContactTransport(patch.url ?? current.url, patch.includeCustomerContact ?? current.includeCustomerContact);
 }
 
 function fail(error: unknown, next: NextFunction): void {
@@ -86,11 +115,14 @@ router.post('/deliveries/:id/redeliver', requirePermission('settings', 'write'),
 router.post('/', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const data = createSchema.parse(req.body);
+    const warning = checkContactTransport(data.url, data.includeCustomerContact);
     await checkUrl(data.url);
     const secret = newSecret();
-    const created = await db.getAdapter().createWebhookSubscription(data.url, encryptSecret(secret), data.events);
+    const created = await db
+      .getAdapter()
+      .createWebhookSubscription(data.url, encryptSecret(secret), data.events, data.includeCustomerContact);
     await audit(req, { action: 'create', entity: 'webhook_subscription', entityId: created.id, after: created });
-    res.status(201).json({ success: true, data: { ...created, secret } });
+    res.status(201).json({ success: true, data: { ...created, secret, ...(warning ? { warning } : {}) } });
   } catch (error) {
     fail(error, next);
   }
@@ -99,11 +131,12 @@ router.post('/', requirePermission('settings', 'write'), async (req: AuthRequest
 router.put('/:id', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const patch = updateSchema.parse(req.body);
+    const warning = await checkPatchTransport(String(req.params.id), patch);
     if (patch.url) await checkUrl(patch.url);
     const updated = await db.getAdapter().updateWebhookSubscription(String(req.params.id), patch);
     if (!updated) throw new NotFoundError('Webhook subscription not found');
     await audit(req, { action: 'update', entity: 'webhook_subscription', entityId: updated.id, after: updated });
-    res.json({ success: true, data: updated });
+    res.json({ success: true, data: { ...updated, ...(warning ? { warning } : {}) } });
   } catch (error) {
     fail(error, next);
   }

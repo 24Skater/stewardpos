@@ -186,7 +186,7 @@ function taxWriteError(error: unknown, action: string): Error {
   return new DatabaseError(`Failed to ${action}`);
 }
 
-const WEBHOOK_SUB_COLS = `id, url, events, active, created_at,
+const WEBHOOK_SUB_COLS = `id, url, events, active, created_at, include_customer_contact,
   (secret_prev_enc IS NOT NULL AND secret_prev_expires_at > ?) AS rotating`;
 
 function toWebhookSubscription(r: DbRow): WebhookSubscription {
@@ -196,6 +196,7 @@ function toWebhookSubscription(r: DbRow): WebhookSubscription {
     events: JSON.parse(r.events),
     active: r.active === 1,
     createdAt: r.created_at,
+    includeCustomerContact: r.include_customer_contact !== 0,
     rotating: r.rotating === 1,
   };
 }
@@ -1107,6 +1108,22 @@ export class SQLiteAdapter {
     }
   }
 
+  /** Whether the subscription behind a delivery gets customer email and phone. Unknown delivery: no. */
+  async getDeliveryContactScope(deliveryId: string): Promise<boolean> {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT s.include_customer_contact FROM webhook_deliveries d
+           JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.id = ?`
+        )
+        .get(deliveryId) as DbRow | undefined;
+      return row ? row.include_customer_contact !== 0 : false;
+    } catch (error) {
+      logger.error('Error reading webhook data scope:', error);
+      throw new DatabaseError('Failed to read webhook data scope');
+    }
+  }
+
   async claimDueDeliveries(limit: number): Promise<DueDelivery[]> {
     try {
       // Leased for 5 minutes so an overlapping runner skips rows already taken.
@@ -1557,12 +1574,19 @@ export class SQLiteAdapter {
     return row ? toWebhookSubscription(row) : null;
   }
 
-  async createWebhookSubscription(url: string, secretEnc: string, events: string[]): Promise<WebhookSubscription> {
+  async createWebhookSubscription(
+    url: string,
+    secretEnc: string,
+    events: string[],
+    includeCustomerContact = true
+  ): Promise<WebhookSubscription> {
     try {
       const id = crypto.randomUUID();
       this.db
-        .prepare('INSERT INTO webhook_subscriptions (id, url, secret_enc, events, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, url, secretEnc, JSON.stringify(events), Date.now());
+        .prepare(
+          'INSERT INTO webhook_subscriptions (id, url, secret_enc, events, created_at, include_customer_contact) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(id, url, secretEnc, JSON.stringify(events), Date.now(), includeCustomerContact ? 1 : 0);
       return this.getWebhookSubscription(id) as WebhookSubscription;
     } catch (error) {
       logger.error('Error creating webhook subscription:', error);
@@ -1572,19 +1596,21 @@ export class SQLiteAdapter {
 
   async updateWebhookSubscription(
     id: string,
-    patch: { url?: string; events?: string[]; active?: boolean }
+    patch: { url?: string; events?: string[]; active?: boolean; includeCustomerContact?: boolean }
   ): Promise<WebhookSubscription | null> {
     try {
       this.db
         .prepare(
           `UPDATE webhook_subscriptions
-           SET url = COALESCE(?, url), events = COALESCE(?, events), active = COALESCE(?, active)
+           SET url = COALESCE(?, url), events = COALESCE(?, events), active = COALESCE(?, active),
+               include_customer_contact = COALESCE(?, include_customer_contact)
            WHERE id = ?`
         )
         .run(
           patch.url ?? null,
           patch.events ? JSON.stringify(patch.events) : null,
           patch.active === undefined ? null : patch.active ? 1 : 0,
+          patch.includeCustomerContact === undefined ? null : patch.includeCustomerContact ? 1 : 0,
           id
         );
       return this.getWebhookSubscription(id);

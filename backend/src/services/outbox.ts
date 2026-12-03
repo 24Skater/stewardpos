@@ -66,10 +66,49 @@ export interface OrderCreatedData {
   pickupCode: string | null;
   paid: boolean;
   customer: { name: string | null };
+  card: OrderCreatedCard | null;
   lines: OrderCreatedLine[];
 }
 
+/** The only card fields that ever leave the system: never a PAN, expiry, CVC, cryptogram or auth code. */
+export interface OrderCreatedCard {
+  brand: string | null;
+  last4: string | null;
+  /** The processor's transaction reference. */
+  reference: string | null;
+}
+
+const LAST4 = /^\d{4}$/;
+
+function cardFor(created: CreatedOrderLike): OrderCreatedCard | null {
+  const reference = typeof created.cardTransactionId === 'string' ? created.cardTransactionId : null;
+  const receipt = (created.cardReceipt ?? null) as Record<string, unknown> | null;
+  if (!reference && !receipt) return null;
+  const last4 = receipt?.last4;
+  return {
+    brand: typeof receipt?.applicationPreferredName === 'string' ? receipt.applicationPreferredName : null,
+    last4: typeof last4 === 'string' && LAST4.test(last4) ? last4 : null,
+    reference,
+  };
+}
+
+// Keys that identify a customer's contact details wherever they appear in an event.
+const CONTACT_KEYS = new Set(['customerEmail', 'customerPhone', 'email', 'phone']);
+
+/** A copy of an event payload with customer email and phone removed, at any depth. */
+export function stripCustomerContact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripCustomerContact);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !CONTACT_KEYS.has(key))
+      .map(([key, v]) => [key, stripCustomerContact(v)])
+  );
+}
+
 interface CreatedOrderLike {
+  cardTransactionId?: unknown;
+  cardReceipt?: unknown;
   id?: unknown;
   externalSource?: unknown;
   externalId?: unknown;
@@ -83,8 +122,11 @@ interface CreatedOrderLike {
 /** The order as created plus the additive fields in `OrderCreatedData`. */
 export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T & OrderCreatedData {
   const externalSource = (created.externalSource as string | null | undefined) ?? null;
+  // The raw card receipt and auth code stay in the database; receivers get `card` instead.
+  const { cardReceipt: _receipt, cardAuthCode: _authCode, ...rest } = created as T & { cardAuthCode?: unknown };
   return {
-    ...created,
+    ...(rest as T),
+    card: cardFor(created),
     orderId: String(created.id),
     source: externalSource ?? 'pos',
     externalSource,

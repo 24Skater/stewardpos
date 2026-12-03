@@ -313,6 +313,40 @@ describe('card at pickup', () => {
     expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, { status: 'completed', orderId: 'o1' });
   });
 
+  it('still answers paid when linking the attempt afterwards fails', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt());
+    updatePaymentAttempt.mockRejectedValueOnce(new Error('db down'));
+    expect((await pay()).status).toBe(200);
+    expect(payPickupOrder).toHaveBeenCalled();
+  });
+
+  it('refuses card and payment on a register that is not active', async () => {
+    getRegisters.mockResolvedValue([{ ...REGISTER, status: 'suspended' }]);
+    expect((await charge()).status).toBe(409);
+    expect((await pay()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+  });
+
+  it('refuses card and payment until a cashier signs in where the register requires it', async () => {
+    getRegisters.mockResolvedValue([{ ...REGISTER, requireSignIn: true }]);
+    expect((await charge()).status).toBe(409);
+    expect((await pay()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+  });
+
+  it('takes no payment on a cancelled order', async () => {
+    orders.o1 = order('o1', { paid: false, fulfillmentStatus: 'CANCELED' });
+    expect((await pay()).status).toBe(409);
+    expect((await charge()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('reports a settings failure on the card terminal check as an error', async () => {
+    getSettings.mockResolvedValueOnce({ features: { pickup: true } }).mockRejectedValueOnce(new Error('db down'));
+    expect((await request(app).get('/api/pickup/card-terminal').set(auth)).status).toBe(500);
+  });
+
   it('settles a pending attempt from the processor through recordChargeOutcome', async () => {
     getPaymentAttemptById.mockResolvedValueOnce(attempt({ status: 'pending' })).mockResolvedValue(attempt());
     getPaymentAttemptByChargeId.mockResolvedValue({ id: ATT, status: 'pending' });

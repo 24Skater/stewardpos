@@ -65,6 +65,7 @@ const startServer = async () => {
       return runDeliveries({
         claimDueDeliveries: (limit) => claimDueDeliveries(adapter, limit),
         markDelivery: (id, mark) => adapter.markDelivery(id, mark),
+        getDeliveryContactScope: (id) => adapter.getDeliveryContactScope(id),
         getSettings: () => adapter.getSettings(),
       });
     });

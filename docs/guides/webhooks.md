@@ -53,7 +53,8 @@ The data is the order as the API returns it (amounts in dollars, `tipCents` and 
 | `fulfillmentStatus` | `SUBMITTED` and so on for pickup orders, null for register sales |
 | `pickupCode` | Six character code the customer quotes at pickup, or null |
 | `paid` | false when the customer pays at pickup |
-| `customer.name` | Name only; build against this, not the older `customerEmail` and `customerPhone` fields |
+| `customer.name` | Name only; build against this, not the older `customerEmail` and `customerPhone` fields, which are removed for endpoints with customer contact data switched off |
+| `card` | `{ brand, last4, reference }` for a card sale, otherwise null. See "Verifying and protecting webhook data" |
 | `lines` | `name`, `quantity`, `modifiers` (`[{ "name" }]`), `note` (or null) and `lineTotal` in dollars |
 
 ```json
@@ -75,24 +76,40 @@ The data is the order as the API returns it (amounts in dollars, `tipCents` and 
 
 (The example is trimmed; the older order fields such as `total`, `taxTotal` and `items` are still sent.) New fields may be added over time, so ignore fields you do not know. See [kitchen-integration.md](kitchen-integration.md) and [ecommerce-adapters.md](ecommerce-adapters.md).
 
-## Verifying the signature
+## Verifying and protecting webhook data
 
-Each request carries `Steward-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `t + "." + raw request body`, keyed with the subscription secret. Reject requests whose `t` is far from your clock.
+`order.created` carries the customer's email and phone (`customerEmail`, `customerPhone`) and a `card` summary. Treat them as personal data.
 
-For 24 hours after a secret is rotated the header carries two `v1=` values, one for the new secret and one for the old. Accept the request if either matches.
+**Card data.** Only `card.brand`, `card.last4` and `card.reference` (the processor's transaction reference) are ever sent, on `order.created` and on every other event. A full card number, expiry, security code, cryptogram and authorization code are never in a payload. `card` is null for a sale paid another way. The older `cardReceipt` and `cardAuthCode` fields are no longer sent; `cardTransactionId` is unchanged.
+
+**Customer contact data per endpoint.** Each subscription has "Include customer email and phone" (Admin, Webhooks; `includeCustomerContact` in the API). It is on for every subscription that existed before and on by default for new ones. Turn it off and `customerEmail`, `customerPhone` and any other `email` or `phone` field are removed from that endpoint's payloads. Send contact data only to systems that need it.
+
+**https.** On a hosted store an endpoint that receives contact data must be `https://`: creating or updating one otherwise is refused with a validation error, and a delivery to an existing one is marked dead without being sent. On a standalone install `http://` is allowed (it is only accepted for hosts in the webhook allow-list) and the response carries a `warning` field; the Webhooks screen shows it.
+
+**Signature.** Each request carries `Steward-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of `t + "." + raw request body`, keyed with the subscription secret. The timestamp is part of what is signed, so a captured request cannot be replayed with a new time. Reject a request whose `t` is more than 5 minutes from your clock, and compare signatures in constant time.
+
+**Rotating the secret.** For 24 hours after a rotation the header carries two `v1=` values, one for the new secret and one for the old. Accept the request if either matches, then switch to the new secret.
 
 ```js
 const crypto = require('crypto');
 
-function verify(secret, header, rawBody) {
+const TOLERANCE_SECONDS = 300;
+
+// rawBody must be the exact bytes received (a Buffer or string), not re-serialised JSON.
+function verify(secret, header, rawBody, nowSeconds = Math.floor(Date.now() / 1000)) {
   const parts = header.split(',').map((p) => p.split('='));
-  const t = parts.find(([k]) => k === 't')[1];
-  const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
-  return parts.some(
-    ([k, v]) => k === 'v1' && v.length === expected.length && crypto.timingSafeEqual(Buffer.from(v), Buffer.from(expected))
-  );
+  const t = Number(parts.find(([k]) => k === 't')?.[1]);
+  if (!Number.isFinite(t) || Math.abs(nowSeconds - t) > TOLERANCE_SECONDS) return false;
+
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest();
+  return parts.some(([k, v]) => {
+    if (k !== 'v1' || !/^[0-9a-f]{64}$/.test(v)) return false;
+    return crypto.timingSafeEqual(Buffer.from(v, 'hex'), expected);
+  });
 }
 ```
+
+**Logs.** Steward never writes a payload body to its logs or to the delivery history. The Deliveries tab keeps the event id, endpoint, status, attempts, HTTP status and a short error. Keep your own logs free of request bodies too.
 
 ## Retries
 
