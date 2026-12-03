@@ -3517,16 +3517,16 @@ export class PostgresAdapter {
   }
 
   /** The credit a sale was paid with and how much of it earlier returns already put back; null when none was used. */
-  async getMembershipCreditRefundRoom(orderId: string): Promise<CreditRefundRoom | null> {
+  async getMembershipCreditRefundRoom(orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
     try {
-      return await this.creditRefundRoom(this.pool, orderId);
+      return await this.creditRefundRoom(this.pool, orderId, excludeReturnId);
     } catch (error) {
       logger.error('Error reading membership credit refund room:', error);
       throw new DatabaseError('Failed to read membership credit refund room');
     }
   }
 
-  private async creditRefundRoom(q: Pick<PoolClient, 'query'>, orderId: string): Promise<CreditRefundRoom | null> {
+  private async creditRefundRoom(q: Pick<PoolClient, 'query'>, orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
     const paid = await q.query(
       `SELECT reference, SUM(amount_cents)::bigint AS cents FROM payments
        WHERE order_id = $1::uuid AND method = 'membership_credit' GROUP BY reference`,
@@ -3534,8 +3534,9 @@ export class PostgresAdapter {
     );
     if (!paid.rows[0]) return null;
     const refunded = await q.query(
-      `SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE order_id = $1::uuid AND kind = 'refund'`,
-      [orderId]
+      `SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger
+       WHERE order_id = $1::uuid AND kind = 'refund' AND return_id IS DISTINCT FROM $2::uuid`,
+      [orderId, excludeReturnId ?? null]
     );
     return { subscriptionId: String(paid.rows[0].reference), paidCents: Number(paid.rows[0].cents), refundedCents: Number(refunded.rows[0].cents) };
   }

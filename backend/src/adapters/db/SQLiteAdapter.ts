@@ -3298,23 +3298,23 @@ export class SQLiteAdapter {
       .run(input.subscriptionId, -input.amountCents, input.orderId);
   }
 
-  async getMembershipCreditRefundRoom(orderId: string): Promise<CreditRefundRoom | null> {
+  async getMembershipCreditRefundRoom(orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
     try {
-      return this.creditRefundRoom(orderId);
+      return this.creditRefundRoom(orderId, excludeReturnId);
     } catch (error) {
       logger.error('Error reading membership credit refund room:', error);
       throw new DatabaseError('Failed to read membership credit refund room');
     }
   }
 
-  private creditRefundRoom(orderId: string): CreditRefundRoom | null {
+  private creditRefundRoom(orderId: string, excludeReturnId?: string): CreditRefundRoom | null {
     const paid = this.db
       .prepare("SELECT reference, SUM(amount_cents) AS cents FROM payments WHERE order_id = ? AND method = 'membership_credit' GROUP BY reference")
       .get(orderId) as DbRow | undefined;
     if (!paid) return null;
     const refunded = this.db
-      .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE order_id = ? AND kind = 'refund'")
-      .get(orderId) as DbRow;
+      .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE order_id = ? AND kind = 'refund' AND return_id IS NOT ?")
+      .get(orderId, excludeReturnId ?? null) as DbRow;
     return { subscriptionId: String(paid.reference), paidCents: Number(paid.cents), refundedCents: Number(refunded.cents) };
   }
 

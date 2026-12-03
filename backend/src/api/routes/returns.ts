@@ -451,9 +451,11 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
     const originalOrder = returnData.originalOrderId
       ? await adapter.getOrderById(returnData.originalOrderId as string)
       : null;
+    // This return's own refund row is left out, so a retry after the restore committed splits the same way
+    // and reuses the card refund's idempotency key instead of paying the credit share out on the card.
     const creditRoom =
       originalOrder && data.refundMethod === 'original_payment'
-        ? await adapter.getMembershipCreditRefundRoom(String(returnData.originalOrderId))
+        ? await adapter.getMembershipCreditRefundRoom(String(returnData.originalOrderId), id)
         : null;
     const creditCents = creditRoom
       ? creditRefundCents(creditRoom, toCents(refundAmount), toCents(Number(originalOrder?.total ?? 0)))

@@ -112,6 +112,7 @@ describe('POST /api/returns/:id/process-refund — membership credit', () => {
     expect(response.status).toBe(200);
     expect(refundCharge).toHaveBeenCalledWith(expect.objectContaining({ amount: 1500 }));
     expect(restoreMembershipBenefitsForReturn).toHaveBeenCalledWith('ret-1', 1000);
+    expect(getMembershipCreditRefundRoom).toHaveBeenCalledWith(expect.any(String), 'ret-1');
   });
 
   it('needs no card when the sale was paid wholly with credit', async () => {

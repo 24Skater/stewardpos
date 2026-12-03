@@ -77,6 +77,9 @@ describeSqlite('returns give back membership benefits', () => {
     const r = await ret(order.id, 1);
     expect((await h.adapter.restoreMembershipBenefitsForReturn(r, 400)).creditCents).toBe(400);
     expect((await h.adapter.restoreMembershipBenefitsForReturn(r, 400)).creditCents).toBe(0);
+    // A retry of the same return sees the room as it was, so the card share and its idempotency key do not change.
+    expect(await h.adapter.getMembershipCreditRefundRoom(String(order.id), r)).toMatchObject({ refundedCents: 0 });
+    expect(await h.adapter.getMembershipCreditRefundRoom(String(order.id))).toMatchObject({ refundedCents: 400 });
     expect(await h.adapter.getMembershipCreditCents(sub.id)).toBe(1900);
     expect(h.db.prepare("SELECT return_id, order_id FROM membership_credit_ledger WHERE kind = 'refund'").all()).toEqual([{ return_id: r, order_id: order.id }]);
 
