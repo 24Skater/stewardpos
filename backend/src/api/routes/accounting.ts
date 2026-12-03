@@ -6,6 +6,8 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import db from '../../services/database';
 import { audit } from '../../services/audit';
 import { buildJournal, journalToCsv, mergeUnmapped, JOURNAL_SOURCE_KINDS } from '../../services/journal';
+import { JOURNAL_FORMATS } from '../../services/journalFormats';
+import type { JournalFormat } from '../../services/journalFormats';
 
 const router = Router();
 router.use(authenticate);
@@ -19,6 +21,7 @@ router.use(authenticate);
  * DELETE /mappings/:id
  * GET    /summary?from&to           balanced journal per day plus sources with no account (dates YYYY-MM-DD)
  * GET    /journal.csv?from&to       the same journal as CSV; at most 366 days
+ * GET    /journal.:format?from&to   qbo (QuickBooks Online CSV), iif (QuickBooks Desktop) or xero (Xero CSV)
  */
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Dates are YYYY-MM-DD');
@@ -74,6 +77,17 @@ router.get('/journal.csv', requirePermission('reports', 'read'), handle(async (r
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="journal-${from}-to-${to}.csv"`);
   res.send(csv);
+}));
+
+router.get('/journal.:format', requirePermission('reports', 'read'), handle(async (req, res) => {
+  const format = String(req.params.format);
+  if (!Object.hasOwn(JOURNAL_FORMATS, format)) throw new NotFoundError('Journal format');
+  const spec = JOURNAL_FORMATS[format as JournalFormat];
+  const { from, to } = parse(rangeSchema, req.query);
+  const body = spec.serialize(await buildJournal(from, to));
+  res.setHeader('Content-Type', spec.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="journal-${format}-${from}-to-${to}.${spec.extension}"`);
+  res.send(body);
 }));
 
 export default router;

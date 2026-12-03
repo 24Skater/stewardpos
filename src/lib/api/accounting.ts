@@ -46,6 +46,9 @@ export interface JournalRange {
   to: string;
 }
 
+/** `csv` is the generic journal; the others import straight into QuickBooks Online, QuickBooks Desktop and Xero. */
+export type JournalFormat = 'csv' | 'qbo' | 'iif' | 'xero';
+
 const base = '/api/admin/accounting';
 
 export const accountingApi = {
@@ -55,4 +58,5 @@ export const accountingApi = {
   summary: (range: JournalRange) =>
     apiClient.get<{ days: DailySummary[]; unmapped: UnmappedSource[] }>(`${base}/summary${qs(range)}`),
   journalCsv: (range: JournalRange) => apiClient.getBlob(`${base}/journal.csv${qs(range)}`),
+  journalFile: (format: JournalFormat, range: JournalRange) => apiClient.getBlob(`${base}/journal.${format}${qs(range)}`),
 };

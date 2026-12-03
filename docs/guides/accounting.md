@@ -29,6 +29,8 @@ Each source needs an account (a name or number from your chart of accounts). A m
 
 Pick a date range (at most 366 days) and choose Download CSV: columns are Date, Account, Description, Debit, Credit. Amounts are dollars. API: `GET /api/admin/accounting/journal.csv?from=YYYY-MM-DD&to=YYYY-MM-DD`; reading needs the reports permission and changing mappings needs settings write.
 
+Use the Format picker to download a file that imports into QuickBooks Online, QuickBooks Desktop (IIF) or Xero instead; see [accounting-exports.md](accounting-exports.md) for the import steps.
+
 ## Not covered yet
 
 Gift cards voided or expired, reloads taken outside a sale, and cash drawer over/short are not in the journal.

@@ -181,15 +181,20 @@ export function mergeUnmapped(days: readonly DailySummary[]): UnmappedSource[] {
   return [...merged.values()];
 }
 
+/** Text a spreadsheet will not run as a formula. */
+export function defuse(value: string): string {
+  return /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+}
+
 /** A cell a spreadsheet will not run as a formula, quoted when it needs to be. */
-function cell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+export function cell(value: string): string {
+  const safe = defuse(value);
   return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-const money = (cents: number): string => (cents / 100).toFixed(2);
+export const money = (cents: number): string => (cents / 100).toFixed(2);
 
-/** The general journal as CSV, one row per line. A separate serializer so other formats (T-67) can sit beside it. */
+/** The general journal as CSV, one row per line. Other formats sit beside it in journalFormats.ts. */
 export function journalToCsv(days: readonly DailySummary[]): string {
   const rows = days.flatMap((day) =>
     day.lines.map((l) =>

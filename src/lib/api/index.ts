@@ -82,6 +82,7 @@ export type {
   DailySummary,
   JournalLine,
   JournalRange,
+  JournalFormat,
   JournalSourceKind,
   UnmappedSource,
 } from './accounting';
