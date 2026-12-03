@@ -21,6 +21,7 @@ export type AuditEntity =
   | 'quote'
   | 'invoice'
   | 'membership_plan'
+  | 'account_mapping'
   | 'subscription'
   | 'vendor'
   | 'purchase_order'

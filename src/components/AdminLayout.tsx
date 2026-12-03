@@ -24,7 +24,7 @@ import {
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award, Truck } from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award, Truck, BookOpen } from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -64,6 +64,7 @@ const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?
   { path: '/admin/quotes', label: 'Quotes', icon: FileCheck },
   { path: '/admin/invoices', label: 'Invoices', icon: Receipt },
   { path: '/admin/memberships', label: 'Memberships', icon: Award },
+  { path: '/admin/accounting', label: 'Accounting', icon: BookOpen },
   { path: '/admin/tax', label: 'Tax', icon: Percent },
   { path: '/admin/modifiers', label: 'Modifiers', icon: SlidersHorizontal },
   { path: '/admin/gift-cards', label: 'Gift Cards', icon: Gift, feature: 'giftCards' },

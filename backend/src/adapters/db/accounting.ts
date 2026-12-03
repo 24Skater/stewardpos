@@ -1,0 +1,130 @@
+import { GIFT_CARD_LINE_ID } from './giftCardLedger';
+import type { DbRow } from './types';
+
+export function mappingFromRow(r: DbRow): AccountMapping {
+  return { id: String(r.id), sourceKind: String(r.source_kind), sourceId: r.source_id == null ? null : String(r.source_id), accountRef: String(r.account_ref) };
+}
+
+export function syncFromRow(r: DbRow): AccountingSync {
+  return {
+    provider: String(r.provider),
+    businessDate: String(r.business_date).slice(0, 10),
+    status: r.status as AccountingSyncStatus,
+    externalRef: r.external_ref == null ? null : String(r.external_ref),
+    error: r.error == null ? null : String(r.error),
+  };
+}
+
+/**
+ * What the journal is built from (T-39). The adapters return flat facts and `services/journal.ts` turns
+ * them into balanced debit/credit lines, so the accounting rules live in one place for both dialects.
+ */
+
+/** Where a fact comes from; the amount is always positive and the kind says which way it moves. */
+export type JournalFactKind =
+  | 'revenue' // item sales by category, before discounts
+  | 'discount'
+  | 'tip'
+  | 'gift_card_sold'
+  | 'tax' // per rate name
+  | 'tax_included' // tax already inside the prices of an inclusive sale
+  | 'tender' // per payment method, sales and invoice payments
+  | 'invoice_payment'
+  | 'refund' // refunded item value
+  | 'refund_tax'
+  | 'refund_tip'
+  | 'refund_tender'
+  | 'refund_adjustment'; // restocking fee, and tax included in refunded prices
+
+export interface JournalFact {
+  /** Epoch ms of the sale, refund or payment. */
+  ts: number;
+  kind: JournalFactKind;
+  /** Category, rate name or payment method; '' when the kind has no breakdown. */
+  ref: string;
+  cents: number;
+}
+
+export interface AccountMapping {
+  id: string;
+  sourceKind: string;
+  sourceId: string | null;
+  accountRef: string;
+}
+
+export type AccountingSyncStatus = 'pending' | 'posted' | 'failed';
+
+export interface AccountingSync {
+  provider: string;
+  businessDate: string;
+  status: AccountingSyncStatus;
+  externalRef: string | null;
+  error: string | null;
+}
+
+/** The per-dialect pieces of the one facts query. */
+export interface JournalDialect {
+  /** An epoch-ms expression for a timestamp column. */
+  ts: (col: string) => string;
+  /** A predicate keeping a timestamp column within the requested window. */
+  within: (col: string) => string;
+}
+
+const SALE_TAX = 'Sales tax';
+const GIFT = `'${GIFT_CARD_LINE_ID}'`;
+
+/**
+ * One UNION of every fact in the window. Orders, refunds and invoice payments are separate sources, so a
+ * payment recorded against an invoice never doubles as a sale. A refund written before per-rate tax lines
+ * existed has none; its tax is the single `returns.tax_total_cents` under the generic name.
+ */
+export function journalFactsSql(d: JournalDialect): string {
+  const sale = (kind: string, ref: string, cents: string, where = 'TRUE') =>
+    `SELECT ${d.ts('o.created_at')} AS ts, '${kind}' AS kind, ${ref} AS ref, ${cents} AS cents
+     FROM orders o WHERE ${d.within('o.created_at')} AND ${where}`;
+  const refund = (kind: string, ref: string, cents: string, where = 'TRUE') =>
+    `SELECT ${d.ts('r.created_at')} AS ts, '${kind}' AS kind, ${ref} AS ref, ${cents} AS cents
+     FROM returns r WHERE r.status = 'completed' AND ${d.within('r.created_at')} AND ${where}`;
+  const taxIncluded = '(o.subtotal_cents - o.discount_total_cents + o.tax_total_cents + o.tip_cents - o.total_cents)';
+  const refundAdjustment = '(r.subtotal_cents + r.tax_total_cents + r.tip_cents - r.total_cents)';
+
+  return [
+    `SELECT ${d.ts('o.created_at')} AS ts, 'revenue' AS kind, COALESCE(p.category, '') AS ref,
+            CAST(SUM(oi.line_total_cents) AS BIGINT) AS cents
+     FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id
+     WHERE ${d.within('o.created_at')} AND (oi.product_id IS NULL OR oi.product_id <> ${GIFT})
+     GROUP BY o.id, o.created_at, p.category`,
+    sale('discount', `''`, 'o.discount_total_cents', 'o.discount_total_cents <> 0'),
+    sale('tip', `''`, 'o.tip_cents', 'o.tip_cents <> 0'),
+    sale('gift_card_sold', `''`, 'o.gift_card_sold_cents', 'o.gift_card_sold_cents <> 0'),
+    sale('tax_included', `''`, taxIncluded, `${taxIncluded} <> 0`),
+    `SELECT ${d.ts('o.created_at')} AS ts, 'tax' AS kind, t.name AS ref, t.tax_cents AS cents
+     FROM order_tax_lines t JOIN orders o ON o.id = t.order_id
+     WHERE t.return_id IS NULL AND t.tax_cents <> 0 AND ${d.within('o.created_at')}`,
+    sale('tax', `'${SALE_TAX}'`, 'o.tax_total_cents',
+      `o.tax_total_cents <> 0 AND NOT EXISTS (SELECT 1 FROM order_tax_lines t WHERE t.order_id = o.id AND t.return_id IS NULL)`),
+    `SELECT ${d.ts('o.created_at')} AS ts, 'tender' AS kind, LOWER(p.method) AS ref, p.amount_cents AS cents
+     FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${d.within('o.created_at')}`,
+    // Orders from before split tender have no payments rows; their own method stands for the whole total.
+    sale('tender', 'LOWER(o.payment_method)', 'o.total_cents',
+      `NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)`),
+    `SELECT ${d.ts('ip.created_at')} AS ts, 'tender' AS kind, LOWER(ip.method) AS ref, ip.amount_cents AS cents
+     FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,
+    `SELECT ${d.ts('ip.created_at')} AS ts, 'invoice_payment' AS kind, '' AS ref, ip.amount_cents AS cents
+     FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,
+    refund('refund', `''`, 'r.subtotal_cents', 'r.subtotal_cents <> 0'),
+    `SELECT ${d.ts('r.created_at')} AS ts, 'refund_tax' AS kind, t.name AS ref, -t.tax_cents AS cents
+     FROM order_tax_lines t JOIN returns r ON r.id = t.return_id
+     WHERE r.status = 'completed' AND t.tax_cents <> 0 AND ${d.within('r.created_at')}`,
+    refund('refund_tax', `'${SALE_TAX}'`, 'r.tax_total_cents',
+      `r.tax_total_cents <> 0 AND NOT EXISTS (SELECT 1 FROM order_tax_lines t WHERE t.return_id = r.id)`),
+    refund('refund_tip', `''`, 'r.tip_cents', 'r.tip_cents <> 0'),
+    // 'original_payment' is not a tender: the refund goes back where the biggest part of the sale came from.
+    refund('refund_tender',
+      `COALESCE(NULLIF(LOWER(r.refund_method), 'original_payment'),
+        (SELECT LOWER(p3.method) FROM payments p3 WHERE p3.order_id = r.original_order_id ORDER BY p3.amount_cents DESC LIMIT 1),
+        'other')`,
+      'r.total_cents', 'r.total_cents <> 0'),
+    refund('refund_adjustment', `''`, refundAdjustment, `${refundAdjustment} <> 0`),
+  ].join('\nUNION ALL\n');
+}

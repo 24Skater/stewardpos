@@ -42,6 +42,15 @@ import {
 } from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
 import {
+  journalFactsSql,
+  mappingFromRow,
+  syncFromRow,
+  type AccountMapping,
+  type AccountingSync,
+  type JournalFact,
+  type JournalFactKind,
+} from './accounting';
+import {
   PO_ORG_ID,
   assertAction,
   assertEditable,
@@ -3068,6 +3077,87 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error getting AR aging:', error);
       throw new DatabaseError('Failed to get AR aging');
+    }
+  }
+
+  // ===== Accounting =====
+
+  async getJournalFacts(fromMs: number, toMs: number): Promise<JournalFact[]> {
+    try {
+      const sql = journalFactsSql({
+        ts: (col) => col,
+        within: (col) => `${col} >= @from AND ${col} < @to`,
+      });
+      return (this.db.prepare(sql).all({ from: fromMs, to: toMs }) as DbRow[]).map((row) => ({
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents),
+      }));
+    } catch (error) {
+      logger.error('Error reading journal facts:', error);
+      throw new DatabaseError('Failed to read journal facts');
+    }
+  }
+
+  async listAccountMappings(): Promise<AccountMapping[]> {
+    try {
+      return (
+        this.db.prepare('SELECT id, source_kind, source_id, account_ref FROM account_mappings ORDER BY source_kind, source_id').all() as DbRow[]
+      ).map(mappingFromRow);
+    } catch (error) {
+      logger.error('Error listing account mappings:', error);
+      throw new DatabaseError('Failed to list account mappings');
+    }
+  }
+
+  async setAccountMapping(sourceKind: string, sourceId: string | null, accountRef: string): Promise<AccountMapping> {
+    try {
+      const updated = this.db
+        .prepare('UPDATE account_mappings SET account_ref = ? WHERE source_kind = ? AND source_id IS ? RETURNING id, source_kind, source_id, account_ref')
+        .get(accountRef, sourceKind, sourceId) as DbRow | undefined;
+      if (updated) return mappingFromRow(updated);
+      const r = this.db
+        .prepare('INSERT INTO account_mappings (source_kind, source_id, account_ref) VALUES (?, ?, ?) RETURNING id, source_kind, source_id, account_ref')
+        .get(sourceKind, sourceId, accountRef) as DbRow;
+      return mappingFromRow(r);
+    } catch (error) {
+      logger.error('Error saving account mapping:', error);
+      throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  async deleteAccountMapping(id: string): Promise<boolean> {
+    try {
+      return this.db.prepare('DELETE FROM account_mappings WHERE id = ?').run(id).changes > 0;
+    } catch (error) {
+      logger.error('Error deleting account mapping:', error);
+      throw new DatabaseError('Failed to delete account mapping');
+    }
+  }
+
+  async recordAccountingSync(input: AccountingSync): Promise<void> {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO accounting_sync_log (provider, business_date, status, external_ref, error) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (org_id, provider, business_date)
+           DO UPDATE SET status = excluded.status, external_ref = excluded.external_ref, error = excluded.error`
+        )
+        .run(input.provider, input.businessDate, input.status, input.externalRef, input.error);
+    } catch (error) {
+      logger.error('Error recording accounting sync:', error);
+      throw new DatabaseError('Failed to record accounting sync');
+    }
+  }
+
+  async listAccountingSyncs(provider: string): Promise<AccountingSync[]> {
+    try {
+      return (
+        this.db
+          .prepare('SELECT provider, business_date, status, external_ref, error FROM accounting_sync_log WHERE provider = ? ORDER BY business_date')
+          .all(provider) as DbRow[]
+      ).map(syncFromRow);
+    } catch (error) {
+      logger.error('Error listing accounting syncs:', error);
+      throw new DatabaseError('Failed to list accounting syncs');
     }
   }
 
