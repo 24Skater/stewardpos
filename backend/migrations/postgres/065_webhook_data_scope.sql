@@ -3,5 +3,5 @@
 ALTER TABLE webhook_subscriptions
   ADD COLUMN IF NOT EXISTS include_customer_contact BOOLEAN NOT NULL DEFAULT TRUE;
 
-INSERT INTO schema_migrations (version, name) VALUES (64, '064_webhook_data_scope')
+INSERT INTO schema_migrations (version, name) VALUES (65, '065_webhook_data_scope')
 ON CONFLICT (version) DO NOTHING;
