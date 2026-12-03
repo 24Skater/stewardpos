@@ -182,6 +182,18 @@ describeSqlite('journal', () => {
     expect(line(day, 'tax_included', null)).toMatchObject({ side: 'debit', cents: 100 });
   });
 
+  it('leaves out unpaid and cancelled pickup orders, which took no money', async () => {
+    const unpaid = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 1000]], pay: [] });
+    const cancelled = sale({ when: '2026-01-15T15:30:00Z', lines: [['Books', 700]], pay: [['card', 700]] });
+    h.db.prepare('UPDATE orders SET paid = 0 WHERE id = ?').run(unpaid);
+    h.db.prepare("UPDATE orders SET fulfillment_status = 'CANCELED' WHERE id = ?").run(cancelled);
+    sale({ when: '2026-01-15T16:00:00Z', lines: [['Books', 500]], pay: [['cash', 500]] });
+
+    const day = await buildDailySummary('2026-01-15');
+    expect(line(day, 'revenue', 'Books')?.cents).toBe(500);
+    expect(day.debitCents).toBe(500);
+  });
+
   it('returns an empty balanced summary for a quiet day', async () => {
     expect(await buildDailySummary('2026-01-20')).toEqual({ date: '2026-01-20', lines: [], debitCents: 0, creditCents: 0, unmapped: [] });
   });

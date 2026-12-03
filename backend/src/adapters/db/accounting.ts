@@ -71,6 +71,9 @@ export interface JournalDialect {
 }
 
 const SALE_TAX = 'Sales tax';
+// An unpaid pay-at-pickup order has taken no money and a cancelled one never will; neither is a sale yet.
+// shortcut: a pickup order paid later posts on its order day, not its payment day; move to the payment date if books need it.
+const LIVE_ORDER = "o.paid AND COALESCE(o.fulfillment_status, '') <> 'CANCELED'";
 const GIFT = `'${GIFT_CARD_LINE_ID}'`;
 
 /**
@@ -81,7 +84,7 @@ const GIFT = `'${GIFT_CARD_LINE_ID}'`;
 export function journalFactsSql(d: JournalDialect): string {
   const sale = (kind: string, ref: string, cents: string, where = 'TRUE') =>
     `SELECT ${d.ts('o.created_at')} AS ts, '${kind}' AS kind, ${ref} AS ref, ${cents} AS cents
-     FROM orders o WHERE ${d.within('o.created_at')} AND ${where}`;
+     FROM orders o WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER} AND ${where}`;
   const refund = (kind: string, ref: string, cents: string, where = 'TRUE') =>
     `SELECT ${d.ts('r.created_at')} AS ts, '${kind}' AS kind, ${ref} AS ref, ${cents} AS cents
      FROM returns r WHERE r.status = 'completed' AND ${d.within('r.created_at')} AND ${where}`;
@@ -92,7 +95,7 @@ export function journalFactsSql(d: JournalDialect): string {
     `SELECT ${d.ts('o.created_at')} AS ts, 'revenue' AS kind, COALESCE(p.category, '') AS ref,
             CAST(SUM(oi.line_total_cents) AS BIGINT) AS cents
      FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id
-     WHERE ${d.within('o.created_at')} AND (oi.product_id IS NULL OR oi.product_id <> ${GIFT})
+     WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER} AND (oi.product_id IS NULL OR oi.product_id <> ${GIFT})
      GROUP BY o.id, o.created_at, p.category`,
     sale('discount', `''`, 'o.discount_total_cents', 'o.discount_total_cents <> 0'),
     sale('tip', `''`, 'o.tip_cents', 'o.tip_cents <> 0'),
@@ -100,11 +103,11 @@ export function journalFactsSql(d: JournalDialect): string {
     sale('tax_included', `''`, taxIncluded, `${taxIncluded} <> 0`),
     `SELECT ${d.ts('o.created_at')} AS ts, 'tax' AS kind, t.name AS ref, t.tax_cents AS cents
      FROM order_tax_lines t JOIN orders o ON o.id = t.order_id
-     WHERE t.return_id IS NULL AND t.tax_cents <> 0 AND ${d.within('o.created_at')}`,
+     WHERE t.return_id IS NULL AND t.tax_cents <> 0 AND ${d.within('o.created_at')} AND ${LIVE_ORDER}`,
     sale('tax', `'${SALE_TAX}'`, 'o.tax_total_cents',
       `o.tax_total_cents <> 0 AND NOT EXISTS (SELECT 1 FROM order_tax_lines t WHERE t.order_id = o.id AND t.return_id IS NULL)`),
     `SELECT ${d.ts('o.created_at')} AS ts, 'tender' AS kind, LOWER(p.method) AS ref, p.amount_cents AS cents
-     FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${d.within('o.created_at')}`,
+     FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER}`,
     // Orders from before split tender have no payments rows; their own method stands for the whole total.
     sale('tender', 'LOWER(o.payment_method)', 'o.total_cents',
       `NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)`),
