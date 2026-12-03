@@ -8,7 +8,9 @@ import { mintSession } from '../../services/tillSessions';
 import db from '../../services/database';
 import { burnPasswordComparison, verifyPasswordLogin } from '../../services/passwordLockout';
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
-import { findLoginUser } from '../../services/systemDb';
+import { findInviteByTokenHash, findLoginUser } from '../../services/systemDb';
+import { acceptInvite } from '../../services/inviteAccept';
+import { hashInviteToken, INVITE_TOKEN_PATTERN } from '../../services/inviteToken';
 import { assertHostMatchesOrg } from '../../services/platform/access';
 import bcrypt from 'bcryptjs';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
@@ -185,6 +187,32 @@ router.post('/password', authenticate, async (req: AuthRequest, res: Response, n
     await adapter.updateUser(String(user.id), { passwordHash: await bcrypt.hash(newPassword, BCRYPT_ROUNDS) });
     await audit(req, { action: 'update', entity: 'user', entityId: String(user.id), after: { passwordChanged: true } });
     res.json({ success: true, message: 'Password changed' });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
+  }
+});
+
+const acceptInviteSchema = z.object({
+  token: z.string().regex(INVITE_TOKEN_PATTERN, 'This invite link is invalid or has expired'),
+  password: z.string().min(1),
+});
+
+/**
+ * POST /api/auth/invite/accept
+ * Sets the first admin's password from the one-time link provisioning mailed. No session: the token is
+ * the credential. It names its org, and the request host must be that org's host (as at sign-in), so a
+ * link for org A does nothing on org B's host. Each token works once and expires after 72 hours.
+ */
+router.post('/invite/accept', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { token, password } = acceptInviteSchema.parse(req.body);
+    const invite = await findInviteByTokenHash(db.getAdapter(), hashInviteToken(token));
+    if (!invite) throw new ValidationError('This invite link is invalid or has expired');
+    await assertHostMatchesOrg(req, invite.orgId);
+
+    const result = await acceptInvite(invite.orgId, invite.id, password);
+    if (!result.ok) throw new ValidationError(result.message);
+    res.json({ success: true, message: 'Password set. You can sign in now.' });
   } catch (error) {
     next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
   }

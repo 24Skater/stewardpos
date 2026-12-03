@@ -17,12 +17,11 @@ The console treats any 4xx but 429 as permanent and retries 5xx with backoff. PO
 
 | Status | Body `error` | Meaning |
 |---|---|---|
-| 201 / 200 | none (`state: "ready"`, `created`) | created / replay of an org that exists |
+| 201 / 200 | none (`state: "ready"`, `created`, `inviteUrl` when an owner invite was issued) | created / replay of an org that exists |
 | 400 | `invalid_request`, `invalid_slug` | malformed |
 | 401 | `unauthorized` | missing or wrong service token |
 | 404 | `not_hosted` | `PLATFORM_ROOT_DOMAIN` unset, or SQLite |
 | 409 | `slug_taken`, `slug_mismatch`, `owner_email_taken` | permanent, for an operator. `slug_mismatch`: the org exists under a different slug |
-| 502 | `owner_email_undeliverable` | the org exists but the owner's email was not sent; retried |
 | 500 | `internal` | retried |
 
 The console makes no deprovision or suspend call to any app today, so POS has none. Access ends through
@@ -35,14 +34,17 @@ shared with the seeder), the `settings` row (store name = `organizationName`), a
 active administrator. Idempotent on `orgId`: a replay changes nothing about the org (a different slug is a 409)
 and gives an owner only to an org with no users.
 
-POS has no Steward ID sign-in yet, so the administrator gets a random temporary password, emailed to
-`ownerEmail` after the transaction commits. The account is flagged `must_change_password` (migration 058 on Postgres, 056 on SQLite, whose chain has no RLS migrations):
-sign-in answers `mustChangePassword: true`, every route except `POST /api/auth/password`, session and logout
-answers 403 `PASSWORD_CHANGE_REQUIRED`, and the flag clears when the password changes. A wrong current password counts toward the same lockout as sign-in. Other sessions of that account are not revoked on a change: POS has no session or token-version store to revoke against. If the mail is not
-`sent` (`EMAIL_ADAPTER=console` counts as not sent) the call answers 502; the console retries, and while the
-owner has not yet changed the password a replay mails a fresh one, and the old password stops working only once that mail is sent. A hosted deployment therefore
-needs `EMAIL_ADAPTER=smtp` or `resend`. `users.email` is unique across orgs, so an owner address already used
-in another POS org is a 409.
+POS has no Steward ID sign-in yet, so the administrator gets a one-time set-password link, emailed to `ownerEmail`
+after the transaction commits and returned as `inviteUrl`. The account is created with a random password nobody knows. The link is
+`https://{slug}-stewardpos.app.<root>/accept-invite#token=<64 hex>`; the token is 32 random bytes, only its SHA-256 is stored
+in `user_invites` (migration 067 Postgres, 065 SQLite), it expires after 72 hours and works once.
+`POST /api/auth/invite/accept { token, password }` has no session: it finds the invite through the system path, requires the
+request host to be that org's host, applies the password policy, and marks the invite used in the same transaction that
+sets the password, so concurrent accepts cannot both succeed. It shares the sign-in rate limit. A failed mail does not fail the
+call (still 201/200 with `inviteUrl`; the console shows the link). A replay before the invite is used replaces the token; once
+the owner has set a password a replay issues nothing. `must_change_password` (migration 058 on Postgres, 056 on SQLite) stays for
+passwords an operator resets, and provisioning no longer sets it. Hosted needs `EMAIL_ADAPTER=smtp` or `resend` for the mail to
+arrive. `users.email` is unique across orgs until T-62, so an owner address already used in another POS org is a 409.
 
 ## Host check and tokens
 

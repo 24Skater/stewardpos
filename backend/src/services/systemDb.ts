@@ -125,6 +125,16 @@ export async function findOrgIdBySlug(adapter: DatabaseAdapter, slug: string): P
   return org ? String(org.id) : null;
 }
 
+/**
+ * The org an invite token belongs to, by the SHA-256 of the token. Hosted Postgres only: SQLite has one
+ * org and issues no invites. Whether it is used or expired is decided by the caller's atomic update.
+ */
+export async function findInviteByTokenHash(adapter: DatabaseAdapter, tokenHash: string): Promise<{ id: string; orgId: string } | null> {
+  if (!(adapter instanceof PostgresAdapter)) return null;
+  const [invite] = await rows('SELECT id, org_id FROM user_invites WHERE token_hash = $1', [tokenHash]);
+  return invite ? { id: String(invite.id), orgId: orgOf(invite) } : null;
+}
+
 /** Every organization, for jobs that sweep each one in turn. */
 export async function listOrgIds(adapter: DatabaseAdapter): Promise<string[]> {
   if (!(adapter instanceof PostgresAdapter)) return [DEFAULT_ORG_ID];

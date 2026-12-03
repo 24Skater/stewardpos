@@ -35,7 +35,7 @@ router.post('/provision', async (req: Request, res: Response) => {
     const result = await provisionOrg(parsed.data);
     clearHostOrgCache(); // this replica may have cached the new host as unknown
     if (!result.ok) return res.status(result.status).json({ state: 'failed', error: result.error });
-    return res.status(result.created ? 201 : 200).json({ state: 'ready', orgId: parsed.data.orgId, created: result.created });
+    return res.status(result.created ? 201 : 200).json({ state: 'ready', orgId: parsed.data.orgId, created: result.created, inviteUrl: result.inviteUrl });
   } catch (error) {
     logger.error('[provision] Failed', error);
     return res.status(500).json({ state: 'failed', error: 'internal' });

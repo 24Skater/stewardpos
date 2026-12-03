@@ -5,8 +5,10 @@ import { appPoolConfig, withPool } from './dbPools';
 import { DEFAULT_ROLES } from './defaultRoles';
 import { BCRYPT_ROUNDS } from './hashing';
 import { sendEmail } from './email';
+import { hashInviteToken, INVITE_TTL_MS, newInviteToken } from './inviteToken';
+import logger from '../utils/logger';
 import { runWithOrg } from './orgContext';
-import { isValidSlug } from './platform/domain';
+import { isValidSlug, tenantOrigin } from './platform/domain';
 
 /**
  * The console's provisioning request (steward-platform `apps/console/src/lib/provisioning.ts`,
@@ -21,8 +23,9 @@ export const provisionSchema = z.object({
 export type ProvisionRequest = z.infer<typeof provisionSchema>;
 
 export type ProvisionResult =
-  | { ok: true; created: boolean }
-  | { ok: false; status: 400 | 409 | 502; error: string };
+  /** `inviteUrl` is set whenever an owner invite was issued, so the console can show it if the mail never arrives. */
+  | { ok: true; created: boolean; inviteUrl?: string }
+  | { ok: false; status: 400 | 409; error: string };
 
 /** Arbitrary constant; one provisioning per org at a time, so a retry racing the first call waits. */
 const LOCK_KEY = 4_740_002;
@@ -30,39 +33,34 @@ const UNIQUE_VIOLATION = '23505';
 const SLUG_CONSTRAINT = 'organizations_slug_key';
 const EMAIL_CONSTRAINT = 'users_email_key';
 
-/** Meets `passwordPolicy` (12+): a one-time credential for the console's owner, replaced at first sign-in. */
-function temporaryPassword(): string {
-  return crypto.randomBytes(18).toString('base64url');
-}
-
 type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
-/** What the transaction decided about the owner: a credential to mail, or nothing to send. */
+/** What the transaction decided about the owner: whether an invite was issued for this address. */
 interface OwnerOutcome {
   failure?: ProvisionResult;
-  mail?: { to: string; password: string };
-  /** A replay's new hash: stored only once its mail is sent, so the password already mailed keeps working until then. */
-  rotate?: { email: string; passwordHash: string };
+  invited?: string;
 }
 
 /**
  * Creates an org: its row, default roles, settings, and (when the console names an owner) a first admin
- * flagged `must_change_password`. One transaction, run as the new org so the app role's row-level
- * security lets it in: the organizations policy admits exactly the row whose id is the current org.
- * Idempotent on the console's org id: a replay changes nothing about an existing org (a different slug
- * is a 409), except that an owner who has never changed the temporary password gets a fresh one.
+ * who sets their own password from a one-time invite link. One transaction, run as the new org so the app
+ * role's row-level security lets it in: the organizations policy admits exactly the row whose id is the
+ * current org. Idempotent on the console's org id: a replay changes nothing about an existing org (a
+ * different slug is a 409), except that an owner who has not yet accepted gets a fresh link, and the old
+ * one stops working.
  *
- * The temporary password is mailed after COMMIT. A send that fails answers 502, the console retries, and
- * the replay mails a fresh password again, so a lost mail never strands a church. `users.email` is unique
- * across orgs (see the T-49 notes), so an owner address used in another org is a 409.
+ * The link is mailed after COMMIT and returned as `inviteUrl` either way: a failed send is still a 201/200,
+ * so the console can show the link instead of failing until mail works. Only the token's hash is stored.
+ * `users.email` is unique across orgs until T-62, so an owner address used in another org is a 409.
  */
 export async function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult> {
   const slug = request.slug.trim().toLowerCase();
   if (!isValidSlug(slug)) return { ok: false, status: 400, error: 'invalid_slug' };
 
-  // Hashed before the transaction opens: bcrypt must not hold a connection and the advisory lock.
-  const password = request.ownerEmail ? temporaryPassword() : null;
-  const passwordHash = password ? await bcrypt.hash(password, BCRYPT_ROUNDS) : null;
+  // Before the transaction opens: bcrypt must not hold a connection and the advisory lock. The account
+  // gets a random password nobody knows; the invite is the only way in.
+  const token = newInviteToken();
+  const unusableHash = request.ownerEmail ? await bcrypt.hash(crypto.randomBytes(32).toString('base64url'), BCRYPT_ROUNDS) : '';
 
   const outcome = await runWithOrg(request.orgId, () =>
     withPool(appPoolConfig(), async (pool) => {
@@ -95,16 +93,15 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
           request.organizationName,
         ]);
 
-        const owner: OwnerOutcome =
-          request.ownerEmail && password && passwordHash
-            ? await grantOwner(client, request.ownerEmail, passwordHash, password)
-            : {};
+        const owner: OwnerOutcome = request.ownerEmail
+          ? await grantOwner(client, request.ownerEmail, unusableHash, hashInviteToken(token))
+          : {};
         if (owner.failure) {
           await client.query('ROLLBACK');
           return { result: owner.failure };
         }
         await client.query('COMMIT');
-        return { result: { ok: true, created } as ProvisionResult, mail: owner.mail, rotate: owner.rotate };
+        return { result: { ok: true, created } as ProvisionResult, invited: owner.invited };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
         const failure = uniqueViolation(error);
@@ -116,12 +113,10 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
     })
   );
 
-  if (outcome.mail && outcome.result.ok) {
-    const delivered = await mailOwner(request.orgId, outcome.mail, request.organizationName);
-    if (!delivered) return { ok: false, status: 502, error: 'owner_email_undeliverable' };
-    if (outcome.rotate) await rotatePassword(request.orgId, outcome.rotate);
-  }
-  return outcome.result;
+  if (!outcome.invited || !outcome.result.ok) return outcome.result;
+  const inviteUrl = `${tenantOrigin(slug)}/accept-invite#token=${token}`;
+  await mailInvite(request.orgId, outcome.invited, inviteUrl, request.organizationName);
+  return { ...outcome.result, inviteUrl };
 }
 
 /** Only the two constraints this transaction can race on map to a 409; anything else is a real failure. */
@@ -134,67 +129,60 @@ function uniqueViolation(error: unknown): ProvisionResult | null {
 }
 
 /**
- * A new org's first admin, or a fresh temporary password for an owner who has not yet replaced the last
- * one. An org whose users have all chosen their own passwords is left alone, so a replay cannot reset or
- * re-promote anyone.
+ * A new org's first admin, or a fresh invite for an owner who has not yet accepted the last one (or, for
+ * an org provisioned before invites, has not replaced the temporary password). An org whose owner has set
+ * a password is left alone, so a replay cannot reset or re-promote anyone.
  */
-async function grantOwner(client: Client, rawEmail: string, passwordHash: string, password: string): Promise<OwnerOutcome> {
+async function grantOwner(client: Client, rawEmail: string, unusableHash: string, tokenHash: string): Promise<OwnerOutcome> {
   const email = rawEmail.trim().toLowerCase();
-  const users = await client.query('SELECT email, must_change_password FROM users');
+  const users = await client.query('SELECT id, email, must_change_password FROM users');
 
   if (users.rows.length === 0) {
     const user = await client.query(
-      `INSERT INTO users (email, password_hash, name, status, must_change_password) VALUES ($1, $2, $3, 'active', true)
+      `INSERT INTO users (email, password_hash, name, status) VALUES ($1, $2, $3, 'active')
        ON CONFLICT (email) DO NOTHING RETURNING id`,
-      [email, passwordHash, email.split('@')[0]]
+      [email, unusableHash, email.split('@')[0]]
     );
     if (user.rows.length === 0) return { failure: { ok: false, status: 409, error: 'owner_email_taken' } };
     await client.query(
       `INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE system_role = 'admin'`,
       [user.rows[0].id]
     );
-    return { mail: { to: email, password } };
+    await issueInvite(client, String(user.rows[0].id), tokenHash);
+    return { invited: email };
   }
 
-  const pending = users.rows.length === 1 && users.rows[0].email === email && users.rows[0].must_change_password === true;
-  if (!pending) return {};
-  return { mail: { to: email, password }, rotate: { email, passwordHash } };
+  const [only] = users.rows;
+  if (users.rows.length !== 1 || only.email !== email) return {};
+  const invites = (await client.query('SELECT used_at FROM user_invites WHERE user_id = $1', [only.id])).rows;
+  const awaitingInvite = invites.length > 0 && invites.every((invite) => invite.used_at == null);
+  if (only.must_change_password !== true && !awaitingInvite) return {};
+  await issueInvite(client, String(only.id), tokenHash);
+  return { invited: email };
 }
 
-async function mailOwner(orgId: string, mail: { to: string; password: string }, orgName: string): Promise<boolean> {
+/** One live invite per user: a replay replaces the token, so the link mailed before stops working. */
+async function issueInvite(client: Client, userId: string, tokenHash: string): Promise<void> {
+  await client.query('DELETE FROM user_invites WHERE user_id = $1 AND used_at IS NULL', [userId]);
+  await client.query('INSERT INTO user_invites (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
+    userId,
+    tokenHash,
+    new Date(Date.now() + INVITE_TTL_MS),
+  ]);
+}
+
+/** Best effort: a failed send is not a failed provisioning, because the caller also gets the link. */
+async function mailInvite(orgId: string, to: string, url: string, orgName: string): Promise<void> {
   const sent = await runWithOrg(orgId, () =>
     sendEmail({
-      to: mail.to,
-      subject: `Your ${orgName} StewardPOS account`,
-      text: `Your StewardPOS administrator account is ready.\n\nEmail: ${mail.to}\nTemporary password: ${mail.password}\n\nYou will be asked to choose a new password when you sign in.`,
+      to,
+      subject: `Set up your ${orgName} StewardPOS account`,
+      text: `Your StewardPOS administrator account is ready.\n\nChoose your password here (the link works once and expires in 72 hours):\n${url}\n\nYour sign-in email is ${to}.`,
       template: 'provisioning',
       sensitive: true,
       purpose: 'platform',
     })
-  );
-  // 'logged' means the console adapter wrote it to a log, which delivered nothing.
-  return sent.status === 'sent';
-}
-
-/** Only while the owner still has not chosen a password: one who just did is never overwritten. */
-function rotatePassword(orgId: string, rotate: { email: string; passwordHash: string }): Promise<void> {
-  return runWithOrg(orgId, () =>
-    withPool(appPoolConfig(), async (pool) => {
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        await client.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
-        await client.query('UPDATE users SET password_hash = $1 WHERE email = $2 AND must_change_password', [
-          rotate.passwordHash,
-          rotate.email,
-        ]);
-        await client.query('COMMIT');
-      } catch (error) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw error;
-      } finally {
-        client.release();
-      }
-    })
-  );
+  ).catch(() => ({ status: 'failed' as const }));
+  // The org id only: the address, link and token stay out of every log.
+  if (sent.status !== 'sent') logger.warn(`[provision] Owner invite mail not delivered for org ${orgId}`);
 }

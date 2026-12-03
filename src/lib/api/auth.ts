@@ -27,6 +27,8 @@ export const authApi = {
   login: (body: LoginRequest) => apiClient.post<LoginResponse>('/api/auth/login', body),
   changePassword: (body: { currentPassword: string; newPassword: string }) =>
     apiClient.post<void>('/api/auth/password', body),
+  /** Sets the first administrator's password from the one-time link provisioning mailed. No session. */
+  acceptInvite: (body: { token: string; password: string }) => apiClient.post<void>('/api/auth/invite/accept', body),
   logout: () => apiClient.post<void>('/api/auth/logout'),
   session: () => apiClient.get<SessionResponse>('/api/auth/session'),
   /** Set only while the console is unreachable and the paid period is over (T-58). */
