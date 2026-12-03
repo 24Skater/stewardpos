@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AdminLayout from '@/components/AdminLayout';
 import { accountingApi } from '@/lib/api';
-import type { AccountMapping, JournalSourceKind } from '@/lib/api';
+import type { AccountMapping, JournalFormat, JournalSourceKind } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 
 const KINDS: Array<{ kind: JournalSourceKind; label: string; hint: string }> = [
@@ -25,6 +25,12 @@ const KINDS: Array<{ kind: JournalSourceKind; label: string; hint: string }> = [
   { kind: 'invoice_payment', label: 'Invoice payments', hint: 'includes membership renewals' },
   { kind: 'refund', label: 'Refunds and returns', hint: '' },
   { kind: 'refund_adjustment', label: 'Refund adjustments', hint: 'restocking fees' },
+];
+const FORMATS: Array<{ format: JournalFormat; label: string; extension: string }> = [
+  { format: 'csv', label: 'General journal CSV', extension: 'csv' },
+  { format: 'qbo', label: 'QuickBooks Online (CSV)', extension: 'csv' },
+  { format: 'iif', label: 'QuickBooks Desktop (IIF)', extension: 'iif' },
+  { format: 'xero', label: 'Xero (CSV)', extension: 'csv' },
 ];
 const SELECT_CLASS = 'h-10 w-full rounded-md border border-input bg-background px-3 text-sm';
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -109,16 +115,18 @@ function AddMapping({ onError, initial }: { onError: (message: string) => void; 
 export default function AdminAccounting() {
   const [from, setFrom] = useState(() => format(subDays(new Date(), 6), 'yyyy-MM-dd'));
   const [to, setTo] = useState(today);
+  const [fileFormat, setFileFormat] = useState<JournalFormat>('csv');
   const [error, setError] = useState('');
   const mappings = useQuery({ queryKey: ['accounting', 'mappings'], queryFn: () => accountingApi.mappings() });
   const summary = useQuery({ queryKey: ['accounting', 'summary', from, to], queryFn: () => accountingApi.summary({ from, to }), enabled: !!from && !!to });
 
   const download = useMutation({
     mutationFn: async () => {
-      const url = URL.createObjectURL(await accountingApi.journalCsv({ from, to }));
+      const blob = await (fileFormat === 'csv' ? accountingApi.journalCsv({ from, to }) : accountingApi.journalFile(fileFormat, { from, to }));
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `journal-${from}-to-${to}.csv`;
+      link.download = `journal${fileFormat === 'csv' ? '' : `-${fileFormat}`}-${from}-to-${to}.${FORMATS.find((f) => f.format === fileFormat)?.extension}`;
       link.click();
       URL.revokeObjectURL(url);
     },
@@ -153,8 +161,16 @@ export default function AdminAccounting() {
                 <Label htmlFor="journal-to">To</Label>
                 <Input id="journal-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
               </div>
+              <div>
+                <Label htmlFor="journal-format">Format</Label>
+                <select id="journal-format" className={SELECT_CLASS} value={fileFormat} onChange={(e) => setFileFormat(e.target.value as JournalFormat)}>
+                  {FORMATS.map((f) => (
+                    <option key={f.format} value={f.format}>{f.label}</option>
+                  ))}
+                </select>
+              </div>
               <Button onClick={() => download.mutate()} disabled={!from || !to || download.isPending}>
-                <Download className="mr-2 h-4 w-4" /> Download CSV
+                <Download className="mr-2 h-4 w-4" /> Download
               </Button>
             </div>
 

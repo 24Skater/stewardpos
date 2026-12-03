@@ -88,6 +88,23 @@ describe('accounting routes', () => {
     expect(res.text).toContain('2026-01-15,UNMAPPED,Tender: cash,5.00,');
   });
 
+  it('downloads the QuickBooks, IIF and Xero files and 404s on an unknown format', async () => {
+    const qs = '?from=2026-01-15&to=2026-01-15';
+    const qbo = await request(app).get(`${base}/journal.qbo${qs}`).set(auth());
+    expect(qbo.status).toBe(200);
+    expect(qbo.headers['content-disposition']).toContain('journal-qbo-2026-01-15-to-2026-01-15.csv');
+    expect(qbo.text).toContain('20260115,01/15/2026,UNMAPPED,5.00,,Tender: cash');
+    const iif = await request(app).get(`${base}/journal.iif${qs}`).set(auth());
+    expect(iif.headers['content-disposition']).toContain('.iif"');
+    expect(iif.text).toContain('TRNS\tGENERAL JOURNAL\t01/15/2026');
+    const xero = await request(app).get(`${base}/journal.xero${qs}`).set(auth());
+    expect(xero.text).toContain('Daily takings 2026-01-15,15/01/2026,Sales: Books,UNMAPPED,-5.00');
+    expect((await request(app).get(`${base}/journal.xls${qs}`).set(auth())).status).toBe(404);
+    expect((await request(app).get(`${base}/journal.iif`).set(auth())).status).toBe(400);
+    getUserByEmail.mockResolvedValue(actor({ reports: { read: false } }));
+    expect((await request(app).get(`${base}/journal.iif${qs}`).set(auth())).status).toBe(403);
+  });
+
   it('validates the range', async () => {
     expect((await request(app).get(`${base}/journal.csv`).set(auth())).status).toBe(400);
     expect((await request(app).get(`${base}/journal.csv?from=2026-01-15&to=2026-01-01`).set(auth())).status).toBe(400);

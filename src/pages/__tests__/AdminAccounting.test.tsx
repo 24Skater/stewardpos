@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
-const accountingApi = { mappings: vi.fn(), saveMapping: vi.fn(), deleteMapping: vi.fn(), summary: vi.fn(), journalCsv: vi.fn() };
+const accountingApi = { mappings: vi.fn(), saveMapping: vi.fn(), deleteMapping: vi.fn(), summary: vi.fn(), journalCsv: vi.fn(), journalFile: vi.fn() };
 vi.mock('@/lib/api', () => ({ accountingApi }));
 vi.mock('@/components/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 
@@ -90,16 +90,28 @@ describe('AdminAccounting', () => {
     await screen.findByText('2026-01-15');
     fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-01-01' } });
     fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-01-31' } });
-    fireEvent.click(screen.getByRole('button', { name: /Download CSV/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Download/ }));
     await waitFor(() => expect(revoke).toHaveBeenCalled());
     expect(accountingApi.journalCsv).toHaveBeenCalledWith({ from: '2026-01-01', to: '2026-01-31' });
+  });
+
+  it('downloads the format picked, such as the QuickBooks Desktop IIF file', async () => {
+    accountingApi.journalFile.mockResolvedValue(new Blob(['x']));
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: revoke });
+    renderPage();
+    await screen.findByText('2026-01-15');
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'iif' } });
+    fireEvent.click(screen.getByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(revoke).toHaveBeenCalled());
+    expect(accountingApi.journalFile).toHaveBeenCalledWith('iif', expect.objectContaining({ from: expect.any(String), to: expect.any(String) }));
   });
 
   it('shows a download failure', async () => {
     accountingApi.journalCsv.mockRejectedValue(new Error('over 366 days'));
     renderPage();
     await screen.findByText('2026-01-15');
-    fireEvent.click(screen.getByRole('button', { name: /Download CSV/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Download/ }));
     expect(await screen.findByText('over 366 days')).toBeInTheDocument();
   });
 });
