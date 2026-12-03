@@ -5592,13 +5592,26 @@ export class PostgresAdapter {
   async createMessageLog(entry: MessageLogEntry): Promise<void> {
     try {
       await this.pool.query(
-        `INSERT INTO message_log (channel, template, recipient, status, provider_message_id, error)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [entry.channel, entry.template, entry.recipient, entry.status, entry.providerMessageId ?? null, entry.error ?? null]
+        `INSERT INTO message_log (channel, template, recipient, status, provider_message_id, error, via)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [entry.channel, entry.template, entry.recipient, entry.status, entry.providerMessageId ?? null, entry.error ?? null, entry.via ?? null]
       );
     } catch (error) {
       logger.error('Error writing message log:', error);
       throw new DatabaseError('Failed to write message log');
+    }
+  }
+
+  async countPlatformMessagesSince(channel: 'email' | 'sms', since: Date): Promise<number> {
+    try {
+      const result = await this.pool.query(
+        `SELECT COUNT(*)::int AS n FROM message_log WHERE channel = $1 AND via = 'platform' AND status = 'sent' AND created_at >= $2`,
+        [channel, since]
+      );
+      return Number(result.rows[0]?.n ?? 0);
+    } catch (error) {
+      logger.error('Error counting platform messages:', error);
+      throw new DatabaseError('Failed to count platform messages');
     }
   }
 

@@ -27,13 +27,17 @@ import {
   encryptCredentials,
   decryptSecret,
   isEncrypted,
+  decryptCredentials,
 } from '../../services/credentialCrypto';
 import { audit } from '../../services/audit';
 import config from '../../config';
-import { sendEmail } from '../../services/email';
+import { sendEmail, isPublicSmtpHost, SMTP_HOST_REFUSED } from '../../services/email';
+import { redactProviderSecrets, keepStoredProviderSecrets } from '../../services/providerSecrets';
 import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/templates';
 import { phoneSchema } from '../../utils/phone';
 import { sendSms } from '../../services/sms';
+import { hasAddon } from '../../services/platform/addons';
+import { isHosted } from '../../services/platform/domain';
 import componentsRoutes from './components';
 import membershipsRoutes from './memberships';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
@@ -672,7 +676,7 @@ function credentialsEncrypted(
   return stored.length > 0 && stored.every((value) => isEncrypted(value));
 }
 
-function withoutSecrets(settings: Record<string, unknown>): Record<string, unknown> {
+function withoutTerminalSecrets(settings: Record<string, unknown>): Record<string, unknown> {
   const config = settings.config as Record<string, unknown> | undefined;
   if (!config || !('terminalCredentials' in config)) return settings;
 
@@ -699,6 +703,12 @@ function withoutSecrets(settings: Record<string, unknown>): Record<string, unkno
       terminalCredentialsEncrypted: credentialsEncrypted(credentials),
     },
   };
+}
+
+/** Terminal keys and email/SMS provider secrets never go back to the browser. */
+function withoutSecrets(settings: Record<string, unknown>): Record<string, unknown> {
+  const base = withoutTerminalSecrets(settings);
+  return base.providers ? { ...base, providers: redactProviderSecrets(base.providers) } : base;
 }
 
 router.get('/settings', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
@@ -804,6 +814,15 @@ async function preserveSecrets(
   return { ...incoming, config: { ...config, terminalCredentials: stored } };
 }
 
+/** Hosted: refuse an own-SMTP host that is loopback, private, link-local or unspecified. Re-checked at every send. */
+async function assertHostedSmtpHost(providers: Record<string, unknown>): Promise<void> {
+  if (!isHosted()) return;
+  const entry = providers.email as { provider?: unknown; credentials?: Record<string, unknown> } | undefined;
+  if (entry?.provider !== 'smtp') return;
+  const host = decryptCredentials(entry.credentials ?? {}).host;
+  if (typeof host === 'string' && host && !(await isPublicSmtpHost(host))) throw new ValidationError(SMTP_HOST_REFUSED);
+}
+
 /** Encrypt `providers[key].credentials` on the way in; values already encrypted are kept. */
 function encryptProviderSecrets(providers: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -831,9 +850,13 @@ function encryptProviderSecrets(providers: Record<string, unknown>): Record<stri
 router.put('/settings', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const settingsData = updateSettingsSchema.parse(req.body);
-    if (settingsData.providers) settingsData.providers = encryptProviderSecrets(settingsData.providers);
     const adapter = db.getAdapter();
     const before = await adapter.getSettings();
+    if (settingsData.providers) {
+      const kept = keepStoredProviderSecrets(settingsData.providers, (before as { providers?: unknown } | null)?.providers);
+      await assertHostedSmtpHost(kept);
+      settingsData.providers = encryptProviderSecrets(kept);
+    }
     const settings = await adapter.updateSettings(
       await preserveSecrets(settingsData as Record<string, unknown>, adapter)
     );
@@ -862,6 +885,17 @@ router.put('/settings', requirePermission('settings', 'write'), async (req: Auth
 
 // ===== Email =====
 
+/** GET /api/admin/mail-status - whether this is a hosted org and which add-ons the console says it has. */
+router.get('/mail-status', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const orgId = currentOrgId();
+    const [email, sms] = await Promise.all([hasAddon(orgId, 'email'), hasAddon(orgId, 'sms')]);
+    res.json({ success: true, data: { hosted: isHosted(), addons: { email, sms } } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 const emailTestSchema = z.object({ to: z.string().email() });
 
 /** POST /api/admin/email/test - sends through the configured provider and reports the real outcome. */
@@ -880,7 +914,8 @@ router.post('/email/test', requirePermission('settings', 'write'), async (req: A
       entityId: currentOrgId(),
       after: { to, status: result.status },
     });
-    res.json({ success: true, data: result });
+    const { publicDetail, ...rest } = result;
+    res.json({ success: true, data: { ...rest, detail: publicDetail ?? rest.detail } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ValidationError(error.issues[0].message));

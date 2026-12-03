@@ -122,6 +122,16 @@ const configSchema = z.object({
       password: z.string().optional(),
     }).optional(),
     resendApiKey: z.string().optional(),
+    /** Hosted only: the most platform-add-on emails one org may send per UTC day. */
+    platformDailyCap: z.coerce.number().int().min(0).default(200),
+  }),
+
+  // Hosted: the platform's own SMS account, used only for orgs with the SMS add-on.
+  platformSms: z.object({
+    accountSid: z.string().optional(),
+    authToken: z.string().optional(),
+    from: z.string().optional(),
+    dailyCap: z.coerce.number().int().min(0).default(100),
   }),
 
   // Security
@@ -269,6 +279,14 @@ function buildConfig(): AppConfig {
         password: process.env.SMTP_PASSWORD,
       },
       resendApiKey: process.env.EMAIL_RESEND_API_KEY,
+      platformDailyCap: parseInt(process.env.PLATFORM_EMAIL_DAILY_CAP || '200', 10),
+    },
+
+    platformSms: {
+      accountSid: process.env.PLATFORM_TWILIO_ACCOUNT_SID || undefined,
+      authToken: process.env.PLATFORM_TWILIO_AUTH_TOKEN || undefined,
+      from: process.env.PLATFORM_TWILIO_FROM || undefined,
+      dailyCap: parseInt(process.env.PLATFORM_SMS_DAILY_CAP || '100', 10),
     },
 
     security: {

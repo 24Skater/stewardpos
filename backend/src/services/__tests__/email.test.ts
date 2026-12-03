@@ -124,7 +124,7 @@ describe('the SMTP adapter', () => {
 
     const result = await sendEmail(MESSAGE);
 
-    expect(result).toEqual({ status: 'failed', detail: 'mailbox full' });
+    expect(result).toMatchObject({ status: 'failed', detail: 'mailbox full' });
   });
 
   it('builds the transport once across sends', async () => {

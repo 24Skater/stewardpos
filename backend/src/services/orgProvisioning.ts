@@ -169,6 +169,7 @@ async function mailOwner(orgId: string, mail: { to: string; password: string }, 
       text: `Your StewardPOS administrator account is ready.\n\nEmail: ${mail.to}\nTemporary password: ${mail.password}\n\nYou will be asked to choose a new password when you sign in.`,
       template: 'provisioning',
       sensitive: true,
+      purpose: 'platform',
     })
   );
   // 'logged' means the console adapter wrote it to a log, which delivered nothing.

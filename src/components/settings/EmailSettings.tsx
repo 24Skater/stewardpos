@@ -8,8 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { adminApi, type Settings } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
+import { useMailStatus } from './useMailStatus';
 
-type Provider = 'off' | 'smtp' | 'resend';
+type Provider = 'off' | 'platform' | 'smtp' | 'resend' | 'sendgrid' | 'mailgun' | 'postmark';
 type Credentials = Record<string, string>;
 
 interface EmailSettingsProps {
@@ -23,7 +24,7 @@ interface Field {
   secret?: boolean;
 }
 
-const FIELDS: Record<Exclude<Provider, 'off'>, Field[]> = {
+const FIELDS: Record<Exclude<Provider, 'off' | 'platform'>, Field[]> = {
   smtp: [
     { key: 'host', label: 'SMTP host' },
     { key: 'port', label: 'Port' },
@@ -35,6 +36,20 @@ const FIELDS: Record<Exclude<Provider, 'off'>, Field[]> = {
     { key: 'apiKey', label: 'API key', secret: true },
     { key: 'from', label: 'From address' },
   ],
+  sendgrid: [
+    { key: 'apiKey', label: 'API key', secret: true },
+    { key: 'from', label: 'From address' },
+  ],
+  mailgun: [
+    { key: 'apiKey', label: 'API key', secret: true },
+    { key: 'domain', label: 'Sending domain' },
+    { key: 'region', label: 'Region (blank, or eu)' },
+    { key: 'from', label: 'From address' },
+  ],
+  postmark: [
+    { key: 'apiKey', label: 'Server token', secret: true },
+    { key: 'from', label: 'From address' },
+  ],
 };
 
 function currentEntry(settings: Settings): { provider: Provider; credentials: Credentials } {
@@ -44,13 +59,14 @@ function currentEntry(settings: Settings): { provider: Provider; credentials: Cr
   return { provider: provider ?? 'off', credentials: credentials ?? {} };
 }
 
-/** Stored secrets arrive encrypted; they are never shown, and blank keeps them. */
-const isStoredSecret = (value: string | undefined) => Boolean(value?.startsWith('enc:v1:'));
+/** Saved secrets never reach the browser; the server sends a `<field>Configured` flag and a blank field keeps the saved value. */
+const isSaved = (credentials: Credentials, key: string) => Boolean((credentials as Record<string, unknown>)[`${key}Configured`]);
 
 /** Email provider choice, credentials, and a test send. */
 export default function EmailSettings({ settings, onChange }: EmailSettingsProps) {
   const { toast } = useToast();
   const { provider, credentials } = currentEntry(settings);
+  const { hosted, addons } = useMailStatus();
   const [testTo, setTestTo] = useState('');
   const [testing, setTesting] = useState(false);
 
@@ -61,7 +77,6 @@ export default function EmailSettings({ settings, onChange }: EmailSettingsProps
 
   const setField = (key: string, value: string) => {
     const next = { ...credentials };
-    if (value === '' && isStoredSecret(credentials[key])) return;
     next[key] = value;
     update({ credentials: next });
   };
@@ -101,24 +116,36 @@ export default function EmailSettings({ settings, onChange }: EmailSettingsProps
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="off">Off</SelectItem>
+              <SelectItem value="off">{hosted ? 'Not set up' : 'Off'}</SelectItem>
+              {hosted && <SelectItem value="platform">Platform add-on</SelectItem>}
               <SelectItem value="smtp">SMTP</SelectItem>
+              <SelectItem value="sendgrid">SendGrid</SelectItem>
+              <SelectItem value="mailgun">Mailgun</SelectItem>
+              <SelectItem value="postmark">Postmark</SelectItem>
               <SelectItem value="resend">Resend</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        {provider !== 'off' && (
+        {hosted && (
+          <p className="text-sm text-muted-foreground" data-testid="email-addon-state">
+            {addons.email ? 'Platform email: Included in your plan.' : 'Platform email: Add it in your account.'}
+            {provider === 'off' && ' Email is not set up for this organization, so nothing is sent.'}
+            {provider === 'platform' && !addons.email && ' Nothing is sent until the add-on is active.'}
+          </p>
+        )}
+
+        {provider !== 'off' && provider !== 'platform' && (
           <div className="grid gap-3 md:grid-cols-2">
             {FIELDS[provider].map(({ key, label, secret }) => (
               <div key={key} className="space-y-2">
-                <Label htmlFor={`email-${key}`}>{label}</Label>
+                <Label htmlFor={`email-${key}`}>{hosted && key === 'from' ? `${label} (required)` : label}</Label>
                 <Input
                   id={`email-${key}`}
                   type={secret ? 'password' : 'text'}
                   autoComplete="off"
-                  placeholder={isStoredSecret(credentials[key]) ? 'Stored - leave blank to keep' : ''}
-                  value={isStoredSecret(credentials[key]) ? '' : (credentials[key] ?? '')}
+                  placeholder={secret && isSaved(credentials, key) ? 'Saved - leave blank to keep' : ''}
+                  value={credentials[key] ?? ''}
                   onChange={(e) => setField(key, e.target.value)}
                 />
               </div>

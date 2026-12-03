@@ -28,6 +28,10 @@ import { ConflictError, NotFoundError, UnprocessableEntityError } from '../utils
  */
 
 export type SendStatus = EmailStatus | 'suppressed';
+interface SendOutcome {
+  status: SendStatus;
+  detail?: string;
+}
 
 export interface RenderedPdf {
   buffer: Buffer;
@@ -80,9 +84,9 @@ async function deliver(
   template: 'invoice' | 'quote' | 'purchase_order',
   vars: Record<string, string>,
   pdf: RenderedPdf
-): Promise<SendStatus> {
+): Promise<SendOutcome> {
   const rendered = await renderTemplate(template, 'email', vars);
-  if (!rendered.enabled) return 'suppressed';
+  if (!rendered.enabled) return { status: 'suppressed' };
   const result = await sendEmail({
     to,
     subject: rendered.subject,
@@ -91,20 +95,21 @@ async function deliver(
     html: rendered.html,
     attachments: [{ filename: pdf.filename, content: pdf.buffer, contentType: 'application/pdf' }],
   });
-  return result.status;
+  // The reason is surfaced only for a failure, e.g. "Email is not set up for this organization".
+  return result.status === 'failed' ? { status: 'failed', detail: result.detail } : { status: result.status };
 }
 
 /**
  * Void is refused; anything else may be re-sent. Only a draft moves, and only on a delivered email.
  * Returns the invoice as stored after the send, so the response reflects the new status.
  */
-export async function sendInvoice(req: AuthRequest, id: string): Promise<{ invoice: InvoiceDetail; emailStatus: SendStatus }> {
+export async function sendInvoice(req: AuthRequest, id: string): Promise<{ invoice: InvoiceDetail; emailStatus: SendStatus; emailDetail?: string }> {
   const before = await loadInvoice(id);
   if (before.status === 'void') throw new ConflictError('A void invoice cannot be sent', 'INVOICE_VOID');
   const customer = await customerOf(before.customerId);
   const to = requireEmail(customer);
   const pdf = await pdfOf(invoicePdfData(before, customer));
-  const emailStatus = await deliver(
+  const { status: emailStatus, detail: emailDetail } = await deliver(
     to,
     'invoice',
     { number: before.displayNumber, customerName: customer?.name ?? '', total: formatCents(before.totalCents), dueDate: before.dueDate },
@@ -119,7 +124,7 @@ export async function sendInvoice(req: AuthRequest, id: string): Promise<{ invoi
     before: { status: before.status },
     after: { status: invoice.status, emailStatus, sentTo: to },
   });
-  return { invoice, emailStatus };
+  return { invoice, emailStatus, emailDetail };
 }
 
 const UNSENDABLE_QUOTE = ['cancelled', 'rejected'];
@@ -133,7 +138,7 @@ export async function sendQuote(req: AuthRequest, id: string) {
   const customer = await customerOf(before.customerId ?? null);
   const to = requireEmail(customer);
   const pdf = await pdfOf(quotePdfData(before, customer));
-  const emailStatus = await deliver(
+  const { status: emailStatus, detail: emailDetail } = await deliver(
     to,
     'quote',
     {
@@ -153,7 +158,7 @@ export async function sendQuote(req: AuthRequest, id: string) {
     before: { status: before.status },
     after: { status: quote.status, emailStatus, sentTo: to },
   });
-  return { quote, emailStatus };
+  return { quote, emailStatus, emailDetail };
 }
 
 export async function purchaseOrderPdf(id: string): Promise<RenderedPdf> {
@@ -163,7 +168,7 @@ export async function purchaseOrderPdf(id: string): Promise<RenderedPdf> {
 }
 
 /** Emails the PO PDF to the vendor. The status does not move: `send` is its own action. Cancelled orders are refused. */
-export async function emailPurchaseOrder(req: AuthRequest, id: string): Promise<SendStatus> {
+export async function emailPurchaseOrder(req: AuthRequest, id: string): Promise<{ emailStatus: SendStatus; emailDetail?: string }> {
   const adapter = db.getAdapter();
   const po = await adapter.getPurchaseOrder(id);
   if (!po) throw new NotFoundError('Purchase order');
@@ -172,12 +177,13 @@ export async function emailPurchaseOrder(req: AuthRequest, id: string): Promise<
   const to = vendor?.email?.trim();
   if (!to) throw new UnprocessableEntityError('This vendor has no email address; add one before sending');
   const pdf = await pdfOf(purchaseOrderPdfData(po, vendor));
-  const emailStatus = await deliver(to, 'purchase_order', { number: po.displayNumber, supplierName: po.vendorName, total: formatCents(po.totalCents) }, pdf);
+  const { status: emailStatus, detail: emailDetail } = await deliver(to, 'purchase_order', { number: po.displayNumber, supplierName: po.vendorName, total: formatCents(po.totalCents) }, pdf);
   await audit(req, { action: 'update', entity: 'purchase_order', entityId: id, after: { emailStatus, sentTo: to } });
-  return emailStatus;
+  return { emailStatus, emailDetail };
 }
 
-export const invoiceSendToWire = (r: { invoice: InvoiceDetail; emailStatus: SendStatus }) => ({
+export const invoiceSendToWire = (r: { invoice: InvoiceDetail; emailStatus: SendStatus; emailDetail?: string }) => ({
   ...invoices.invoiceDetailToWire(r.invoice),
   emailStatus: r.emailStatus,
+  emailDetail: r.emailDetail,
 });

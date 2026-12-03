@@ -4,6 +4,43 @@ import { providerFor, type FeatureSettings } from './features';
 import { decryptCredentials } from './credentialCrypto';
 import { createSmsAdapter } from '../sms/SmsAdapterFactory';
 import { normalizePhone } from '../utils/phone';
+import config from '../config';
+import { isHosted } from './platform/domain';
+import { hasAddon } from './platform/addons';
+import { currentOrgId } from './orgContext';
+import { ADDON_INACTIVE, NOT_SET_UP, capMessage, overDailyCap, type MailPurpose } from './tenantMail';
+
+interface SmsTarget {
+  provider: string;
+  credentials: Record<string, unknown>;
+  via?: 'platform';
+  /** Why nothing can be sent. */
+  unavailable?: string;
+}
+
+const unavailableSms = (unavailable: string): SmsTarget => ({ provider: 'off', credentials: {}, unavailable });
+
+function platformSmsTarget(): SmsTarget {
+  const { accountSid, authToken, from } = config.platformSms;
+  return { provider: 'twilio', credentials: { accountSid, authToken, from }, via: 'platform' };
+}
+
+/**
+ * Standalone: the stored provider (unchanged). Hosted: only the org's own Twilio account, or the platform
+ * account when the org picked the add-on and the console says it has it. Anything else is unavailable;
+ * an org's text never falls back to the platform. Only 'platform' purpose uses the platform account unasked.
+ */
+async function resolveTarget(settings: FeatureSettings | null, purpose: MailPurpose = 'tenant'): Promise<SmsTarget> {
+  const entry = settings?.providers?.sms as { credentials?: Record<string, unknown> } | undefined;
+  const provider = providerFor(settings, 'sms');
+  const own = () => ({ provider, credentials: decryptCredentials(entry?.credentials ?? {}) });
+  if (!isHosted()) return own();
+  if (purpose === 'platform') return platformSmsTarget();
+  if (provider === 'platform') {
+    return (await hasAddon(currentOrgId(), 'sms')) ? platformSmsTarget() : unavailableSms(ADDON_INACTIVE.sms);
+  }
+  return provider === 'twilio' ? own() : unavailableSms(NOT_SET_UP.sms);
+}
 
 export type SmsStatus = 'sent' | 'failed' | 'suppressed';
 
@@ -48,7 +85,7 @@ export function inQuietHours(quiet: QuietHours | undefined, timeZone: string, no
   return start < end ? at >= start && at < end : at >= start || at < end;
 }
 
-async function recordAttempt(to: string, template: string, result: SmsResult): Promise<void> {
+async function recordAttempt(to: string, template: string, result: SmsResult, via?: 'platform'): Promise<void> {
   try {
     await db.getAdapter().createMessageLog({
       channel: 'sms',
@@ -57,50 +94,56 @@ async function recordAttempt(to: string, template: string, result: SmsResult): P
       status: result.status,
       providerMessageId: result.messageId,
       error: result.status === 'sent' ? undefined : result.detail,
+      ...(via ? { via } : {}),
     });
   } catch (error) {
     logger.error('Could not record the SMS in the message log', error);
   }
 }
 
-async function attempt(to: string, body: string): Promise<SmsResult> {
+async function attempt(to: string, body: string, purpose?: MailPurpose): Promise<{ result: SmsResult; via?: 'platform' }> {
   const adapter = db.getAdapter();
   const settings = (await adapter.getSettings()) as (FeatureSettings & { timezone?: string }) | null;
-  const entry = settings?.providers?.sms as { credentials?: Record<string, unknown> } | undefined;
-  const port = createSmsAdapter({
-    provider: providerFor(settings, 'sms'),
-    credentials: decryptCredentials(entry?.credentials ?? {}),
-  });
+  const target = await resolveTarget(settings, purpose);
+  if (target.unavailable) return { result: { status: 'failed', detail: target.unavailable } };
+  const port = createSmsAdapter({ provider: target.provider, credentials: target.credentials });
 
   if ((await adapter.getSmsConsent(to)) !== 'opted_in') {
-    return { status: 'suppressed', detail: 'No SMS consent for this number' };
+    return { result: { status: 'suppressed', detail: 'No SMS consent for this number' } };
   }
   const quiet = settings?.providers?.smsQuietHours as QuietHours | undefined;
   if (inQuietHours(quiet, settings?.timezone || 'UTC')) {
-    return { status: 'suppressed', detail: 'Inside quiet hours' };
+    return { result: { status: 'suppressed', detail: 'Inside quiet hours' } };
+  }
+  if (target.via && (await overDailyCap('sms', config.platformSms.dailyCap))) {
+    return { result: { status: 'failed', detail: capMessage('sms') } };
   }
 
   const { messageId } = await port.send(to, body);
-  return { status: 'sent', detail: 'Accepted by the SMS provider', ...(messageId ? { messageId } : {}) };
+  return {
+    result: { status: 'sent', detail: 'Accepted by the SMS provider', ...(messageId ? { messageId } : {}) },
+    via: target.via,
+  };
 }
 
 /**
  * Send a text, reporting honestly what happened. Never throws; every attempt is logged.
  * No opted-in consent row means nothing is sent: consent is checked here, not by callers.
  */
-export async function sendSms(to: string, body: string, template: string): Promise<SmsResult> {
+export async function sendSms(to: string, body: string, template: string, purpose?: MailPurpose): Promise<SmsResult> {
   const phone = String(normalizePhone(to));
   let result: SmsResult;
+  let via: 'platform' | undefined;
   if (!/^\d{10}$/.test(phone)) {
     result = { status: 'failed', detail: 'Phone must be a 10-digit number' };
   } else {
     try {
-      result = await attempt(phone, body);
+      ({ result, via } = await attempt(phone, body, purpose));
     } catch (error) {
       logger.error('SMS send failed', error);
       result = { status: 'failed', detail: error instanceof Error ? error.message : 'Unknown SMS failure' };
     }
   }
-  await recordAttempt(phone, template, result);
+  await recordAttempt(phone, template, result, via);
   return result;
 }

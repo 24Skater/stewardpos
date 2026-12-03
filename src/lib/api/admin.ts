@@ -77,6 +77,11 @@ export interface RoleInput {
   permissions: RolePermissions;
 }
 
+export interface MailStatus {
+  hosted: boolean;
+  addons: { email: boolean; sms: boolean };
+}
+
 export interface EmailTestResult {
   status: 'sent' | 'failed' | 'logged';
   detail: string;
@@ -178,6 +183,11 @@ export const adminApi = {
   settings: {
     get: () => apiClient.get<Settings>('/api/admin/settings'),
     update: (body: UpdateSettingsRequest) => apiClient.put<Settings>('/api/admin/settings', body),
+  },
+
+  mail: {
+    /** Hosted or not, and which paid add-ons the console says this org has. */
+    status: () => apiClient.get<MailStatus>('/api/admin/mail-status'),
   },
 
   email: {
