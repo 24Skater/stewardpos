@@ -326,9 +326,18 @@ export function mapInboundOrderFields(r: DbRow): DbRow {
 }
 
 /** The `order.status_changed` webhook payload: ids and states only, no customer details. */
-export function statusChangedPayload(row: DbRow, from: string, to: string): DbRow {
-  return { orderId: row.id, externalSource: row.external_source ?? null, externalId: row.external_id ?? null, pickupCode: row.pickup_code ?? null, from, to, paid: Boolean(row.paid) };
+export function statusChangedPayload(row: DbRow, from: string, to: string, extra: DbRow = {}): DbRow {
+  return { orderId: row.id, externalSource: row.external_source ?? null, externalId: row.external_id ?? null, pickupCode: row.pickup_code ?? null, from, to, paid: Boolean(row.paid), ...extra };
 }
+
+/** Who returns an order's money when it is cancelled: nobody (unpaid), this store, or the sender (paid externally). */
+export type CancelRefund = 'none' | 'store' | 'external';
+
+/** Cancellable before hand-over; the claim and the final move both check it. */
+export const CANCELLABLE_STATUSES = ['SUBMITTED', 'CONFIRMED', 'READY', 'AWAITING_PICKUP'] as const;
+
+/** A cancel claim older than this is taken to be a crashed request and may be taken over. */
+export const CANCEL_CLAIM_STALE_MS = 5 * 60 * 1000;
 
 /** What a pickup lookup matches on; each pattern is null when the typed text cannot be that kind of key. */
 export interface PickupSearch {

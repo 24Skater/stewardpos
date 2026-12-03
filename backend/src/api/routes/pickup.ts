@@ -18,6 +18,7 @@ import { renderTemplate } from '../../services/templates';
 import { sendEmail } from '../../services/email';
 import { sendSms } from '../../services/sms';
 import { startPickupCharge, requireApprovedAttempt } from '../../services/pickupCard';
+import { cancelPickupOrder } from '../../services/pickupCancel';
 import { TerminalUnavailableError } from '../../terminal/errors';
 import type { PickupSearch } from '../../adapters/db/types';
 
@@ -157,6 +158,33 @@ router.post('/orders/:id/status', requirePermission('orders', 'write'), async (r
     if (to === 'READY') await notifyReady(order);
     res.json({ success: true, data: order });
   } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/pickup/orders/:id/cancel
+ * Cancels an order before hand-over: stock goes back, a paid order is refunded to its original tender
+ * (card through the terminal), an externally paid one is left for the sender to refund. Repeating it is
+ * safe: a cancelled order answers 200 and nothing is refunded again. Same permission as returns.
+ */
+router.post('/orders/:id/cancel', requirePermission('returns', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    await requirePickupOn();
+    const before = await loadPickupOrder(req.params.id);
+    const outcome = await cancelPickupOrder(db.getAdapter(), req.params.id, req.user?.id);
+    if (!outcome.alreadyCancelled) {
+      await audit(req, {
+        action: outcome.refundedCents > 0 ? 'refund' : 'update',
+        entity: 'order',
+        entityId: req.params.id,
+        before: { fulfillmentStatus: before.fulfillmentStatus },
+        after: { fulfillmentStatus: 'CANCELED', refund: outcome.refund, refundedCents: outcome.refundedCents },
+      });
+    }
+    res.json({ success: true, data: { ...outcome.order, alreadyCancelled: outcome.alreadyCancelled, refund: outcome.refund, refundedCents: outcome.refundedCents } });
+  } catch (error) {
+    if (error instanceof TerminalUnavailableError) return next(new ServiceUnavailableError(error.message));
     next(error);
   }
 });
