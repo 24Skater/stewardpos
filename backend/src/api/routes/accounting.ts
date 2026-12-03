@@ -5,12 +5,14 @@ import { requirePermission } from '../middleware/authorize';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import db from '../../services/database';
 import { audit } from '../../services/audit';
+import { qboRouter } from './accountingQbo';
 import { buildJournal, journalToCsv, mergeUnmapped, JOURNAL_SOURCE_KINDS } from '../../services/journal';
 import { JOURNAL_FORMATS } from '../../services/journalFormats';
 import type { JournalFormat } from '../../services/journalFormats';
 
 const router = Router();
 router.use(authenticate);
+router.use('/qbo', qboRouter);
 
 /**
  * The accounting journal, mounted at /api/admin/accounting. Reading is `reports:read`; changing which

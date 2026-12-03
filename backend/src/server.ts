@@ -13,6 +13,7 @@ import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
 import { expireLoyaltyPoints, LOYALTY_EXPIRY_SWEEP_MS } from './loyalty';
 import { sweepStaleEntries, TIME_CLOCK_SWEEP_MS } from './services/timeClock';
 import { markOverdue, INVOICE_OVERDUE_SWEEP_MS } from './services/invoices';
+import { postPendingDays, QBO_POST_SWEEP_MS } from './services/qboSync';
 import { runRenewals, MEMBERSHIP_RENEWAL_SWEEP_MS } from './services/memberships';
 
 const WEBHOOK_JOB_INTERVAL_MS = 15_000;
@@ -72,6 +73,7 @@ const startServer = async () => {
     startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, () => forEachOrg('gift-card-expiry', () => expireDue()));
     startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, () => forEachOrg('loyalty-expiry', () => expireLoyaltyPoints()));
     startJob('membership-renewals', MEMBERSHIP_RENEWAL_SWEEP_MS, () => forEachOrg('membership-renewals', () => runRenewals(new Date()), { requires: 'active' }));
+    startJob('qbo-post', QBO_POST_SWEEP_MS, () => forEachOrg('qbo-post', () => postPendingDays(), { requires: 'active' }));
     startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, () => forEachOrg('invoice-overdue', () => markOverdue()));
 
     startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, () => forEachOrg('time-clock-stale', () => sweepStaleEntries()));

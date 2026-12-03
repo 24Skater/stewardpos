@@ -84,6 +84,9 @@ export type {
   JournalRange,
   JournalFormat,
   JournalSourceKind,
+  QboCredentialsInput,
+  QboEnvironment,
+  QboStatus,
   UnmappedSource,
 } from './accounting';
 export { membershipsApi } from './memberships';

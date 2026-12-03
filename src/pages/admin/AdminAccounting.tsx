@@ -13,6 +13,7 @@ import AdminLayout from '@/components/AdminLayout';
 import { accountingApi } from '@/lib/api';
 import type { AccountMapping, JournalFormat, JournalSourceKind } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
+import QuickBooksPanel from '@/components/accounting/QuickBooksPanel';
 
 const KINDS: Array<{ kind: JournalSourceKind; label: string; hint: string }> = [
   { kind: 'revenue', label: 'Sales', hint: 'by category' },
@@ -216,6 +217,8 @@ export default function AdminAccounting() {
             </CardContent>
           </Card>
         )}
+
+        <QuickBooksPanel />
 
         <Card>
           <CardHeader>

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
-const accountingApi = { mappings: vi.fn(), saveMapping: vi.fn(), deleteMapping: vi.fn(), summary: vi.fn(), journalCsv: vi.fn(), journalFile: vi.fn() };
+const accountingApi = { mappings: vi.fn(), saveMapping: vi.fn(), deleteMapping: vi.fn(), summary: vi.fn(), journalCsv: vi.fn(), journalFile: vi.fn(), qboStatus: vi.fn().mockResolvedValue({ redirectUri: 'https://x/cb', clientId: null, secretSaved: false, environment: 'sandbox', connected: false, realmId: null }), qboSaveCredentials: vi.fn(), qboConnect: vi.fn(), qboTest: vi.fn(), qboDisconnect: vi.fn() };
 vi.mock('@/lib/api', () => ({ accountingApi }));
 vi.mock('@/components/AdminLayout', () => ({ default: ({ children }: { children: ReactNode }) => <>{children}</> }));
 
@@ -26,6 +26,7 @@ function renderPage() {
 
 beforeEach(() => {
   Object.values(accountingApi).forEach((fn) => fn.mockReset());
+  accountingApi.qboStatus.mockResolvedValue({ redirectUri: 'https://x/cb', clientId: null, secretSaved: false, environment: 'sandbox', connected: false, realmId: null });
   accountingApi.mappings.mockResolvedValue([MAPPING]);
   accountingApi.summary.mockResolvedValue(SUMMARY);
   accountingApi.saveMapping.mockResolvedValue(MAPPING);

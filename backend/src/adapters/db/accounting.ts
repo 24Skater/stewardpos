@@ -15,6 +15,37 @@ export function syncFromRow(r: DbRow): AccountingSync {
   };
 }
 
+export type AccountingEnvironment = 'sandbox' | 'production';
+
+/** A shop's link to one accounting provider (T-40). `credentials` is still encrypted JSON; the service opens it. */
+export interface AccountingConnection {
+  provider: string;
+  credentials: string | null;
+  realmId: string | null;
+  environment: AccountingEnvironment;
+  /** The single-use half of the OAuth state, null once spent. */
+  connectNonce: string | null;
+  connectExpiresAt: number | null;
+  connectedAt: number | null;
+}
+
+const asNumber = (v: unknown): number | null => (v == null ? null : Number(v));
+const asString = (v: unknown): string | null => (v == null ? null : String(v));
+
+export function connectionFromRow(r: DbRow): AccountingConnection {
+  return {
+    provider: String(r.provider),
+    credentials: asString(r.credentials),
+    realmId: asString(r.realm_id),
+    environment: r.environment === 'sandbox' ? 'sandbox' : 'production',
+    connectNonce: asString(r.connect_nonce),
+    connectExpiresAt: asNumber(r.connect_expires_at),
+    connectedAt: asNumber(r.connected_at),
+  };
+}
+
+export const CONNECTION_COLUMNS = 'provider, credentials, realm_id, environment, connect_nonce, connect_expires_at, connected_at';
+
 /**
  * What the journal is built from (T-39). The adapters return flat facts and `services/journal.ts` turns
  * them into balanced debit/credit lines, so the accounting rules live in one place for both dialects.

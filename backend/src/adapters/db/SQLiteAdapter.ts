@@ -47,6 +47,9 @@ import {
   syncFromRow,
   type AccountMapping,
   type AccountingSync,
+  type AccountingConnection,
+  CONNECTION_COLUMNS,
+  connectionFromRow,
   type JournalFact,
   type JournalFactKind,
 } from './accounting';
@@ -3239,6 +3242,55 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error listing accounting syncs:', error);
       throw new DatabaseError('Failed to list accounting syncs');
+    }
+  }
+
+  async getAccountingConnection(provider: string): Promise<AccountingConnection | null> {
+    try {
+      const r = this.db.prepare(`SELECT ${CONNECTION_COLUMNS} FROM accounting_connections WHERE provider = ?`).get(provider) as DbRow | undefined;
+      return r ? connectionFromRow(r) : null;
+    } catch (error) {
+      logger.error('Error reading accounting connection:', error);
+      throw new DatabaseError('Failed to read accounting connection');
+    }
+  }
+
+  async saveAccountingConnection(c: AccountingConnection): Promise<void> {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO accounting_connections (${CONNECTION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (org_id, provider) DO UPDATE SET credentials = excluded.credentials, realm_id = excluded.realm_id,
+             environment = excluded.environment, connect_nonce = excluded.connect_nonce,
+             connect_expires_at = excluded.connect_expires_at, connected_at = excluded.connected_at`
+        )
+        .run(c.provider, c.credentials, c.realmId, c.environment, c.connectNonce, c.connectExpiresAt, c.connectedAt);
+    } catch (error) {
+      logger.error('Error saving accounting connection:', error);
+      throw new DatabaseError('Failed to save accounting connection');
+    }
+  }
+
+  /** Spends the OAuth nonce: true for exactly one caller, and only before it expires. */
+  async consumeConnectNonce(provider: string, nonce: string, nowMs: number): Promise<boolean> {
+    try {
+      return (
+        this.db
+          .prepare('UPDATE accounting_connections SET connect_nonce = NULL WHERE provider = ? AND connect_nonce = ? AND connect_expires_at > ?')
+          .run(provider, nonce, nowMs).changes > 0
+      );
+    } catch (error) {
+      logger.error('Error spending accounting connect nonce:', error);
+      throw new DatabaseError('Failed to spend accounting connect nonce');
+    }
+  }
+
+  async deleteAccountingConnection(provider: string): Promise<void> {
+    try {
+      this.db.prepare('DELETE FROM accounting_connections WHERE provider = ?').run(provider);
+    } catch (error) {
+      logger.error('Error deleting accounting connection:', error);
+      throw new DatabaseError('Failed to delete accounting connection');
     }
   }
 

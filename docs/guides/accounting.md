@@ -1,6 +1,6 @@
 # Accounting
 
-Admin > Accounting turns each day's takings into a balanced general journal you can download as a CSV and hand to your bookkeeper. Nothing is posted to an accounting system yet; the code has a port (`AccountingPort`, `OffAccounting`) so QuickBooks and import files can be added without changing the journal. Check your local rules and your bookkeeper's chart of accounts before relying on the figures.
+Admin > Accounting turns each day's takings into a balanced general journal you can download as a CSV and hand to your bookkeeper. With QuickBooks Online connected ([quickbooks-setup.md](./quickbooks-setup.md)) each day is also posted for you; without it nothing is posted, and the code has a port (`AccountingPort`, `OffAccounting`) so other providers and import files plug in without changing the journal. Check your local rules and your bookkeeper's chart of accounts before relying on the figures.
 
 ## How a day is built
 
