@@ -36,6 +36,7 @@ const configSchema = z.object({
     rootDomain: z.string().optional(),
     consoleUrl: z.string().optional(),
     serviceToken: z.string().optional(),
+    entitlementGraceDays: z.number().int().min(0).max(365).default(14),
   }),
 
   // JWT
@@ -244,6 +245,7 @@ function buildConfig(): AppConfig {
       rootDomain: process.env.PLATFORM_ROOT_DOMAIN || undefined,
       consoleUrl: process.env.PLATFORM_CONSOLE_URL || undefined,
       serviceToken: process.env.PLATFORM_SERVICE_TOKEN || undefined,
+      entitlementGraceDays: parseGraceDays(process.env.ENTITLEMENT_GRACE_DAYS),
     },
 
     jwt: {
@@ -320,6 +322,16 @@ function parseTrustProxy(raw: string | undefined): number {
   const value = (raw ?? '').trim();
   if (value === '') return 0;
   if (!/^\d+$/.test(value)) throw new Error(`TRUST_PROXY must be a whole number of proxy hops, got "${value}".`);
+  return Number(value);
+}
+
+/** Whole days, 0 to 365. "14d" or "1.5" must stop startup, not quietly become 14 or 1. */
+function parseGraceDays(raw: string | undefined): number {
+  const value = (raw ?? '').trim();
+  if (value === '') return 14;
+  if (!/^\d+$/.test(value) || Number(value) > 365) {
+    throw new Error(`ENTITLEMENT_GRACE_DAYS must be a whole number of days from 0 to 365, got "${value}".`);
+  }
   return Number(value);
 }
 

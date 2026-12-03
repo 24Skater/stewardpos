@@ -7,8 +7,9 @@ import { type JSONWebKeySet, createLocalJWKSet, decodeProtectedHeader, jwtVerify
  * this app must install and run without any package only Steward can publish.
  *
  * Verification is offline (an EdDSA JWT against a JWKS cached 24h), and it fails open on purpose: with
- * the console unreachable, the last valid entitlement is honoured for 24h before states clamp to
- * READ_ONLY. A billing outage must never stop a till. Do not "fix" this into failing closed.
+ * the console unreachable, access follows the last successful sync (see `applyOutageRule`): ACTIVE until the
+ * period paid for ends, then a grace period, then READ_ONLY, never REVOKED. A billing outage must never stop
+ * a till. Do not "fix" this into failing closed.
  */
 
 export const ENTITLEMENT_STATES = ['ACTIVE', 'GRACE', 'READ_ONLY', 'REVOKED'] as const;
@@ -40,12 +41,19 @@ const TOKEN_AUDIENCE = 'steward-apps';
 const SIGNING_ALGORITHM = 'EdDSA';
 const DEFAULT_REFRESH_MS = 60_000;
 const DEFAULT_JWKS_CACHE_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_FAIL_OPEN_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_GRACE_DAYS = 14;
+const REFUSAL_STATUSES = new Set([401, 403, 404]);
+/** Stand-in for a billing period when the console sent no paid-through date. */
+const BILLING_MONTH_MS = 30 * DAY_MS;
 const DEFAULT_TIMEOUT_MS = 5_000;
 
+/** The console answered, and the answer was no (401, 403, 404) or could not be trusted (bad token). Not an outage. */
+class ConsoleRefusedError extends Error {}
+
 export class PlatformUnavailableError extends Error {
-  constructor(orgId: string, cause?: unknown) {
-    super(`The Steward console is unreachable and no cached entitlement exists for org ${orgId}.`);
+  constructor(orgId: string, cause?: unknown, message?: string) {
+    super(message ?? `The Steward console is unreachable and no cached entitlement exists for org ${orgId}.`);
     this.name = 'PlatformUnavailableError';
     this.cause = cause;
   }
@@ -59,29 +67,41 @@ export interface PlatformClientOptions {
   /** Injectable clock, epoch millis. */
   now?: () => number;
   refreshIntervalMs?: number;
-  failOpenWindowMs?: number;
+  /** Days of continued access after the paid period ends, console unreachable. Default 14. */
+  entitlementGraceDays?: number;
   requestTimeoutMs?: number;
   onWarning?: (message: string, detail?: unknown) => void;
+  onError?: (message: string, detail?: unknown) => void;
 }
 
 interface CacheEntry {
   org: OrgSnapshot;
   entitlements: Entitlements;
+  /** When the console last answered. */
   fetchedAt: number;
+}
+
+type EntryResult = { entry: CacheEntry; outcome: 'fresh' | 'offline' | 'refused' };
+
+export interface EntitlementStatus {
+  state: EntitlementState;
+  /** Epoch millis. Set only while the console is unreachable and the paid period is over: access continues until then. */
+  graceUntil: number | null;
 }
 
 export class PlatformClient {
   private readonly consoleUrl: string;
   private readonly cache = new Map<string, CacheEntry>();
-  private readonly inFlight = new Map<string, Promise<CacheEntry>>();
+  private readonly inFlight = new Map<string, Promise<EntryResult>>();
   private jwks: JSONWebKeySet | null = null;
   private jwksFetchedAt = 0;
   private readonly doFetch: typeof globalThis.fetch;
   private readonly now: () => number;
   private readonly refreshIntervalMs: number;
-  private readonly failOpenWindowMs: number;
+  private readonly graceMs: number;
   private readonly requestTimeoutMs: number;
   private readonly onWarning: (message: string, detail?: unknown) => void;
+  private readonly onError: (message: string, detail?: unknown) => void;
   private readonly serviceToken: string;
 
   constructor(options: PlatformClientOptions) {
@@ -90,36 +110,49 @@ export class PlatformClient {
     this.doFetch = options.fetch ?? globalThis.fetch;
     this.now = options.now ?? (() => Date.now());
     this.refreshIntervalMs = options.refreshIntervalMs ?? DEFAULT_REFRESH_MS;
-    this.failOpenWindowMs = options.failOpenWindowMs ?? DEFAULT_FAIL_OPEN_MS;
+    this.graceMs = (options.entitlementGraceDays ?? DEFAULT_GRACE_DAYS) * DAY_MS;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.onWarning = options.onWarning ?? (() => undefined);
+    this.onError = options.onError ?? (() => undefined);
   }
 
-  /** The effective state of one product for one org. Throws only when the console is down and nothing is cached (or, with `maxStaleMs`, nothing fresh enough). */
-  async getState(
-    orgId: string,
-    product: string,
-    { maxStaleMs }: { maxStaleMs?: number } = {},
-  ): Promise<EntitlementState | undefined> {
-    const entry = await this.getEntry(orgId);
-    // For callers that cannot ride out an outage on the 24h fail-open window (billing jobs): an answer older than
-    // this, served only because the console is unreachable, counts as unavailable.
-    if (maxStaleMs !== undefined && this.now() - entry.fetchedAt >= maxStaleMs) {
-      throw new PlatformUnavailableError(orgId);
+  /**
+   * The effective state of one product for one org. Throws only when nothing was ever synced; with `strict`
+   * (jobs that bill or post) also when the console's last answer was a refusal, not an outage.
+   */
+  async getState(orgId: string, product: string, options: { strict?: boolean } = {}): Promise<EntitlementState | undefined> {
+    return (await this.getStatus(orgId, product, options))?.state;
+  }
+
+  /** As `getState`, plus the end of the grace period when the answer comes from the last sync (console unreachable) and the paid period is over. */
+  async getStatus(orgId: string, product: string, { strict = false }: { strict?: boolean } = {}): Promise<EntitlementStatus | undefined> {
+    const { entry, outcome } = await this.getEntry(orgId);
+    if (outcome === 'refused' && strict) {
+      throw new PlatformUnavailableError(orgId, undefined, `The Steward console refused the entitlement request for org ${orgId}; skipping.`);
     }
-    return entry.entitlements[product]?.state;
+    const entitlement = entry.entitlements[product];
+    if (!entitlement) return undefined;
+    if (outcome === 'fresh') return { state: entitlement.state, graceUntil: null };
+    // A refusal keeps the last sync's deadlines but earns no outage grace.
+    return applyOutageRule(entitlement, entry.fetchedAt, this.now(), outcome === 'offline' ? this.graceMs : 0);
   }
 
-  /** Add-ons on one product's entitlement; empty when the console sends none or the product lacks write access. */
+  /**
+   * Add-ons on one product's entitlement; empty when the console sends none, the product lacks write access
+   * (after the outage rule), or the console refused the request. Fails closed when nothing is cached.
+   */
   async getAddons(orgId: string, product: string): Promise<string[]> {
-    const entitlement = (await this.getEntry(orgId)).entitlements[product];
-    if (!entitlement || !canWrite(entitlement.state) || !Array.isArray(entitlement.addons)) return [];
+    const { entry, outcome } = await this.getEntry(orgId);
+    const entitlement = entry.entitlements[product];
+    if (!entitlement || outcome === 'refused' || !Array.isArray(entitlement.addons)) return [];
+    const state = outcome === 'fresh' ? entitlement.state : applyOutageRule(entitlement, entry.fetchedAt, this.now(), this.graceMs).state;
+    if (!canWrite(state)) return [];
     return entitlement.addons.filter((a): a is string => typeof a === 'string');
   }
 
-  private async getEntry(orgId: string): Promise<CacheEntry> {
+  private async getEntry(orgId: string): Promise<EntryResult> {
     const cached = this.cache.get(orgId);
-    if (cached && this.now() - cached.fetchedAt < this.refreshIntervalMs) return cached;
+    if (cached && this.now() - cached.fetchedAt < this.refreshIntervalMs) return { entry: cached, outcome: 'fresh' };
 
     const existing = this.inFlight.get(orgId);
     if (existing) return existing;
@@ -128,19 +161,20 @@ export class PlatformClient {
     return request;
   }
 
-  private async refresh(orgId: string, cached: CacheEntry | undefined): Promise<CacheEntry> {
+  private async refresh(orgId: string, cached: CacheEntry | undefined): Promise<EntryResult> {
     try {
       const entry = await this.fetchAndVerify(orgId);
       this.cache.set(orgId, entry);
-      return entry;
+      return { entry, outcome: 'fresh' };
     } catch (error) {
       if (!cached) throw new PlatformUnavailableError(orgId, error);
-      if (this.now() - cached.fetchedAt < this.failOpenWindowMs) {
-        this.onWarning('Serving cached entitlements; the console is unreachable.', error);
-        return cached;
+      if (error instanceof ConsoleRefusedError) {
+        // A definite answer is not an outage: no grace, the last state is kept as it was.
+        this.onError(`The console refused the entitlement request (${error.message}); keeping the last synced state without any outage grace.`, error);
+        return { entry: cached, outcome: 'refused' };
       }
-      this.onWarning('Console unreachable beyond the fail-open window; degrading to read-only.', error);
-      return { ...cached, entitlements: clampToReadOnly(cached.entitlements) };
+      this.onWarning('Serving the last synced entitlement; the console is unreachable.', error);
+      return { entry: cached, outcome: 'offline' };
     }
   }
 
@@ -148,10 +182,28 @@ export class PlatformClient {
     const response = await this.request(`${this.consoleUrl}/v1/orgs/${encodeURIComponent(orgId)}/entitlements`, {
       headers: { authorization: `Bearer ${this.serviceToken}` },
     });
-    if (!response.ok) throw new Error(`Entitlement request failed with ${response.status}.`);
+    if (!response.ok) {
+      throw REFUSAL_STATUSES.has(response.status)
+        ? new ConsoleRefusedError(`status ${response.status}`)
+        : new Error(`Entitlement request failed with ${response.status}.`);
+    }
 
+    try {
+      return await this.verifyToken(orgId, response);
+    } catch (error) {
+      if (!isTokenError(error)) throw error;
+      throw new ConsoleRefusedError(`token not accepted: ${error.message}`);
+    }
+  }
+
+  private async verifyToken(orgId: string, response: Response): Promise<CacheEntry> {
     const body = (await response.json()) as { token: string };
-    const kid = decodeProtectedHeader(body.token).kid;
+    let kid: string | undefined;
+    try {
+      kid = decodeProtectedHeader(body.token).kid;
+    } catch (error) {
+      throw new ConsoleRefusedError(`token not readable: ${(error as Error).message}`);
+    }
     let jwks = await this.getJwks(false);
     // A kid never seen means the console rotated its key: refetch once.
     if (kid && !jwks.keys.some((key) => key.kid === kid)) jwks = await this.getJwks(true);
@@ -167,7 +219,7 @@ export class PlatformClient {
     });
     const claims = payload as unknown as { org: OrgSnapshot; entitlements: Entitlements };
     // A token minted for another org must never answer for this one.
-    if (claims.org?.id !== orgId) throw new Error('Entitlement token names a different organization.');
+    if (claims.org?.id !== orgId) throw new ConsoleRefusedError('token names a different organization');
     return { org: claims.org, entitlements: claims.entitlements, fetchedAt: this.now() };
   }
 
@@ -194,11 +246,27 @@ export class PlatformClient {
   }
 }
 
-/** REVOKED stays revoked: an outage must not restore access somebody lost. */
-function clampToReadOnly(entitlements: Entitlements): Entitlements {
-  const clamped: Entitlements = {};
-  for (const [key, value] of Object.entries(entitlements)) {
-    if (value) clamped[key] = value.state === 'REVOKED' ? value : { ...value, state: 'READ_ONLY' };
-  }
-  return clamped;
+/** A JWT that does not verify or cannot be read (jose error codes start ERR_J). Network and JWKS fetch errors are not. */
+function isTokenError(error: unknown): error is Error {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('ERR_J');
+}
+
+/**
+ * Console unreachable: access follows the last successful sync.
+ * - `expiresAt` set (ACTIVE or GRACE): the console's own hard deadline (trial end, failed-payment grace end,
+ *   cancel at period end; the token cannot say which). ACTIVE until then, READ_ONLY after, no added grace.
+ * - ACTIVE with no `expiresAt`: paid through is unknown, so the sync time plus one month; then the grace
+ *   period (`graceUntil` for the admin banner), then READ_ONLY.
+ * - Anything else (READ_ONLY, REVOKED, GRACE without a deadline) stays as synced. Never REVOKED.
+ */
+function applyOutageRule(entitlement: Entitlement, syncedAt: number, now: number, graceMs: number): EntitlementStatus {
+  const { state, expiresAt } = entitlement;
+  if (state !== 'ACTIVE' && state !== 'GRACE') return { state, graceUntil: null };
+  if (expiresAt !== null) return { state: now < expiresAt * 1000 ? 'ACTIVE' : 'READ_ONLY', graceUntil: null };
+  if (state === 'GRACE') return { state, graceUntil: null };
+  const paidThrough = syncedAt + BILLING_MONTH_MS;
+  if (now < paidThrough) return { state: 'ACTIVE', graceUntil: null };
+  if (now < paidThrough + graceMs) return { state: 'ACTIVE', graceUntil: paidThrough + graceMs };
+  return { state: 'READ_ONLY', graceUntil: null };
 }

@@ -16,12 +16,14 @@ let client: PlatformClient | null | undefined;
  */
 export function platformClient(): PlatformClient | null {
   if (client !== undefined) return client;
-  const { consoleUrl, serviceToken } = config.platform;
+  const { consoleUrl, serviceToken, entitlementGraceDays } = config.platform;
   client =
     consoleUrl && serviceToken
       ? new PlatformClient({
           consoleUrl,
           serviceToken,
+          entitlementGraceDays,
+          onError: (message, detail) => logger.error(`[entitlements] ${message}`, detail),
           onWarning: (message, detail) => logger.warn(`[entitlements] ${message}`, detail),
         })
       : null;
@@ -59,4 +61,18 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export function isMutationMethod(method: string): boolean {
   return !SAFE_METHODS.has(method.toUpperCase());
+}
+
+/**
+ * Epoch millis until which access continues while the console is unreachable and the paid period is over, for
+ * the admin banner; null when there is nothing to warn about (or standalone, or no entitlement to read).
+ */
+export async function getGraceUntil(orgId: string): Promise<number | null> {
+  const platform = platformClient();
+  if (!platform) return null;
+  try {
+    return (await platform.getStatus(orgId, PRODUCT))?.graceUntil ?? null;
+  } catch {
+    return null;
+  }
 }

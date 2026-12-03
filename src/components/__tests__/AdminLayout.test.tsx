@@ -16,6 +16,7 @@ let theme = 'light';
 vi.mock('next-themes', () => ({ useTheme: () => ({ theme, setTheme }) }));
 
 const { default: AdminLayout } = await import('../AdminLayout');
+const { authApi } = await import('@/lib/api');
 
 function Where() {
   return <p data-testid="where">{useLocation().pathname}</p>;
@@ -103,5 +104,22 @@ describe('AdminLayout', () => {
 
     expect(logout).toHaveBeenCalled();
     expect(screen.getByTestId('where')).toHaveTextContent('/login');
+  });
+
+  it('shows the subscription banner while the console is unreachable and the paid period is over', async () => {
+    vi.spyOn(authApi, 'entitlementNotice').mockResolvedValue({ graceUntil: '2026-03-01T12:00:00.000Z' });
+
+    renderLayout();
+
+    expect(await screen.findByText(/We could not confirm your subscription; access continues until/)).toBeInTheDocument();
+  });
+
+  it('shows no banner otherwise', async () => {
+    vi.spyOn(authApi, 'entitlementNotice').mockResolvedValue({ graceUntil: null });
+
+    renderLayout();
+
+    await screen.findByText('Pat Owner');
+    expect(screen.queryByText(/could not confirm your subscription/)).not.toBeInTheDocument();
   });
 });

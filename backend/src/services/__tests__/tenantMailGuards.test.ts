@@ -86,13 +86,21 @@ describe('Mailgun region', () => {
 });
 
 describe('add-on reads fail closed', () => {
-  const client = (entitlement: unknown, fail = false) =>
+  const client = (entitlement: unknown, fail = false, outcome = 'fresh', fetchedAt = Date.now()) =>
     Object.assign(new PlatformClient({ consoleUrl: 'https://console.test', serviceToken: 'stw_svc_pos_x' }), {
       getEntry: async () => {
         if (fail) throw new Error('down');
-        return { entitlements: { pos: entitlement } };
+        return { entry: { entitlements: { pos: entitlement }, fetchedAt }, outcome };
       },
     });
+
+  it('getAddons is empty when the console refused, and follows the outage rule when it is unreachable', async () => {
+    const active = { state: 'ACTIVE', expiresAt: null, addons: ['email'] };
+    expect(await client(active, false, 'refused').getAddons('o', 'pos')).toEqual([]);
+    expect(await client(active, false, 'offline').getAddons('o', 'pos')).toEqual(['email']);
+    const longAgo = Date.now() - 400 * 24 * 60 * 60 * 1000;
+    expect(await client(active, false, 'offline', longAgo).getAddons('o', 'pos')).toEqual([]);
+  });
 
   it('getAddons is empty for a non-writable state, a missing field, or a non-array', async () => {
     expect(await client({ state: 'READ_ONLY', addons: ['email'] }).getAddons('o', 'pos')).toEqual([]);

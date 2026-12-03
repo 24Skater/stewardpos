@@ -29,6 +29,8 @@ export const authApi = {
     apiClient.post<void>('/api/auth/password', body),
   logout: () => apiClient.post<void>('/api/auth/logout'),
   session: () => apiClient.get<SessionResponse>('/api/auth/session'),
+  /** Set only while the console is unreachable and the paid period is over (T-58). */
+  entitlementNotice: () => apiClient.get<{ graceUntil: string | null }>('/api/auth/entitlement-notice'),
   refresh: () => apiClient.post<{ token: string; expiresIn?: string }>('/api/auth/refresh'),
 
   /**
