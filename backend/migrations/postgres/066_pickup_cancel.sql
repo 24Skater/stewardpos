@@ -3,5 +3,5 @@
 -- the stale window (a crashed request) may be taken over. Payment is refused while it is set.
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS cancel_claimed_at BIGINT;
 
-INSERT INTO schema_migrations (version, name) VALUES (69, '069_pickup_cancel')
+INSERT INTO schema_migrations (version, name) VALUES (66, '066_pickup_cancel')
 ON CONFLICT (version) DO NOTHING;
