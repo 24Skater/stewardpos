@@ -142,6 +142,7 @@ const WRAPPED: Call[] = [
   ['getPaymentAttemptById', (a) => a.getPaymentAttemptById('x')],
   ['updatePaymentAttempt', (a) => a.updatePaymentAttempt('x', { status: 'failed' } as never)],
   ['claimWebhookEvent', (a) => a.claimWebhookEvent({ id: 'x', type: 'y' })],
+  ['getDeliveryContactScope', (a) => a.getDeliveryContactScope('x')],
   ['getPaymentAttemptByChargeId', (a) => a.getPaymentAttemptByChargeId('x')],
   ['listUnreconciledAttempts', (a) => a.listUnreconciledAttempts()],
   ['createTerminalTransaction', (a) => a.createTerminalTransaction({ amount: 1, currency: 'USD', provider: 'x', chargeId: 'c', status: 's', startedAt: 0 })],
