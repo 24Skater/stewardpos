@@ -22,10 +22,14 @@ import {
 import {
   PLAN_SELECT,
   SUBSCRIPTION_SELECT,
+  planBenefitRestore,
   planFromRow,
+  sumClaimed,
   subscriptionEventPayload,
   subscriptionFromRow,
+  type BenefitRestoreResult,
   type BenefitUse,
+  type CreditRefundRoom,
   type MembershipPlan,
   type NewMembershipPlan,
   type NewSubscription,
@@ -1881,7 +1885,12 @@ export class SQLiteAdapter {
         });
       }
 
-      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) this.recordBenefitUseTx(use);
+      const membershipUse = (order.membershipUse as BenefitUse[] | undefined) ?? [];
+      for (const use of membershipUse) this.recordBenefitUseTx(use);
+      // Kept on the order so a return knows which units were free.
+      if (membershipUse.length > 0) {
+        this.db.prepare('UPDATE orders SET membership_use = ? WHERE id = ?').run(JSON.stringify(membershipUse), createdOrder.id);
+      }
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
@@ -3287,6 +3296,80 @@ export class SQLiteAdapter {
     this.db
       .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id) VALUES (?, 'spend', ?, ?)")
       .run(input.subscriptionId, -input.amountCents, input.orderId);
+  }
+
+  async getMembershipCreditRefundRoom(orderId: string): Promise<CreditRefundRoom | null> {
+    try {
+      return this.creditRefundRoom(orderId);
+    } catch (error) {
+      logger.error('Error reading membership credit refund room:', error);
+      throw new DatabaseError('Failed to read membership credit refund room');
+    }
+  }
+
+  private creditRefundRoom(orderId: string): CreditRefundRoom | null {
+    const paid = this.db
+      .prepare("SELECT reference, SUM(amount_cents) AS cents FROM payments WHERE order_id = ? AND method = 'membership_credit' GROUP BY reference")
+      .get(orderId) as DbRow | undefined;
+    if (!paid) return null;
+    const refunded = this.db
+      .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE order_id = ? AND kind = 'refund'")
+      .get(orderId) as DbRow;
+    return { subscriptionId: String(paid.reference), paidCents: Number(paid.cents), refundedCents: Number(refunded.cents) };
+  }
+
+  /** Same contract as the Postgres adapter: once per return, in one transaction. */
+  async restoreMembershipBenefitsForReturn(returnId: string, creditCents: number): Promise<BenefitRestoreResult> {
+    try {
+      return this.db.transaction((): BenefitRestoreResult => {
+        const result: BenefitRestoreResult = { restoredUnits: 0, creditCents: 0 };
+        const claim = this.db
+          .prepare("UPDATE returns SET benefits_restored = '[]' WHERE id = ? AND benefits_restored IS NULL RETURNING original_order_id")
+          .get(returnId) as DbRow | undefined;
+        if (!claim) return result;
+        const orderId = String(claim.original_order_id);
+
+        const order = this.db.prepare('SELECT membership_use FROM orders WHERE id = ?').get(orderId) as DbRow | undefined;
+        const uses = (order?.membership_use ? JSON.parse(String(order.membership_use)) : []) as BenefitUse[];
+        if (uses.length > 0) {
+          const returned = this.db
+            .prepare('SELECT product_id, SUM(return_quantity) AS qty FROM return_items WHERE return_id = ? GROUP BY product_id')
+            .all(returnId) as DbRow[];
+          const prior = this.db
+            .prepare('SELECT benefits_restored FROM returns WHERE original_order_id = ? AND id <> ? AND benefits_restored IS NOT NULL')
+            .all(orderId, returnId) as DbRow[];
+          const plan = planBenefitRestore(
+            uses,
+            new Map(returned.map((r) => [String(r.product_id), Number(r.qty)])),
+            sumClaimed(prior.map((r) => JSON.parse(String(r.benefits_restored))))
+          );
+          this.db.prepare('UPDATE returns SET benefits_restored = ? WHERE id = ?').run(JSON.stringify(plan), returnId);
+          for (const use of plan) {
+            const sub = this.db.prepare('SELECT CAST(current_period_start AS TEXT) AS period FROM subscriptions WHERE id = ?').get(use.subscriptionId) as DbRow | undefined;
+            if (sub?.period !== use.periodStart) continue; // an old period is not reopened
+            this.db
+              .prepare('UPDATE membership_benefit_usage SET qty = MAX(qty - ?, 0) WHERE subscription_id = ? AND period_start = ? AND product_id = ?')
+              .run(use.qty, use.subscriptionId, use.periodStart, use.productId);
+            result.restoredUnits += use.qty;
+          }
+        }
+
+        if (creditCents > 0) {
+          const room = this.creditRefundRoom(orderId);
+          const cents = room ? Math.min(creditCents, room.paidCents - room.refundedCents) : 0;
+          if (room && cents > 0) {
+            this.db
+              .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id, return_id) VALUES (?, 'refund', ?, ?, ?)")
+              .run(room.subscriptionId, cents, orderId, returnId);
+            result.creditCents = cents;
+          }
+        }
+        return result;
+      })();
+    } catch (error) {
+      logger.error('Error restoring membership benefits:', error);
+      throw new DatabaseError('Failed to restore membership benefits');
+    }
   }
 
   // ===== Vendors, purchase orders and receiving =====

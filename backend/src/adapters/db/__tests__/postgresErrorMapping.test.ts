@@ -44,6 +44,7 @@ const NOT_QUERIES = new Set([
   'redeemGiftCardTx',
   'recordBenefitUseTx',
   'spendMembershipCreditTx',
+  'creditRefundRoom',
   'issueGiftCardTx',
   // Same: invoice helpers that read through the caller's client; covered via the public invoice methods.
   'readInvoice',

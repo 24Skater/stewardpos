@@ -102,6 +102,59 @@ export interface BenefitUse {
   limit: number;
 }
 
+/** What the credit-paid part of a sale can still take back: the credit paid and the credit already refunded. */
+export interface CreditRefundRoom {
+  subscriptionId: string;
+  paidCents: number;
+  refundedCents: number;
+}
+
+export interface BenefitRestoreResult {
+  /** Free units the return gave back to the subscription's current period. */
+  restoredUnits: number;
+  /** Credit put back on the ledger, in cents. */
+  creditCents: number;
+}
+
+interface RestoredUse {
+  subscriptionId: string;
+  periodStart: string;
+  productId: string;
+  qty: number;
+}
+
+/**
+ * The free units a return gives back, per product: what the return took back, limited to the units the
+ * sale got free and not already claimed by an earlier return of the same sale.
+ */
+export function planBenefitRestore(
+  uses: BenefitUse[],
+  returnedByProduct: Map<string, number>,
+  claimedByProduct: Map<string, number>
+): RestoredUse[] {
+  const out: RestoredUse[] = [];
+  for (const use of uses) {
+    const room = use.qty - (claimedByProduct.get(use.productId) ?? 0);
+    const qty = Math.min(returnedByProduct.get(use.productId) ?? 0, room);
+    if (qty > 0) out.push({ subscriptionId: use.subscriptionId, periodStart: use.periodStart, productId: use.productId, qty });
+  }
+  return out;
+}
+
+/** Sums the stored `benefits_restored` entries of earlier returns by product. */
+export function sumClaimed(rows: RestoredUse[][]): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const entry of rows.flat()) m.set(entry.productId, (m.get(entry.productId) ?? 0) + entry.qty);
+  return m;
+}
+
+/** Credit to put back for a refund: its share of the credit paid, never more than the credit still unrefunded. */
+export function creditRefundCents(room: CreditRefundRoom, refundCents: number, orderTotalCents: number): number {
+  if (orderTotalCents <= 0) return 0;
+  const share = Math.floor((room.paidCents * Math.min(refundCents, orderTotalCents)) / orderTotalCents);
+  return Math.max(0, Math.min(share, room.paidCents - room.refundedCents));
+}
+
 export interface RenewedSubscription {
   invoice: InvoiceDetail;
   subscription: Subscription;
