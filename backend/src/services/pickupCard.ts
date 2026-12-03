@@ -4,6 +4,7 @@ import type { CallerRegister } from '../api/middleware/registerContext';
 import { resolveTerminal } from './terminalGateway';
 import { recordChargeOutcome } from './paymentOutcome';
 import { toCents } from './pricing';
+import { CANCEL_CLAIM_STALE_MS } from '../adapters/db/types';
 
 export const CARD_PENDING = 'CARD_PENDING';
 export const CARD_NOT_APPROVED = 'CARD_NOT_APPROVED';
@@ -18,6 +19,11 @@ function reuseOpenAttempt(attempt: { id: string; status: string; chargeId: strin
 }
 
 /** The terminal charge for a pickup order's stored total. The attempt carries the order id, which is what binds the two. */
+function isCancelling(order: { fulfillmentStatus?: unknown; cancelClaimedAt?: unknown } | null): boolean {
+  if (!order || order.fulfillmentStatus === 'CANCELED') return true;
+  return typeof order.cancelClaimedAt === 'number' && order.cancelClaimedAt >= Date.now() - CANCEL_CLAIM_STALE_MS;
+}
+
 export async function startPickupCharge(
   adapter: DatabaseAdapter,
   order: { id: string; total: unknown },
@@ -43,6 +49,13 @@ export async function startPickupCharge(
   if (winner && winner.id !== attempt.id) {
     await adapter.updatePaymentAttempt(attempt.id, { status: 'failed', failureReason: 'Superseded by an earlier charge for this order' });
     return reuseOpenAttempt(winner);
+  }
+  // A cancel claims the order before it sweeps open attempts, and this attempt was inserted before this
+  // read, so one of the two always sees the other: either the sweep cancels this attempt or this backs out.
+  const current = await adapter.getOrderById(order.id);
+  if (isCancelling(current)) {
+    await adapter.updatePaymentAttempt(attempt.id, { status: 'failed', failureReason: 'The order is being cancelled' });
+    throw new ConflictError('This order is being cancelled and takes no payment');
   }
   const startedAt = Date.now();
   let result;

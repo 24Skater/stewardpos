@@ -271,6 +271,17 @@ describe('card at pickup', () => {
 
   const charge = () => request(app).post('/api/pickup/orders/o1/card-charge').set(auth).send({});
 
+  it('backs out of a charge when a cancel claimed the order meanwhile', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    getOrderById
+      .mockResolvedValueOnce(orders.o1)
+      .mockResolvedValueOnce({ ...orders.o1, cancelClaimedAt: Date.now() });
+    const res = await charge();
+    expect(res.status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed' }));
+  });
+
   it('does not charge again while an attempt is pending', async () => {
     findOpenPickupAttempt.mockResolvedValue(attempt({ status: 'pending' }));
     const res = await charge();

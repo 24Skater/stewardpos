@@ -322,6 +322,7 @@ export function mapInboundOrderFields(r: DbRow): DbRow {
     paid: r.paid === undefined || r.paid === null ? true : Boolean(r.paid),
     externalPaidCents: r.external_paid_cents == null ? null : Number(r.external_paid_cents),
     priceMismatch: Boolean(r.price_mismatch),
+    cancelClaimedAt: r.cancel_claimed_at == null ? null : Number(r.cancel_claimed_at),
   };
 }
 
