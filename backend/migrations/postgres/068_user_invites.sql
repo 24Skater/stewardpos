@@ -16,5 +16,5 @@ CREATE POLICY tenant_isolation ON user_invites FOR ALL
   USING (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid)
   WITH CHECK (org_id = NULLIF(current_setting('app.org_id', true), '')::uuid);
 
-INSERT INTO schema_migrations (version, name) VALUES (67, '067_user_invites')
+INSERT INTO schema_migrations (version, name) VALUES (68, '068_user_invites')
 ON CONFLICT (version) DO NOTHING;

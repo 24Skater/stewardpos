@@ -1,4 +1,4 @@
--- Counterpart to the Postgres migration of the same purpose (067). Invites are issued only by hosted
+-- Counterpart to the Postgres migration of the same purpose (068). Invites are issued only by hosted
 -- provisioning, so this table stays empty on SQLite; it exists to keep the two schemas alike.
 CREATE TABLE user_invites (
   id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
@@ -10,4 +10,4 @@ CREATE TABLE user_invites (
 );
 CREATE INDEX idx_user_invites_org ON user_invites (org_id, user_id);
 
-INSERT INTO schema_migrations (version, name) VALUES (65, '065_user_invites');
+INSERT INTO schema_migrations (version, name) VALUES (66, '066_user_invites');

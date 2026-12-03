@@ -37,7 +37,7 @@ and gives an owner only to an org with no users.
 POS has no Steward ID sign-in yet, so the administrator gets a one-time set-password link, emailed to `ownerEmail`
 after the transaction commits and returned as `inviteUrl`. The account is created with a random password nobody knows. The link is
 `https://{slug}-stewardpos.app.<root>/accept-invite#token=<64 hex>`; the token is 32 random bytes, only its SHA-256 is stored
-in `user_invites` (migration 067 Postgres, 065 SQLite), it expires after 72 hours and works once.
+in `user_invites` (migration 068 Postgres, 066 SQLite), it expires after 72 hours and works once.
 `POST /api/auth/invite/accept { token, password }` has no session: it finds the invite through the system path, requires the
 request host to be that org's host, applies the password policy, and marks the invite used in the same transaction that
 sets the password, so concurrent accepts cannot both succeed. It shares the sign-in rate limit. A failed mail does not fail the
