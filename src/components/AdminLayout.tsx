@@ -36,7 +36,7 @@ import {
   SidebarSeparator,
 } from '@steward-apps/ui';
 import { logout, getCurrentSession, type AuthSession } from '@/lib/auth';
-import { adminApi } from '@/lib/api';
+import { adminApi, authApi } from '@/lib/api';
 
 interface AdminLayoutProps {
   children: ReactNode;
@@ -85,6 +85,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
   const [session, setSession] = useState<AuthSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [features, setFeatures] = useState<Record<string, boolean>>({});
+  const [graceUntil, setGraceUntil] = useState<string | null>(null);
 
   useEffect(() => {
     // Best effort: a settings failure just leaves feature-gated links hidden.
@@ -96,6 +97,11 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
         setFeatures({});
       }
     })();
+  }, []);
+
+  useEffect(() => {
+    // Best effort: no notice is shown if this fails.
+    authApi.entitlementNotice().then((n) => setGraceUntil(n?.graceUntil ?? null), () => setGraceUntil(null));
   }, []);
 
   useEffect(() => {
@@ -194,6 +200,11 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
       </Sidebar>
 
       <main className="flex-1 overflow-auto">
+        {graceUntil && (
+          <div role="status" className="border-b border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
+            We could not confirm your subscription; access continues until {new Date(graceUntil).toLocaleDateString()}.
+          </div>
+        )}
         {children}
       </main>
     </div>

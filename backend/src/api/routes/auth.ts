@@ -15,6 +15,7 @@ import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { audit } from '../../services/audit';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import tillRouter from './till';
+import { getGraceUntil } from '../../services/platform/entitlements';
 
 const router = Router();
 
@@ -200,6 +201,19 @@ router.post('/logout', authenticate, async (req: AuthRequest, res: Response) => 
     success: true,
     message: 'Logged out successfully',
   });
+});
+
+/**
+ * GET /api/auth/entitlement-notice
+ * Set only while the console is unreachable and the paid period is over: access continues until then.
+ */
+router.get('/entitlement-notice', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const graceUntil = req.orgId ? await getGraceUntil(req.orgId) : null;
+    res.json({ success: true, data: { graceUntil: graceUntil === null ? null : new Date(graceUntil).toISOString() } });
+  } catch (error) {
+    next(error);
+  }
 });
 
 /**

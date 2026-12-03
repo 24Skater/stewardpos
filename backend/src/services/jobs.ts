@@ -33,18 +33,15 @@ export interface ForEachOrgOptions {
   requires?: 'any' | 'active';
 }
 
-/** How old a cached entitlement may be, during a console outage, and still let a job bill or post. */
-const JOB_MAX_STALE_MS = 15 * 60 * 1000;
-
 /**
- * True when the org may be billed or posted for. Unlike request gating, an outage is not ridden out on the
- * cache for 24h: an unreadable or too-stale entitlement throws, so the caller skips the org. A delayed run is
- * cheap, billing a revoked org is not. Standalone installs owe no subscription.
+ * True when the org may be billed or posted for. During a console outage this follows the same rule as request
+ * gating (last sync, paid period, grace, then read-only); an org that was never synced throws, so the caller
+ * skips it. A delayed run is cheap, billing a revoked org is not. Standalone installs owe no subscription.
  */
 async function isActive(orgId: string): Promise<boolean> {
   const platform = platformClient();
   if (!platform) return true;
-  const state = await platform.getState(orgId, PRODUCT, { maxStaleMs: JOB_MAX_STALE_MS });
+  const state = await platform.getState(orgId, PRODUCT, { strict: true });
   return canWrite(state);
 }
 
