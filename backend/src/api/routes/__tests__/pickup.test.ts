@@ -358,6 +358,19 @@ describe('card at pickup', () => {
     expect((await request(app).get('/api/pickup/card-terminal').set(auth)).status).toBe(500);
   });
 
+  it('fails the attempt when the reader cannot start the charge', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    createCharge.mockRejectedValue(new Error('reader offline'));
+    expect((await charge()).status).toBeGreaterThanOrEqual(400);
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed', failureReason: 'reader offline' }));
+  });
+
+  it('refuses an approved charge whose amount is not the order total', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ amountCents: 900 }));
+    expect((await pay()).status).toBe(422);
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
   it('settles a pending attempt from the processor through recordChargeOutcome', async () => {
     getPaymentAttemptById.mockResolvedValueOnce(attempt({ status: 'pending' })).mockResolvedValue(attempt());
     getPaymentAttemptByChargeId.mockResolvedValue({ id: ATT, status: 'pending' });

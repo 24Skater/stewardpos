@@ -110,6 +110,21 @@ describeSqlite('cancelPickupOrder', () => {
     expect(h.db.prepare('SELECT COUNT(*) AS n FROM refund_transactions WHERE order_id = ?').get(o.id)).toEqual({ n: 1 });
   });
 
+  it('leaves the order open when the processor throws on the refund', async () => {
+    const o = await paidByCard();
+    refundCharge.mockRejectedValueOnce(new Error('network down'));
+    await expect(cancelPickupOrder(h.adapter, o.id)).rejects.toMatchObject({ statusCode: 422 });
+    expect((await h.adapter.getOrderById(o.id)).fulfillmentStatus).toBe('READY');
+  });
+
+  it('refuses when the recorded payments add up to more than the order total', async () => {
+    const o = await inbound();
+    await h.adapter.payPickupOrder(o.id, payInput('cash'));
+    h.db.prepare('UPDATE payments SET amount_cents = 1500 WHERE order_id = ?').run(o.id);
+    await expect(cancelPickupOrder(h.adapter, o.id)).rejects.toMatchObject({ statusCode: 422 });
+    expect(h.db.prepare('SELECT COUNT(*) AS n FROM refund_transactions WHERE order_id = ?').get(o.id)).toEqual({ n: 0 });
+  });
+
   it('refuses a card payment whose charge does not match what was captured', async () => {
     const o = await paidByCard(900);
     await expect(cancelPickupOrder(h.adapter, o.id)).rejects.toMatchObject({ statusCode: 422 });
