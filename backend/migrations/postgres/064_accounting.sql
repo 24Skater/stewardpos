@@ -38,4 +38,4 @@ BEGIN
   END LOOP;
 END $$;
 
-INSERT INTO schema_migrations (version, name) VALUES (63, '063_accounting')
+INSERT INTO schema_migrations (version, name) VALUES (64, '064_accounting')

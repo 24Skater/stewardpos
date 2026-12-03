@@ -21,4 +21,4 @@ CREATE TABLE accounting_sync_log (
   UNIQUE (org_id, provider, business_date)
 );
 
-INSERT INTO schema_migrations (version, name) VALUES (61, '061_accounting');
+INSERT INTO schema_migrations (version, name) VALUES (62, '062_accounting');
