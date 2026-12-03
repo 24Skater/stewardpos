@@ -49,6 +49,26 @@ export interface JournalRange {
 /** `csv` is the generic journal; the others import straight into QuickBooks Online, QuickBooks Desktop and Xero. */
 export type JournalFormat = 'csv' | 'qbo' | 'iif' | 'xero';
 
+export type QboEnvironment = 'sandbox' | 'production';
+
+export interface QboStatus {
+  /** The address to add to the Intuit app's Redirect URIs. */
+  redirectUri: string;
+  clientId: string | null;
+  /** The secret itself never comes back. */
+  secretSaved: boolean;
+  environment: QboEnvironment;
+  connected: boolean;
+  realmId: string | null;
+}
+
+export interface QboCredentialsInput {
+  clientId: string;
+  /** Blank keeps the saved secret. */
+  clientSecret?: string;
+  environment: QboEnvironment;
+}
+
 const base = '/api/admin/accounting';
 
 export const accountingApi = {
@@ -57,6 +77,11 @@ export const accountingApi = {
   deleteMapping: (id: string) => apiClient.delete<null>(`${base}/mappings/${id}`),
   summary: (range: JournalRange) =>
     apiClient.get<{ days: DailySummary[]; unmapped: UnmappedSource[] }>(`${base}/summary${qs(range)}`),
+  qboStatus: () => apiClient.get<QboStatus>(`${base}/qbo/status`),
+  qboSaveCredentials: (body: QboCredentialsInput) => apiClient.put<QboStatus>(`${base}/qbo/credentials`, body),
+  qboConnect: () => apiClient.post<{ authorizeUrl: string }>(`${base}/qbo/connect`, {}),
+  qboTest: () => apiClient.post<{ ok: boolean; message: string }>(`${base}/qbo/test`, {}),
+  qboDisconnect: () => apiClient.delete<null>(`${base}/qbo`),
   journalCsv: (range: JournalRange) => apiClient.getBlob(`${base}/journal.csv${qs(range)}`),
   journalFile: (format: JournalFormat, range: JournalRange) => apiClient.getBlob(`${base}/journal.${format}${qs(range)}`),
 };

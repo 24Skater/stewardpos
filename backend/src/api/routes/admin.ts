@@ -41,11 +41,14 @@ import { isHosted } from '../../services/platform/domain';
 import componentsRoutes from './components';
 import membershipsRoutes from './memberships';
 import accountingRoutes from './accounting';
+import { qboCallbackRouter } from './accountingQbo';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import { closeAllDisplays } from '../../services/displayHub';
 
 const router = Router();
+// The QuickBooks OAuth return carries no Bearer token; its signed single-use state authenticates it.
+router.use('/accounting/qbo/callback', qboCallbackRouter);
 router.use(authenticate);
 
 // Component management routes
