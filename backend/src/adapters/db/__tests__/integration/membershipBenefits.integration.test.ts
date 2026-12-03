@@ -45,6 +45,8 @@ beforeAll(async () => {
 afterAll(async () => {
   const mine = 'SELECT id FROM subscriptions WHERE org_id = ANY($1)';
   await h.query('DELETE FROM membership_credit_ledger WHERE org_id = ANY($1)', [ORGS]);
+  await h.query('DELETE FROM return_items WHERE return_id IN (SELECT id FROM returns WHERE customer_email = $1)', [EMAIL]);
+  await h.query('DELETE FROM returns WHERE customer_email = $1', [EMAIL]);
   await h.query('DELETE FROM membership_benefit_usage WHERE org_id = ANY($1)', [ORGS]);
   await h.query("DELETE FROM outbox_events WHERE event_type IN ('subscription.renewed', 'order.created') AND org_id = ANY($1)", [ORGS]);
   await h.query('DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE customer_email = $1)', [EMAIL]);
@@ -120,5 +122,30 @@ describe('across two orgs', () => {
     expect(await h.as(ORG_B).getMembershipCreditCents(b.id)).toBe(1000);
     const usage = await h.query('SELECT qty FROM membership_benefit_usage WHERE subscription_id = $1', [b.id]);
     expect(usage.rows).toHaveLength(1);
+  });
+});
+
+describe('returns give back benefits', () => {
+  it('restores usage and credit once, and org A cannot see org B refund rows', async () => {
+    const b = await member(ORG_B, 'ret', { prepaidCreditCents: 1000 });
+    const asB = h.as(ORG_B);
+    await asB.renewSubscription(renewal(b.id, '2026-03-01', '2026-04-01'));
+    const order = await sale(ORG_B, [{ method: 'membership_credit', amount: 10, reference: b.id }], [{ subscriptionId: b.id, periodStart: '2026-03-01', productId: PRODUCT, qty: 1, limit: 1 }]);
+    const ret = await asB.createReturn({
+      originalOrderId: order.id, returnNumber: `${mark}-R1`, customerEmail: EMAIL, subtotal: 10, total: 10,
+      items: [{ originalOrderItemId: null, productId: PRODUCT, nameSnapshot: 'Tea', originalQuantity: 1, returnQuantity: 1, unitPrice: 10, lineTotal: 10 }],
+    });
+
+    expect(await asB.restoreMembershipBenefitsForReturn(String(ret.id), 1000)).toEqual({ restoredUnits: 1, creditCents: 1000 });
+    expect(await asB.restoreMembershipBenefitsForReturn(String(ret.id), 1000)).toEqual({ restoredUnits: 0, creditCents: 0 });
+    expect(await asB.getMembershipCreditCents(b.id)).toBe(1000);
+    expect(await asB.listBenefitUsage(b.id, '2026-03-01')).toEqual([{ productId: PRODUCT, qty: 0 }]);
+
+    const asA = h.as(ORG_A);
+    expect(await asA.getMembershipCreditRefundRoom(String(order.id))).toBeNull();
+    expect(await asA.getMembershipCreditCents(b.id)).toBe(0);
+    expect(await asA.restoreMembershipBenefitsForReturn(String(ret.id), 1000)).toEqual({ restoredUnits: 0, creditCents: 0 });
+    const rows = await h.query("SELECT 1 FROM membership_credit_ledger WHERE kind = 'refund' AND return_id = $1", [ret.id]);
+    expect(rows.rows).toHaveLength(1);
   });
 });

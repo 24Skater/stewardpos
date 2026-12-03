@@ -21,10 +21,14 @@ import {
 import {
   PLAN_SELECT,
   SUBSCRIPTION_SELECT,
+  planBenefitRestore,
   planFromRow,
+  sumClaimed,
   subscriptionEventPayload,
   subscriptionFromRow,
+  type BenefitRestoreResult,
   type BenefitUse,
+  type CreditRefundRoom,
   type MembershipPlan,
   type NewMembershipPlan,
   type NewSubscription,
@@ -2093,8 +2097,13 @@ export class PostgresAdapter {
       }
 
       // Free membership items are counted in the order's transaction, under the usage row lock.
-      for (const use of (order.membershipUse as BenefitUse[] | undefined) ?? []) {
+      const membershipUse = (order.membershipUse as BenefitUse[] | undefined) ?? [];
+      for (const use of membershipUse) {
         await this.recordBenefitUseTx(client, use);
+      }
+      // Kept on the order so a return knows which units were free.
+      if (membershipUse.length > 0) {
+        await client.query('UPDATE orders SET membership_use = $1::jsonb WHERE id = $2', [JSON.stringify(membershipUse), newOrder.id]);
       }
 
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
@@ -3505,6 +3514,92 @@ export class PostgresAdapter {
        VALUES ($1::uuid, 'spend', $2::bigint, $3::uuid)`,
       [input.subscriptionId, -input.amountCents, input.orderId]
     );
+  }
+
+  /** The credit a sale was paid with and how much of it earlier returns already put back; null when none was used. */
+  async getMembershipCreditRefundRoom(orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
+    try {
+      return await this.creditRefundRoom(this.pool, orderId, excludeReturnId);
+    } catch (error) {
+      logger.error('Error reading membership credit refund room:', error);
+      throw new DatabaseError('Failed to read membership credit refund room');
+    }
+  }
+
+  private async creditRefundRoom(q: Pick<PoolClient, 'query'>, orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
+    const paid = await q.query(
+      `SELECT reference, SUM(amount_cents)::bigint AS cents FROM payments
+       WHERE order_id = $1::uuid AND method = 'membership_credit' GROUP BY reference`,
+      [orderId]
+    );
+    if (!paid.rows[0]) return null;
+    const refunded = await q.query(
+      `SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger
+       WHERE order_id = $1::uuid AND kind = 'refund' AND return_id IS DISTINCT FROM $2::uuid`,
+      [orderId, excludeReturnId ?? null]
+    );
+    return { subscriptionId: String(paid.rows[0].reference), paidCents: Number(paid.rows[0].cents), refundedCents: Number(refunded.rows[0].cents) };
+  }
+
+  /**
+   * Gives a settled return's membership benefits back, once: free units return to the subscription's
+   * usage while the sale's period is still current, and `creditCents` (capped at the credit still
+   * unrefunded) goes back on the ledger as a `refund` row linked to the return. The claim on
+   * returns.benefits_restored makes a repeat call a no-op.
+   */
+  async restoreMembershipBenefitsForReturn(returnId: string, creditCents: number): Promise<BenefitRestoreResult> {
+    return this.inTransaction('restore membership benefits', async (client) => {
+      const claim = await client.query(
+        `UPDATE returns SET benefits_restored = '[]'::jsonb WHERE id = $1::uuid AND benefits_restored IS NULL RETURNING original_order_id`,
+        [returnId]
+      );
+      const result: BenefitRestoreResult = { restoredUnits: 0, creditCents: 0 };
+      if (!claim.rows[0]) return result;
+      const orderId = String(claim.rows[0].original_order_id);
+
+      const order = await client.query('SELECT membership_use FROM orders WHERE id = $1::uuid', [orderId]);
+      const uses = (order.rows[0]?.membership_use as BenefitUse[] | null) ?? [];
+      if (uses.length > 0) {
+        const returned = await client.query(
+          'SELECT product_id, SUM(return_quantity)::int AS qty FROM return_items WHERE return_id = $1::uuid GROUP BY product_id',
+          [returnId]
+        );
+        const prior = await client.query(
+          'SELECT benefits_restored FROM returns WHERE original_order_id = $1::uuid AND id <> $2::uuid AND benefits_restored IS NOT NULL',
+          [orderId, returnId]
+        );
+        const plan = planBenefitRestore(
+          uses,
+          new Map(returned.rows.map((r) => [String(r.product_id), Number(r.qty)])),
+          sumClaimed(prior.rows.map((r) => r.benefits_restored))
+        );
+        await client.query('UPDATE returns SET benefits_restored = $1::jsonb WHERE id = $2::uuid', [JSON.stringify(plan), returnId]);
+        for (const use of plan) {
+          const sub = await client.query('SELECT CAST(current_period_start AS TEXT) AS period FROM subscriptions WHERE id = $1::uuid', [use.subscriptionId]);
+          if (sub.rows[0]?.period !== use.periodStart) continue; // an old period is not reopened
+          await client.query(
+            `UPDATE membership_benefit_usage SET qty = GREATEST(qty - $4::int, 0)
+             WHERE subscription_id = $1::uuid AND period_start = $2::date AND product_id = $3::uuid`,
+            [use.subscriptionId, use.periodStart, use.productId, use.qty]
+          );
+          result.restoredUnits += use.qty;
+        }
+      }
+
+      if (creditCents > 0) {
+        const room = await this.creditRefundRoom(client, orderId);
+        const cents = room ? Math.min(creditCents, room.paidCents - room.refundedCents) : 0;
+        if (room && cents > 0) {
+          await client.query(
+            `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id, return_id)
+             VALUES ($1::uuid, 'refund', $2::bigint, $3::uuid, $4::uuid)`,
+            [room.subscriptionId, cents, orderId, returnId]
+          );
+          result.creditCents = cents;
+        }
+      }
+      return result;
+    });
   }
 
   // ===== Vendors, purchase orders and receiving =====
