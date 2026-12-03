@@ -271,6 +271,17 @@ describe('card at pickup', () => {
 
   const charge = () => request(app).post('/api/pickup/orders/o1/card-charge').set(auth).send({});
 
+  it('backs out of a charge when a cancel claimed the order meanwhile', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    getOrderById
+      .mockResolvedValueOnce(orders.o1)
+      .mockResolvedValueOnce({ ...orders.o1, cancelClaimedAt: Date.now() });
+    const res = await charge();
+    expect(res.status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed' }));
+  });
+
   it('does not charge again while an attempt is pending', async () => {
     findOpenPickupAttempt.mockResolvedValue(attempt({ status: 'pending' }));
     const res = await charge();
@@ -345,6 +356,19 @@ describe('card at pickup', () => {
   it('reports a settings failure on the card terminal check as an error', async () => {
     getSettings.mockResolvedValueOnce({ features: { pickup: true } }).mockRejectedValueOnce(new Error('db down'));
     expect((await request(app).get('/api/pickup/card-terminal').set(auth)).status).toBe(500);
+  });
+
+  it('fails the attempt when the reader cannot start the charge', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    createCharge.mockRejectedValue(new Error('reader offline'));
+    expect((await charge()).status).toBeGreaterThanOrEqual(400);
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed', failureReason: 'reader offline' }));
+  });
+
+  it('refuses an approved charge whose amount is not the order total', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ amountCents: 900 }));
+    expect((await pay()).status).toBe(422);
+    expect(payPickupOrder).not.toHaveBeenCalled();
   });
 
   it('settles a pending attempt from the processor through recordChargeOutcome', async () => {

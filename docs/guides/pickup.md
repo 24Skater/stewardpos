@@ -44,12 +44,22 @@ An order the customer pays for at pickup shows **Unpaid** and has no Mark picked
 
 An order flagged *sender charged a different amount* was paid outside with a different total than ours; have a manager look at it before handing it over.
 
+## Cancelling an order
+
+`POST /api/pickup/orders/:id/cancel` cancels an order in any status before Picked up. It needs the same permission as returns (returns, write) and is audited. Stock goes back on the shelf and the order becomes `CANCELED`.
+
+- **Unpaid:** cancelled, nothing to refund. A card charge still waiting on the reader is cancelled with it; a charge the customer already approved but that was never applied to the order is refunded.
+- **Paid at the counter:** refunded to the original tender. Card goes back through the terminal for exactly the captured amount (the charge must match what was recorded, or the cancel is refused); cash, Zelle and other are recorded as refunded so the cash is handed back by the cashier. Orders paid with store credit, gift card or membership credit are refused: refund those from the returns desk.
+- **Paid by the sender** (`external_paid_cents`): cancelled with no local refund. The event carries `refund: "external"` so the web shop refunds the customer.
+- Cancelling twice is safe. A repeat answers 200 with `alreadyCancelled: true`, and two requests at once refund once (the second gets a 409 `CANCEL_IN_PROGRESS`). If the card refund fails the order stays open and the cancel can simply be retried; the refund carries a fixed key, so it pays out once.
+- Partial refunds are not supported. After Picked up, use a return.
+
 ## Reports
 
 Receipts (Admin, Receipts) has a **Source** column and a **Source** filter. Type `instore` for register sales only, or the sender's name (for example `shop`) for orders from that sender. The filter applies when you press Search.
 
 ## Webhooks
 
-Each move emits `order.status_changed` with the order id, source, external id, pickup code, `from`, `to` and `paid`. No customer details are included. See [webhooks.md](./webhooks.md).
+Each move emits `order.status_changed` with the order id, source, external id, pickup code, `from`, `to` and `paid`. A cancel adds `refund` (`none`, `store` or `external`). No customer details are included. See [webhooks.md](./webhooks.md).
 
 Check your local rules on what you must tell a customer about their order and what you keep.

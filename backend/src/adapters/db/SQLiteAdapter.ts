@@ -222,6 +222,9 @@ import {
   mapInboundOrderFields,
   isDuplicateExternalOrder,
   statusChangedPayload,
+  CANCELLABLE_STATUSES,
+  CANCEL_CLAIM_STALE_MS,
+  type CancelRefund,
   type PickupSearch,
   type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
@@ -2005,6 +2008,58 @@ export class SQLiteAdapter {
     }
   }
 
+  /** Takes the one cancel claim on a not-yet-handed-over order; false when another request holds a fresh claim or the order is not cancellable. */
+  async claimPickupCancel(id: string, now: number): Promise<boolean> {
+    try {
+      const marks = CANCELLABLE_STATUSES.map(() => '?').join(', ');
+      const claimed = this.db
+        .prepare(
+          `UPDATE orders SET cancel_claimed_at = ?
+           WHERE id = ? AND fulfillment_status IN (${marks}) AND (cancel_claimed_at IS NULL OR cancel_claimed_at < ?)`
+        )
+        .run(now, id, ...CANCELLABLE_STATUSES, now - CANCEL_CLAIM_STALE_MS);
+      return claimed.changes === 1;
+    } catch (error) {
+      logger.error('Error claiming pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
+  /** Gives the claim back after a refund failed, so the cancel can be retried straight away. */
+  async releasePickupCancel(id: string): Promise<void> {
+    try {
+      this.db.prepare("UPDATE orders SET cancel_claimed_at = NULL WHERE id = ? AND fulfillment_status != 'CANCELED'").run(id);
+    } catch (error) {
+      logger.error('Error releasing pickup cancel:', error);
+      throw new DatabaseError('Failed to release the cancel claim');
+    }
+  }
+
+  /** Under the claim: marks the order CANCELED, puts its stock back and queues order.status_changed saying who refunds, atomically. */
+  async completePickupCancel(id: string, refund: CancelRefund): Promise<void> {
+    try {
+      this.db.transaction(() => {
+        const before = this.db.prepare('SELECT * FROM orders WHERE id = ? AND cancel_claimed_at IS NOT NULL').get(id) as DbRow | undefined;
+        const from = String(before?.fulfillment_status);
+        if (!before || !(CANCELLABLE_STATUSES as readonly string[]).includes(from)) {
+          throw new ConflictError('This order can no longer be cancelled');
+        }
+        this.db.prepare("UPDATE orders SET fulfillment_status = 'CANCELED' WHERE id = ?").run(id);
+        const items = this.db.prepare('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?').all(id) as DbRow[];
+        for (const item of items) {
+          if (item.variant_id && item.product_id !== GIFT_CARD_LINE_ID) {
+            this.db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(item.quantity, item.variant_id);
+          }
+        }
+        this.insertOutboxEvent('order.status_changed', statusChangedPayload(before, from, 'CANCELED', { refund }));
+      })();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error('Error completing pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
   /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
   async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
     try {
@@ -2013,7 +2068,7 @@ export class SQLiteAdapter {
           .prepare(
             `UPDATE orders SET paid = 1, payment_method = ?, amount_tendered_cents = ?, change_given_cents = ?,
                     register_id = ?, cashier_user_id = ?, drawer_session_id = ?
-             WHERE id = ? AND paid = 0 AND fulfillment_status IS NOT NULL`
+             WHERE id = ? AND paid = 0 AND fulfillment_status IS NOT NULL AND cancel_claimed_at IS NULL`
           )
           .run(
             input.paymentMethod,

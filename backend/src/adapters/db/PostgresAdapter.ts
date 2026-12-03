@@ -136,6 +136,9 @@ import {
   mapInboundOrderFields,
   isDuplicateExternalOrder,
   statusChangedPayload,
+  CANCELLABLE_STATUSES,
+  CANCEL_CLAIM_STALE_MS,
+  type CancelRefund,
   type PickupSearch,
   type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
@@ -2235,6 +2238,60 @@ export class PostgresAdapter {
     }
   }
 
+  /** Takes the one cancel claim on a not-yet-handed-over order; false when another request holds a fresh claim or the order is not cancellable. */
+  async claimPickupCancel(id: string, now: number): Promise<boolean> {
+    try {
+      const claimed = await this.pool.query(
+        `UPDATE orders SET cancel_claimed_at = $2
+         WHERE id = $1::uuid AND fulfillment_status = ANY($3::text[]) AND (cancel_claimed_at IS NULL OR cancel_claimed_at < $4)`,
+        [id, now, [...CANCELLABLE_STATUSES], now - CANCEL_CLAIM_STALE_MS]
+      );
+      return claimed.rowCount === 1;
+    } catch (error) {
+      logger.error('Error claiming pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
+  /** Gives the claim back after a refund failed, so the cancel can be retried straight away. */
+  async releasePickupCancel(id: string): Promise<void> {
+    try {
+      await this.pool.query("UPDATE orders SET cancel_claimed_at = NULL WHERE id = $1::uuid AND fulfillment_status != 'CANCELED'", [id]);
+    } catch (error) {
+      logger.error('Error releasing pickup cancel:', error);
+      throw new DatabaseError('Failed to release the cancel claim');
+    }
+  }
+
+  /** Under the claim: marks the order CANCELED, puts its stock back and queues order.status_changed saying who refunds, atomically. */
+  async completePickupCancel(id: string, refund: CancelRefund): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const locked = await client.query('SELECT * FROM orders WHERE id = $1::uuid AND cancel_claimed_at IS NOT NULL FOR UPDATE', [id]);
+      const before = locked.rows[0];
+      const from = String(before?.fulfillment_status);
+      if (!before || !(CANCELLABLE_STATUSES as readonly string[]).includes(from)) {
+        throw new ConflictError('This order can no longer be cancelled');
+      }
+      await client.query("UPDATE orders SET fulfillment_status = 'CANCELED' WHERE id = $1::uuid", [id]);
+      await client.query(
+        `UPDATE product_variants v SET stock = v.stock + i.quantity
+         FROM order_items i WHERE i.order_id = $1::uuid AND i.variant_id = v.id AND i.product_id IS DISTINCT FROM $2::uuid`,
+        [id, GIFT_CARD_LINE_ID]
+      );
+      await insertOutboxEvent(client, 'order.status_changed', statusChangedPayload(before, from, 'CANCELED', { refund }));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error completing pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    } finally {
+      client.release();
+    }
+  }
+
   /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
   async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
     const client = await this.pool.connect();
@@ -2243,7 +2300,7 @@ export class PostgresAdapter {
       const marked = await client.query(
         `UPDATE orders SET paid = TRUE, payment_method = $2, amount_tendered_cents = $3, change_given_cents = $4,
                 register_id = $5::uuid, cashier_user_id = $6::uuid, drawer_session_id = $7::uuid
-         WHERE id = $1::uuid AND paid = FALSE AND fulfillment_status IS NOT NULL`,
+         WHERE id = $1::uuid AND paid = FALSE AND fulfillment_status IS NOT NULL AND cancel_claimed_at IS NULL`,
         [
           id,
           input.paymentMethod,
