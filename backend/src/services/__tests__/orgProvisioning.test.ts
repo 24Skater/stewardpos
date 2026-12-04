@@ -30,7 +30,8 @@ vi.mock('../dbPools', () => ({
   withPool: (_cfg: unknown, fn: (pool: unknown) => unknown) => fn({ connect: async () => ({ query, release: vi.fn() }) }),
 }));
 const setIdentityPassword = vi.fn();
-vi.mock('../systemDb', () => ({ setIdentityPassword }));
+const identityHasOtherOrgs = vi.fn();
+vi.mock('../systemDb', () => ({ setIdentityPassword, identityHasOtherOrgs }));
 vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 const sendEmail = vi.fn();
 vi.mock('../email', () => ({ sendEmail }));
@@ -53,6 +54,7 @@ beforeEach(() => {
   userInsertConflicts = false;
   spendAfterRead = false;
   setIdentityPassword.mockReset().mockResolvedValue(undefined);
+  identityHasOtherOrgs.mockReset().mockResolvedValue(false);
   sendEmail.mockReset().mockResolvedValue({ status: 'sent', detail: 'ok' });
   warn.mockReset();
   config.platform.rootDomain = 'platform.test';
@@ -203,11 +205,32 @@ describe('provisionOrg owner invite', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it('keeps an owner email used in another org a 409', async () => {
+  it('sends an invite, not a 409, for an owner address another org already uses (T-62c)', async () => {
+    const result = await provisionOrg(request);
+
+    expect(result.ok && result.created).toBe(true);
+    expect(inviteInsert()).toBeDefined();
+    // The owner row is created unlinked; the insert is per org, so another org's row cannot collide with it.
+    const insert = calls.find((c) => c.text.startsWith('INSERT INTO users'))!;
+    expect(insert.text).toContain('ON CONFLICT (org_id, lower(email)) DO NOTHING');
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a replay that lost a race on the owner row to the invite that won', async () => {
     userInsertConflicts = true;
 
-    expect(await provisionOrg(request)).toEqual({ ok: false, status: 409, error: 'owner_email_taken' });
+    expect(await provisionOrg(request)).toEqual({ ok: true, created: true });
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not reset the password of an owner identity that also works in another org', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: true, identity_id: 'ident-1' }];
+    invites = [{ used_at: null }];
+    identityHasOtherOrgs.mockResolvedValue(true);
+
+    await provisionOrg(request);
+
+    expect(setIdentityPassword).not.toHaveBeenCalled();
   });
 
   it('issues no invite when the console names no owner', async () => {

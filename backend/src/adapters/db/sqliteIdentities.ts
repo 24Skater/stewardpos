@@ -104,4 +104,22 @@ export class SqliteIdentities {
       return identityId;
     })();
   }
+
+  /** See `linkUserToIdentity` in systemDb. */
+  linkUser(userId: string, identityId: string): boolean {
+    try {
+      return (
+        this.db
+          .prepare(
+            `UPDATE users SET identity_id = ?, email = (SELECT email FROM identities WHERE id = ?)
+              WHERE id = ? AND identity_id IS NULL
+                AND lower(email) = (SELECT lower(email) FROM identities WHERE id = ?)`
+          )
+          .run(identityId, identityId, userId, identityId).changes > 0
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') return false;
+      throw error;
+    }
+  }
 }

@@ -33,6 +33,15 @@ nothing looks different, with these effects:
   password signs you in again with a fresh session. Till (PIN) sessions are
   not affected.
 
+### Adding people on a hosted organization
+
+On a hosted organization **Add user** sends an invite: the person gets a one-time link (72 hours) and
+the admin sets no password. If the person already has a StewardPOS sign-in from another organization,
+they enter that password on the accept page, which adds this organization to their sign-in without
+changing it; otherwise they choose one. Until they accept, the user cannot sign in with a password and
+you cannot set one for them. A user who has not accepted can still be given a PIN for the till. Standalone
+installs keep the current form, where the admin types the password.
+
 ### Lockout protection
 
 The server refuses any change that would leave the store with nobody able to

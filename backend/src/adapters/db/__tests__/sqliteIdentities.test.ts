@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import { SqliteIdentities } from '../sqliteIdentities';
 import { DEFAULT_ORG, describeSqlite, seedUser, useFreshSqlite } from './sqliteHarness';
 
 /**
@@ -104,5 +105,37 @@ describeSqlite('migration 069 on SQLite', () => {
       { email: 'late@example.com', password_hash: 'late-hash', password_failed_count: 0, must_change_password: 0 },
     ]);
     expect(h.db.prepare('SELECT count(*) AS n FROM users WHERE identity_id IS NULL').get()).toEqual({ n: 0 });
+  });
+});
+
+describeSqlite('linking an invited row to an identity on SQLite (T-62c)', () => {
+  const h = useFreshSqlite();
+  const store = () => h.adapter.identityStore();
+
+  it('links an unlinked row whose address matches, takes the identity spelling, and refuses a mismatch or a linked row', async () => {
+    const first = await seedUser(h.adapter, 'ada@example.com', 'Ada');
+    const identityId = store().ensureForUser(first)!;
+    await h.adapter.deleteUser(first);
+    const invited = await seedUser(h.adapter, 'ADA@example.com', 'Ada');
+    const stranger = await seedUser(h.adapter, 'bob@example.com', 'Bob');
+
+    expect(store().linkUser(stranger, identityId)).toBe(false);
+    expect(store().linkUser(invited, identityId)).toBe(true);
+    expect(h.db.prepare('SELECT email, identity_id FROM users WHERE id = ?').get(invited)).toEqual({ email: 'ada@example.com', identity_id: identityId });
+    expect(store().linkUser(invited, identityId)).toBe(false);
+  });
+
+  it('reports a duplicate link as refused and rethrows any other failure', () => {
+    const failing = (code: string) =>
+      new SqliteIdentities({
+        prepare: () => ({
+          run: () => {
+            throw Object.assign(new Error('x'), { code });
+          },
+        }),
+      } as never);
+
+    expect(failing('SQLITE_CONSTRAINT_UNIQUE').linkUser('u', 'i')).toBe(false);
+    expect(() => failing('SQLITE_BUSY').linkUser('u', 'i')).toThrow('x');
   });
 });
