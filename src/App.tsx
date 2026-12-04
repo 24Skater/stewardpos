@@ -22,6 +22,7 @@ import { Loader2 } from "lucide-react";
  */
 import POS from "./pages/POS";
 import Login from "./pages/Login";
+import AcceptInvite from "./pages/AcceptInvite";
 
 const Setup = lazy(() => import("./pages/Setup"));
 const PairRegister = lazy(() => import("./pages/PairRegister"));
@@ -90,6 +91,7 @@ const App = () => (
             <Routes>
               <Route path="/setup" element={<Setup />} />
               <Route path="/login" element={<Login />} />
+              <Route path="/accept-invite" element={<AcceptInvite />} />
               {/* No RequireAuth: the device has no user session when it pairs — see PairRegister.tsx. */}
               <Route path="/pair" element={<PairRegister />} />
               {/* No RequireAuth: a display holds its own token and no user session — see CustomerDisplay.tsx. */}

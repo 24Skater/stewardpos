@@ -146,6 +146,10 @@ natural key is per org (migration 056): `roles.name`, `categories.name`,
 `discount_types.code`, `promo_codes.code`, `returns.return_number`,
 `store_credits.code` and `gift_cards.code_hash`.
 
+The consequence for provisioning: one person cannot hold accounts in two orgs (admins,
+cashiers, time-clock volunteers). An owner email already used in another org stays a 409
+(`owner_email_taken`) until T-62 (one person, several organizations) lands.
+
 **Composite foreign keys.** A child's foreign key to its parent does not include
 `org_id`, and foreign key checks bypass RLS, so a row could point at another
 org's UUID. UUIDs are not guessable, and `WITH CHECK` still pins the row's own

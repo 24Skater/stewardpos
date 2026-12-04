@@ -19,7 +19,7 @@ interface SetupGuardProps {
 // pairing code has no user session yet, and a revoked till is sent straight
 // here by the api client. Making it wait on a setup-status round trip would
 // delay the one screen that exists to get a dead register trading again.
-const PUBLIC_ROUTES = ['/setup', '/login', '/pair'];
+const PUBLIC_ROUTES = ['/setup', '/login', '/pair', '/accept-invite'];
 
 export default function SetupGuard({ children }: SetupGuardProps) {
   const [checking, setChecking] = useState(true);
