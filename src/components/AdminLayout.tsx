@@ -37,6 +37,7 @@ import {
 } from '@steward-apps/ui';
 import { logout, getCurrentSession, type AuthSession } from '@/lib/auth';
 import { adminApi, authApi } from '@/lib/api';
+import OrgSwitcher from '@/components/OrgSwitcher';
 
 interface AdminLayoutProps {
   children: ReactNode;
@@ -146,6 +147,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
             <p className="text-xs text-sidebar-foreground/60 mt-0.5">
               {session?.user?.name ?? 'User'}
             </p>
+            <OrgSwitcher />
           </div>
         </SidebarHeader>
 

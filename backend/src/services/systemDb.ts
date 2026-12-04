@@ -224,6 +224,37 @@ export async function linkUserToIdentity(adapter: DatabaseAdapter, orgId: string
   }
 }
 
+export interface OrgMembership {
+  orgId: string;
+  userId: string;
+  name: string;
+  slug: string;
+}
+
+/**
+ * The orgs where this identity has an active users row, by org name: the caller's own list for the
+ * switcher, never anyone else's. Hosted Postgres only: SQLite has one org, nothing to switch to.
+ */
+export async function listMembershipsForIdentity(adapter: DatabaseAdapter, identityId: string): Promise<OrgMembership[]> {
+  if (!(adapter instanceof PostgresAdapter)) return [];
+  const found = await rows(
+    `SELECT u.id AS user_id, u.org_id, o.name, o.slug FROM users u JOIN organizations o ON o.id = u.org_id
+      WHERE u.identity_id = $1 AND u.status = 'active' ORDER BY o.name, o.id`,
+    [identityId]
+  );
+  return found.map((r) => ({ orgId: orgOf(r), userId: String(r.user_id), name: String(r.name), slug: String(r.slug) }));
+}
+
+/**
+ * The org a hand-off code belongs to, by the SHA-256 of the code. Whether it is used, expired or still
+ * for the same person is decided by the caller, inside that org, with one atomic update.
+ */
+export async function findHandoffByTokenHash(adapter: DatabaseAdapter, tokenHash: string): Promise<{ id: string; orgId: string } | null> {
+  if (!(adapter instanceof PostgresAdapter)) return null;
+  const [handoff] = await rows('SELECT id, org_id FROM session_handoffs WHERE token_hash = $1', [tokenHash]);
+  return handoff ? { id: String(handoff.id), orgId: orgOf(handoff) } : null;
+}
+
 /** The active key with this prefix, as `getApiKeyByPrefix` returns it, plus its `orgId`. */
 export async function findApiKeyByPrefix(adapter: DatabaseAdapter, prefix: string): Promise<DbRow | null> {
   if (!(adapter instanceof PostgresAdapter)) {

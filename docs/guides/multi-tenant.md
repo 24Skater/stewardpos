@@ -156,8 +156,22 @@ only then is the row linked. A provisioning `ownerEmail` that already has an ide
 same invite instead of a 409. A session token minted before tokens named their org, for an address
 held in several orgs, names none of them and is refused.
 
-Not yet built: the org switcher and portfolio (T-62d, T-63). Until then a person with two orgs
-signs in on each org's own host.
+**Switching orgs (T-62d, migration 073).** A person in two or more hosted orgs gets an org switcher
+in the admin sidebar. `GET /api/auth/orgs` lists only the caller's own active memberships (the system
+path, keyed by the session's identity). `POST /api/auth/switch { orgId }` checks the identity has an
+active, non-till-only row in that org and that the org is entitled, stores a hand-off row there (RLS,
+`session_handoffs`: SHA-256 of the code only, 60 seconds, one `users` row and identity) and returns
+`https://{slug}-stewardpos.app.<root>/handoff#token=...`. The code rides in the fragment, never a
+query string. The page posts it to `POST /api/auth/handoff` on that host; the route finds the row
+by hash on the system path, runs the unchanged host check, spends it with one conditional `UPDATE`,
+re-checks the row is still active and linked to the same identity, and mints a normal session at
+the identity's current session version. The session on the first host is untouched. Any refusal
+(not a member, till-only, inactive, unentitled, used, expired, wrong host) is the same plain answer,
+and a refused host check does not spend the code. A till session cannot switch. Standalone: the
+three routes answer 404 and the switcher is hidden. Audit: the hand-off sign-in is recorded in the
+target org only, naming neither org; the operator log has identity, from and to org, outcome.
+Removing a membership drops the org from the list and refuses its sessions and any unspent code.
+Not yet built: the portfolio (T-63).
 
 **Composite foreign keys.** A child's foreign key to its parent does not include
 `org_id`, and foreign key checks bypass RLS, so a row could point at another

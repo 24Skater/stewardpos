@@ -42,6 +42,17 @@ changing it; otherwise they choose one. Until they accept, the user cannot sign 
 you cannot set one for them. A user who has not accepted can still be given a PIN for the till. Standalone
 installs keep the current form, where the admin types the password.
 
+### Working in several organizations
+
+A person who works in two or more hosted organizations sees an **organization** menu in the admin
+sidebar (T-62d). Choosing one signs them in to that organization on its own web address: the server
+hands the browser a one-time link that works for 60 seconds, once, only on that organization's
+address, and only while they are still an active, back-office user there. The session in the first
+organization stays open. Removing someone from an organization removes it from their menu and ends
+their access there only. The menu is not shown on a standalone install or to someone in one
+organization, and a cashier on a PIN session cannot use it. Organizations never see which others a
+person belongs to.
+
 ### Lockout protection
 
 The server refuses any change that would leave the store with nobody able to

@@ -18,6 +18,8 @@ import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { audit } from '../../services/audit';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import tillRouter from './till';
+import orgSwitchRouter from './orgSwitch';
+import { isTillOnly } from '../../services/orgSwitch';
 import { getGraceUntil } from '../../services/platform/entitlements';
 
 const router = Router();
@@ -28,6 +30,7 @@ const router = Router();
 // also throttle `POST /till/assume` — a route with no PIN to brute-force,
 // fenced instead by `registers:write`, an audit row, and a thirty-minute cap.
 router.use('/till', tillRouter);
+router.use(orgSwitchRouter);
 
 // Validation schemas
 const loginSchema = z.object({
@@ -124,9 +127,7 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
        * cashier who is also a Reporter has back-office work to do, and a user
        * with no roles has no business here either way.
        */
-      const roles = (account.roles as { systemRole?: string }[]) ?? [];
-      const isTillOnly = roles.length === 0 || roles.every((role) => role.systemRole === 'standard');
-      if (isTillOnly) {
+      if (isTillOnly(account.roles as { systemRole?: string }[])) {
         logger.info('Refused password login for a till-only user');
         throw new ForbiddenError('Use your PIN at the till.', USE_PIN_AT_TILL);
       }
