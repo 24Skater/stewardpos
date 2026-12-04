@@ -115,6 +115,27 @@ describe('session version', () => {
     expect(response.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
   });
 
+  it("refuses an admin's assumed register session minted before a password change", async () => {
+    const assumed = jwt.sign(
+      { id: 'u1', email: 'admin@example.com', roleIds: ['r1'], orgId: ORG, sv: 0, shiftId: 's1', registerId: 'reg1', assumed: true },
+      config.jwt.secret,
+      { expiresIn: '1h' }
+    );
+    identity.version = 1;
+
+    expect((await session(assumed)).status).toBe(401);
+  });
+
+  it('still forces the password change on an unlinked row that carries the flag', async () => {
+    getUserByEmail.mockResolvedValue(user({ identityId: null, mustChangePassword: true }));
+    const token = jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'], orgId: ORG }, config.jwt.secret, { expiresIn: '1h' });
+
+    const response = await request(app).get('/api/admin/users').set('Authorization', `Bearer ${token}`);
+
+    expect(response.status).toBe(403);
+    expect(response.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
+  });
+
   it('skips the check for an unlinked local account', async () => {
     getUserByEmail.mockResolvedValue(user({ identityId: null }));
     const token = jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'], orgId: ORG, sv: 9 }, config.jwt.secret, { expiresIn: '1h' });

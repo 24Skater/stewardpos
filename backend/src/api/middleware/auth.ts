@@ -234,8 +234,9 @@ async function orgForClaims(claims: TokenClaims): Promise<string> {
 async function identityStateFor(user: Record<string, unknown>, claims: TokenClaims) {
   if (typeof user.identityId !== 'string') return null;
   const state = await getIdentityAuthState(db.getAdapter(), user.identityId);
-  const isTillSession = Boolean(claims.shiftId || claims.registerId || claims.assumed);
-  if (!state || (!isTillSession && state.sessionVersion !== (claims.sv ?? 0))) {
+  // An admin's assumed register session is minted from a password session, so it keeps the version check.
+  const isPinTillSession = Boolean((claims.shiftId || claims.registerId) && !claims.assumed);
+  if (!state || (!isPinTillSession && state.sessionVersion !== (claims.sv ?? 0))) {
     throw new AuthenticationError('Not authenticated');
   }
   return state;
@@ -332,7 +333,9 @@ async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string)
     const state = await identityStateFor(user, claims);
 
     // A provisioned administrator changes the temporary password before anything else.
-    if (state?.mustChangePassword === true && !PASSWORD_CHANGE_ALLOWED.test(req.originalUrl)) {
+    // An unlinked row has no identity; its own flag still applies.
+    const mustChange = state ? state.mustChangePassword : user.mustChangePassword === true;
+    if (mustChange && !PASSWORD_CHANGE_ALLOWED.test(req.originalUrl)) {
       throw new ForbiddenError('Change your password to continue.', 'PASSWORD_CHANGE_REQUIRED');
     }
 

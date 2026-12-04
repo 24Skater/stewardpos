@@ -85,7 +85,7 @@ export class SqliteIdentities {
         this.db
           .prepare(
             `UPDATE identities SET email = ?, password_hash = ?, password_failed_count = ?, password_locked_until = ?,
-               must_change_password = ? WHERE id = ?`
+               must_change_password = ?, session_version = session_version + 1 WHERE id = ?`
           )
           .run(...values, identityId);
       } else {

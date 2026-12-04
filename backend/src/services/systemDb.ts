@@ -175,7 +175,7 @@ export async function ensureIdentityForUser(adapter: DatabaseAdapter, userId: st
         ? (
             await client.query(
               `UPDATE identities SET email = $1, password_hash = $2, password_failed_count = $3, password_locked_until = $4,
-                 must_change_password = $5 WHERE id = $6 RETURNING id`,
+                 must_change_password = $5, session_version = session_version + 1 WHERE id = $6 RETURNING id`,
               [...values, taken.id]
             )
           ).rows[0].id
