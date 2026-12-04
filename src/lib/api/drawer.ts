@@ -47,12 +47,14 @@ export const drawerApi = {
    * required when the variance is outside the organization's tolerance — see
    * `OverridePrompt.tsx` and `backend/src/api/routes/drawer.ts`.
    */
-  close: (countedCash: number, notes?: string, overrideToken?: string) =>
-    apiClient.post<DrawerSession>(
-      '/api/drawer/close',
-      { countedCash, notes },
-      overrideToken ? { headers: { 'X-Override-Token': overrideToken } } : undefined
-    ),
+  close: (countedCash: number, notes?: string, overrideToken?: string, offline?: { queued: number; refused: number }) => {
+    const headers: Record<string, string> = {
+      ...(overrideToken && { 'X-Override-Token': overrideToken }),
+      // The till's unsynced offline sales; the server refuses the close while there are any (T-43).
+      ...(offline && offline.queued > 0 && { 'X-Offline-Queue': String(offline.queued), 'X-Offline-Refused': String(offline.refused) }),
+    };
+    return apiClient.post<DrawerSession>('/api/drawer/close', { countedCash, notes }, Object.keys(headers).length ? { headers } : undefined);
+  },
   /**
    * Open the drawer with no sale attached (`POST /api/drawer/no-sale`) — a
    * manager-override grant is always required, with no threshold to clear.
