@@ -11,6 +11,7 @@ export function identityStoreOver(getUser: (email: string) => Promise<Record<str
     findLoginIdentity: vi.fn(async (email: string): Promise<LoginIdentity | null> => {
       const user = await getUser(email);
       if (!user) return null;
+      const membership = { orgId: String(user.orgId ?? '00000000-0000-0000-0000-000000000001'), userId: String(user.id) };
       return {
         id: String(user.identityId ?? 'identity-1'),
         email: String(user.email),
@@ -19,7 +20,8 @@ export function identityStoreOver(getUser: (email: string) => Promise<Record<str
         passwordLockedUntil: (user.passwordLockedUntil as number | null | undefined) ?? null,
         mustChangePassword: user.mustChangePassword === true,
         sessionVersion: Number(user.sessionVersion ?? 0),
-        memberships: user.status === 'active' ? [{ orgId: String(user.orgId ?? '00000000-0000-0000-0000-000000000001'), userId: String(user.id) }] : [],
+        memberships: user.status === 'active' ? [membership] : [],
+        inactiveMemberships: user.status === 'active' ? [] : [membership],
       };
     }),
     recordPasswordFailure: vi.fn(),

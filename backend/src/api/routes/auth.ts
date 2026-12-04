@@ -33,6 +33,9 @@ router.use('/till', tillRouter);
 router.use(orgSwitchRouter);
 
 // Validation schemas
+/** Said only after the password was right, so it reveals nothing an outsider could use. */
+const ACCOUNT_NOT_ACTIVE_MESSAGE = 'This account is not active. Ask an administrator to reactivate it.';
+
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
@@ -78,6 +81,8 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     // Hosted: the host names the tenant, so a person with no active row in it is refused as a wrong
     // password is, after the comparison, so this endpoint does not reveal membership.
     const membership = identity ? await membershipForHost(req, identity.memberships) : null;
+    // The row for THIS host exists but is off: only a correct password hears so (a wrong one gets the generic 401).
+    const inactiveHere = identity && !membership ? await membershipForHost(req, identity.inactiveMemberships) : null;
 
     if (identity && membership && attempt.outcome === 'invalid' && attempt.lockedUntil) {
       await runWithOrg(membership.orgId, () =>
@@ -102,6 +107,11 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
       );
     }
 
+    if (attempt.outcome === 'ok' && inactiveHere) {
+      logger.warn('Refused sign-in for an inactive account');
+      throw new ForbiddenError(ACCOUNT_NOT_ACTIVE_MESSAGE);
+    }
+
     if (attempt.outcome !== 'ok' || !identity || !membership) {
       throw new AuthenticationError('Invalid credentials');
     }
@@ -114,7 +124,7 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
       }
 
       if (account.status !== 'active') {
-        throw new AuthenticationError('Account is inactive');
+        throw new ForbiddenError(ACCOUNT_NOT_ACTIVE_MESSAGE);
       }
 
       /**

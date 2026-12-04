@@ -69,15 +69,18 @@ export async function findLoginUser(adapter: DatabaseAdapter, email: string): Pr
 
 const epochMs = (value: unknown): number | null => (value == null ? null : new Date(value as string).getTime());
 
+const toMemberships = (value: unknown) => (value as { orgId: string; userId: string }[]).map((m) => ({ orgId: String(m.orgId), userId: String(m.userId) }));
+
 /**
- * Login is by email alone: the identity holding that address (case-insensitively) with the active users
- * rows linked to it, one per org (T-62b). Credentials live here, not on users.
+ * Login is by email alone: the identity holding that address (case-insensitively) with the users rows
+ * linked to it, one per org: active ones as `memberships`, the rest as `inactiveMemberships` (T-62b, T-62e). Credentials live here, not on users.
  */
 export async function findLoginIdentity(adapter: DatabaseAdapter, email: string): Promise<LoginIdentity | null> {
   if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().findLoginIdentity(email);
   const [i] = await rows(
-    `SELECT i.*, COALESCE(json_agg(json_build_object('orgId', u.org_id, 'userId', u.id)) FILTER (WHERE u.id IS NOT NULL), '[]') AS memberships
-       FROM identities i LEFT JOIN users u ON u.identity_id = i.id AND u.status = 'active'
+    `SELECT i.*, COALESCE(json_agg(json_build_object('orgId', u.org_id, 'userId', u.id)) FILTER (WHERE u.status = 'active'), '[]') AS memberships,
+            COALESCE(json_agg(json_build_object('orgId', u.org_id, 'userId', u.id)) FILTER (WHERE u.id IS NOT NULL AND u.status IS DISTINCT FROM 'active'), '[]') AS inactive_memberships
+       FROM identities i LEFT JOIN users u ON u.identity_id = i.id
       WHERE lower(i.email) = lower($1) GROUP BY i.id`,
     [email]
   );
@@ -90,7 +93,8 @@ export async function findLoginIdentity(adapter: DatabaseAdapter, email: string)
     passwordLockedUntil: epochMs(i.password_locked_until),
     mustChangePassword: i.must_change_password === true,
     sessionVersion: Number(i.session_version),
-    memberships: (i.memberships as { orgId: string; userId: string }[]).map((m) => ({ orgId: String(m.orgId), userId: String(m.userId) })),
+    memberships: toMemberships(i.memberships),
+    inactiveMemberships: toMemberships(i.inactive_memberships),
   };
 }
 

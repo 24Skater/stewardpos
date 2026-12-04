@@ -103,9 +103,15 @@ router.get('/users', requirePermission('users', 'read'), async (_req: AuthReques
     // The password lock lives on the identity (T-62b); the identity id itself stays server side.
     const locks = await listIdentityLockouts(adapter, users.flatMap((u) => (typeof u.identityId === 'string' ? [u.identityId] : [])));
 
+    // Hosted, a row with no identity is a person who has not accepted their invite: the admin may resend it.
+    const hosted = isHosted();
     res.json({
       success: true,
-      data: users.map(({ identityId, ...user }) => (locks.has(String(identityId)) ? { ...user, passwordLockedUntil: locks.get(String(identityId)) } : user)),
+      data: users.map(({ identityId, ...user }) => ({
+        ...user,
+        ...(locks.has(String(identityId)) ? { passwordLockedUntil: locks.get(String(identityId)) } : {}),
+        invitePending: hosted && typeof identityId !== 'string',
+      })),
     });
   } catch (error) {
     next(error);
@@ -193,6 +199,27 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
     } else {
       next(error);
     }
+  }
+});
+
+/**
+ * POST /api/admin/users/:id/invite
+ * Send a pending person a fresh invite (hosted only). `issueInvite` deletes any earlier unused invite for
+ * the row in the same transaction, so only the newest link can be accepted. The link is only mailed, never returned.
+ */
+router.post('/users/:id/invite', requirePermission('users', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    if (!isHosted()) throw new ConflictError('Invitations are only sent on hosted installs.');
+    const user = await db.getAdapter().getUserById(req.params.id);
+    if (!user) throw new NotFoundError('User');
+    if (typeof user.identityId === 'string') throw new ConflictError('This person has already accepted their invitation.');
+    if (user.status !== 'active') throw new ConflictError('Reactivate this person before sending an invitation.');
+    const inviteSent = await inviteUser(currentOrgId(), String(user.id), String(user.email));
+    await audit(req, { action: 'update', entity: 'user', entityId: String(user.id), after: { inviteResent: true, inviteSent } });
+    // Top level like the add route, and in `data` because the web client hands callers only the payload.
+    res.json({ success: true, inviteSent, data: { inviteSent } });
+  } catch (error) {
+    next(error);
   }
 });
 

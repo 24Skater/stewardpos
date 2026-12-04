@@ -74,7 +74,10 @@ describe('identity sign-in on the system path', () => {
 
     await h.query(`UPDATE users SET status = 'inactive' WHERE id = $1`, [b]);
 
-    expect((await findLoginIdentity(h.adapter, email('bea')))?.memberships).toEqual([{ orgId: ORG_A, userId: a }]);
+    const found = await findLoginIdentity(h.adapter, email('bea'));
+    expect(found?.memberships).toEqual([{ orgId: ORG_A, userId: a }]);
+    // The off row is reported apart, only so a correct password can be told its account is not active.
+    expect(found?.inactiveMemberships).toEqual([{ orgId: ORG_B, userId: b }]);
     // Org B's row is still linked, so org A's admin may not set or unlock this person's password.
     expect(await identityHasOtherOrgs(h.adapter, identityId, ORG_A)).toBe(true);
     expect(await identityHasOtherOrgs(h.adapter, identityId, ORG_B)).toBe(true);

@@ -32,7 +32,9 @@ describeSqlite('identities on SQLite', () => {
     store().ensureForUser(userId);
     await h.adapter.updateUser(userId, { status: 'inactive' });
 
-    expect(store().findLoginIdentity('ada@example.com')?.memberships).toEqual([]);
+    const found = store().findLoginIdentity('ada@example.com');
+    expect(found?.memberships).toEqual([]);
+    expect(found?.inactiveMemberships).toEqual([{ orgId: expect.any(String), userId }]);
   });
 
   it('counts failures on the identity, and a lock ends its sessions', async () => {

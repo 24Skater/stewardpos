@@ -13,8 +13,9 @@ export class SqliteIdentities {
     const i = this.db.prepare('SELECT * FROM identities WHERE lower(email) = lower(?)').get(email) as DbRow | undefined;
     if (!i) return null;
     const rows = this.db
-      .prepare("SELECT id, org_id FROM users WHERE identity_id = ? AND status = 'active'")
+      .prepare('SELECT id, org_id, status FROM users WHERE identity_id = ?')
       .all(i.id) as DbRow[];
+    const toMembership = (u: DbRow) => ({ orgId: String(u.org_id ?? DEFAULT_ORG_ID), userId: String(u.id) });
     return {
       id: String(i.id),
       email: String(i.email),
@@ -23,7 +24,8 @@ export class SqliteIdentities {
       passwordLockedUntil: i.password_locked_until == null ? null : Number(i.password_locked_until),
       mustChangePassword: Number(i.must_change_password ?? 0) === 1,
       sessionVersion: Number(i.session_version ?? 0),
-      memberships: rows.map((u) => ({ orgId: String(u.org_id ?? DEFAULT_ORG_ID), userId: String(u.id) })),
+      memberships: rows.filter((u) => u.status === 'active').map(toMembership),
+      inactiveMemberships: rows.filter((u) => u.status !== 'active').map(toMembership),
     };
   }
 

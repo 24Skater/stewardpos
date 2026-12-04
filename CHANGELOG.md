@@ -11,6 +11,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Account follow-ups (T-62e): a correct password for a deactivated account now answers 403 "This account is not active. Ask an administrator to reactivate it." (a wrong password, or an unknown email, still gets the same 401), and hosted admins can resend a pending invite with `POST /api/admin/users/:id/invite` and a **Resend invite** action on the Users screen. No migration. See `docs/guides/user-accounts.md`.
 - Portfolio dashboard (T-63): `GET /api/portfolio` and a "My Organizations" admin page show every org a person works in with today's sales, open invoices and active members, each read under that org's own RLS and only where their role there allows reports; "Open" uses the org switcher hand-off. See `docs/guides/multi-tenant.md`.
 - Org switching (T-62d, migrations 073 Postgres and 070 SQLite): `GET /api/auth/orgs`, `POST /api/auth/switch` and `POST /api/auth/handoff` move a person in several hosted orgs to another org's host through a one-time, 60-second, hashed hand-off code (`session_handoffs`), with an org switcher in the admin sidebar and a `/handoff` page; hidden and 404 on standalone. See `docs/guides/multi-tenant.md` and `docs/guides/user-accounts.md`.
 - Customer display stream cap (T-53): a paired display holds at most two live streams per API instance; a third closes the oldest, so a display reconnecting after a network drop is never locked out. No migration. See `docs/guides/customer-display.md`.

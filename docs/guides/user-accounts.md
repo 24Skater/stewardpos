@@ -12,7 +12,11 @@ cashier PIN (see [register-management.md](./register-management.md)).
   keep it), and whether the person may approve manager overrides at the till.
   The sign-in email cannot be changed here: it belongs to the person's sign-in
   identity.
-- **Deactivate** stops a user signing in from their next request onward. Their
+- **Deactivate** stops a user signing in from their next request onward. Someone who types the right
+  password for a deactivated account is told "This account is not active. Ask an administrator to
+  reactivate it." (HTTP 403); a wrong password still gets the same "Invalid credentials" as for any
+  unknown address, so the message never confirms an account exists. On a hosted organization this is
+  about that organization's row only. Their
   sales, shifts and audit history stay attached to them; **Reactivate** undoes it.
 - New users appear in **Cashier PINs** below, where they can be given a PIN.
 
@@ -41,6 +45,10 @@ they enter that password on the accept page, which adds this organization to the
 changing it; otherwise they choose one. Until they accept, the user cannot sign in with a password and
 you cannot set one for them. A user who has not accepted can still be given a PIN for the till. Standalone
 installs keep the current form, where the admin types the password.
+
+If the email does not arrive (the admin is told when it could not be sent), use **Resend invite** on that
+person's row. It appears only for a user who has not accepted yet; each resend replaces the earlier link,
+so only the newest one works, and the link is only ever emailed, never shown to the admin.
 
 ### Working in several organizations
 
