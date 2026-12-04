@@ -262,11 +262,11 @@ T-62 (L in PLAN.md) becomes four PRs, in order. Each leaves `main` green and shi
 | T-62d | `GET /api/auth/orgs`, `POST /api/auth/switch`, `POST /api/auth/handoff`, `session_handoffs`, the switcher in the header and the `/handoff` page. | M | T-62c |
 | T-63 | Portfolio as specified above (task file amended to point here). | M | T-62d |
 
-## Open questions for the owner
+## Owner decisions (2026-12-03)
 
-1. Approve option (a): a global `identities` table on the system path, with per-org `users` rows linked to it, rather than delegating to the console and Auth0 (b) or duplicate per-org emails (c)?
-2. On hosted orgs, back-office staff are added only by invite link; an admin can no longer type a password for someone else. (Standalone keeps the current form.) Approve?
-3. Portfolio figures: today's sales (total and count), open invoices (count and amount due), active members, and subscription state. Is that the right set, and does "members" mean active memberships (T-36)?
-4. Privacy between orgs: an org's admins never see which other orgs their people belong to. Audit entries for a switch record neither side, and the user list shows no "also in" marker. Approve?
-5. A password change applies in every org at once, but sessions already open on other org hosts last until they expire (24 h by default), as today. Accept that, or add a per-identity session version, which costs one system-path read on every request?
-6. Steward ID sign-in for POS stays a separate Phase 4 task that links to `identities`; T-62 does not wait for it. Approve?
+1. **Approved: option (a).** A global `identities` table on the system path, with per-org `users` rows linked by `identity_id`.
+2. **Approved: invite only on hosted orgs.** Back-office staff join hosted orgs only by invite link. Standalone keeps the current form.
+3. **Approved: the portfolio figures as listed.** They are today's sales (total and count), open invoices (count and amount due), active members and subscription state. "Members" means active memberships (T-36).
+4. **Approved: no cross-org disclosure.** Admins never see which other orgs their people belong to, a switch's audit entry names neither side, and the user list has no "also in" marker.
+5. **Add the per-identity session version.** A password change, a reset or a lockout bumps `identities.session_version`. Each session carries the version it was minted with, and a request whose version is stale is refused with 401 on every org host. This costs one indexed system-path read per authenticated request. It lands in T-62b with the login change.
+6. **Approved: Steward ID stays separate.** It is a Phase 4 task that links to `identities`, and T-62 does not wait for it.
