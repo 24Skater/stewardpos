@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { REACHABILITY_EVENT, isServerReachable } from '@/lib/offline/reachability';
 import { QUEUE_EVENT, lastSyncAt, listQueue, syncNow, type QueuedSale } from '@/lib/offline/saleQueue';
@@ -66,4 +66,18 @@ export function useSaleQueueSync(): void {
       clearInterval(timer);
     };
   }, []);
+}
+
+/** A manual sync: `run` sends the queue now; `syncing` is true until the pass ends. */
+export function useSyncNow(): { syncing: boolean; run: () => Promise<void> } {
+  const [syncing, setSyncing] = useState(false);
+  const run = useCallback(async () => {
+    setSyncing(true);
+    try {
+      await syncNow();
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+  return { syncing, run };
 }

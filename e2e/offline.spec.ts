@@ -1,0 +1,118 @@
+import { test, expect, request as playwrightRequest, type Page } from '@playwright/test';
+import { pairedRegisterId, pairedRegisterToken } from './helpers';
+
+/**
+ * T-43: sell offline, see the queue, be stopped from closing the drawer, sync, and see the
+ * server hold the sales.
+ *
+ * Needs the production build on baseURL (nginx), like offline-shell.spec.ts. The suite shares one
+ * register and drawer, so this spec never closes the drawer: it proves the close is blocked and
+ * then allowed, and leaves the shift open for the others.
+ */
+
+const API = 'http://localhost:3002';
+const ADMIN = { email: 'admin@demo.local', password: 'DemoPass!1' };
+const SALES = 2;
+
+/** Everything a failed assertion needs, since CI keeps no screenshots. */
+async function where(page: Page): Promise<string> {
+  const text = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 400)).catch(() => '(page unreadable)');
+  return `url=${page.url()} text="${text}"`;
+}
+
+async function apiContext() {
+  const context = await playwrightRequest.newContext({ baseURL: API });
+  const login = await context.post('/api/auth/login', { data: ADMIN });
+  const token = (await login.json()).data.token;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'X-Register-Id': pairedRegisterId(),
+    'X-Register-Token': pairedRegisterToken(),
+  };
+  return { context, headers };
+}
+
+async function waitForTile(page: Page) {
+  // `.grid > *` also matches the PIN pad, so wait for a tile that can be sold.
+  const sellable = page.locator('.grid').first().locator('> *:not([aria-disabled="true"])');
+  await expect(sellable.first(), `no sellable tile. ${await where(page)}`).toBeVisible({ timeout: 15_000 });
+  return sellable.first();
+}
+
+async function sellOneForCash(page: Page) {
+  await (await waitForTile(page)).click();
+  await page.getByRole('button', { name: /^Checkout|^Complete Sale/i }).first().click();
+  const tendered = page.locator('#cashTendered');
+  await expect(tendered, `no cash field. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
+  await tendered.fill('50');
+  await page.getByRole('button', { name: /Complete Sale/i }).first().click();
+}
+
+const status = (page: Page) => page.getByRole('status').filter({ hasText: /Online|Offline/ });
+
+test.describe('offline sales end to end', () => {
+  test('queue, blocked close, sync, orders and drawer cash on the server', async ({ page, context }) => {
+    test.setTimeout(120_000);
+    const { context: api, headers } = await apiContext();
+
+    // One online visit so the shell and catalog are cached, then a reload under the worker.
+    await page.goto('/pos');
+    await waitForTile(page);
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await page.reload();
+    await waitForTile(page);
+
+    const ordersBefore = (await (await api.get('/api/orders', { headers })).json()).data.length;
+    const drawerBefore = (await (await api.get('/api/drawer/current', { headers })).json()).data;
+    expect(drawerBefore, 'the suite shift needs an open drawer on the paired register').not.toBeNull();
+
+    // Offline. Do not assert on navigator.onLine: the app learns it from failed requests.
+    await context.setOffline(true);
+    await page.reload();
+    await expect(status(page).filter({ hasText: /Offline/ }), `not offline. ${await where(page)}`).toBeVisible({ timeout: 15_000 });
+
+    for (let n = 1; n <= SALES; n += 1) {
+      await sellOneForCash(page);
+      await expect(status(page), `queue is not ${n}. ${await where(page)}`).toContainText(`${n} unsynced sale${n === 1 ? '' : 's'}`, {
+        timeout: 15_000,
+      });
+    }
+
+    // Back online, but the server refuses orders (503) so the queue stays put while we try to close.
+    await page.route('**/api/orders', (route) =>
+      route.request().method() === 'POST' ? route.fulfill({ status: 503, contentType: 'application/json', body: '{"success":false}' }) : route.continue()
+    );
+    await context.setOffline(false);
+    await page.reload(); // the reload's catalog requests tell the app the server is reachable again
+    await expect(status(page), `still offline. ${await where(page)}`).toContainText('Online', { timeout: 15_000 });
+    await expect(status(page), `queue lost. ${await where(page)}`).toContainText(`${SALES} unsynced sales`);
+
+    await page.getByRole('button', { name: 'Drawer', exact: true }).click();
+    await page.getByLabel('Counted cash').fill('0');
+    await expect(page.getByRole('alert'), `no block message. ${await where(page)}`).toContainText(`${SALES} offline sales are not synced`);
+    await expect(page.getByRole('button', { name: 'Close Drawer', exact: true })).toBeDisabled();
+
+    // The server gate, without closing anything: a positive header is refused with the stable code.
+    const refused = await api.post('/api/drawer/close', { headers: { ...headers, 'X-Offline-Queue': String(SALES) }, data: { countedCash: 0 } });
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).code).toBe('OFFLINE_SALES_PENDING');
+
+    // Let the orders through and sync by hand.
+    await page.unroute('**/api/orders');
+    // The dialog is modal, so use its own Sync now button rather than the header one.
+    await page.getByRole('alert').getByRole('button', { name: /Sync now/ }).click();
+    await expect(page.getByRole('alert'), `block did not clear. ${await where(page)}`).toHaveCount(0, { timeout: 20_000 });
+    await expect(page.getByRole('button', { name: 'Close Drawer', exact: true })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(status(page), `queue not empty. ${await where(page)}`).not.toContainText('unsynced');
+
+    // The server has the sales and the drawer counts their cash.
+    const orders = (await (await api.get('/api/orders', { headers })).json()).data;
+    expect(orders.length).toBe(ordersBefore + SALES);
+    const added = orders.slice(0, SALES).reduce((sum: number, o: { total: number }) => sum + o.total, 0);
+    const drawerAfter = (await (await api.get('/api/drawer/current', { headers })).json()).data;
+    expect(drawerAfter.expectedCash - drawerBefore.expectedCash).toBeCloseTo(added, 2);
+
+    await api.dispose();
+  });
+});

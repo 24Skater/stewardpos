@@ -63,11 +63,29 @@ added.
 - Sales marked as refused on a till: sign in as the organisation that made them, fix the
   cause (subscription, gift card balance) and let the till sync again.
 
+## Sync screen and the close gate
+
+- The register header shows the queued count, the time of the last sync ("never" before the
+  first) and a **Sync now** button. The button is disabled while a sync runs or while the
+  till is offline. Refused sales are listed under **Refused sales** with the server's reason,
+  so a manager can see them.
+- **A drawer cannot be closed while sales are unsynced.** The Close Drawer button is disabled
+  and the dialog says how many sales are waiting and how many were refused, with a Sync now
+  button. Refused sales count too: deal with them first.
+- The till also sends its count as `X-Offline-Queue` (and `X-Offline-Refused`) on
+  `POST /api/drawer/close`. A positive integer is refused with 409 and code
+  `OFFLINE_SALES_PENDING`. A missing, zero or malformed header counts as 0. This guards
+  against closing before the cash of offline sales arrives; it is not a security control,
+  because the header is the till's own word. There is no separate end-of-day close.
+
+## Run the server on the building network
+
+Put the server on the shop's own network, not only in a remote data centre. Then "offline"
+means "no internet": the tills still reach the server, sales save normally, and the queue
+only matters when the server itself is unreachable.
+
 ## What does not work yet
 
-- Sync state on the register as a screen, "Sync now", and the end-of-day gate that
-  refuses to close while sales are unsynced arrive in T-43. The queue API for them is
-  `queueCount()`, `syncNow()` and `lastSyncAt()` in `src/lib/offline/saleQueue.ts`.
 - Anything not on the register screen (admin pages, reports).
 - Stock shown on the till is not reduced by queued sales until they sync.
 
