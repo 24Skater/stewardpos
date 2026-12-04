@@ -55,6 +55,31 @@ test.describe('offline sales end to end', () => {
     test.setTimeout(120_000);
     const { context: api, headers } = await apiContext();
 
+    // No other spec opens a drawer, so open one here and close it again at the end (counted exactly).
+    const current = async () => (await (await api.get('/api/drawer/current', { headers })).json()).data;
+    let openedHere = false;
+    if (!(await current())) {
+      const opened = await api.post('/api/drawer/open', { headers, data: { openingFloat: 0 } });
+      expect(opened.ok(), `could not open a drawer: ${opened.status()} ${await opened.text()}`).toBe(true);
+      openedHere = true;
+    }
+    try {
+      await runScenario(page, context, api, headers);
+    } finally {
+      const open = openedHere ? await current() : null;
+      if (open) await api.post('/api/drawer/close', { headers, data: { countedCash: open.expectedCash } });
+      await api.dispose();
+    }
+  });
+});
+
+async function runScenario(
+  page: Page,
+  context: import('@playwright/test').BrowserContext,
+  api: import('@playwright/test').APIRequestContext,
+  headers: Record<string, string>
+): Promise<void> {
+  {
     // One online visit so the shell and catalog are cached, then a reload under the worker.
     await page.goto('/pos');
     await waitForTile(page);
@@ -112,7 +137,5 @@ test.describe('offline sales end to end', () => {
     const added = orders.slice(0, SALES).reduce((sum: number, o: { total: number }) => sum + o.total, 0);
     const drawerAfter = (await (await api.get('/api/drawer/current', { headers })).json()).data;
     expect(drawerAfter.expectedCash - drawerBefore.expectedCash).toBeCloseTo(added, 2);
-
-    await api.dispose();
-  });
-});
+  }
+}
