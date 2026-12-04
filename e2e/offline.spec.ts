@@ -51,6 +51,8 @@ async function sellOneForCash(page: Page) {
   await expect(tendered, `no cash field. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
   await tendered.fill('50');
   await page.getByRole('button', { name: /Complete Sale/i }).first().click();
+  // The queue count shows before the till clears the cart; wait for the clear so the next add survives it.
+  await expect(tendered, `checkout did not finish. ${await where(page)}`).toBeHidden({ timeout: 15_000 });
 }
 
 const status = (page: Page) => page.getByRole('status').filter({ hasText: /Online|Offline/ });
