@@ -118,13 +118,17 @@ export function offlineSaleRefusal(request: CreateOrderRequest, giftCardCapCents
 }
 
 /** Store the sale for later. Throws OfflineRefusedError when it may not be taken offline. */
-export async function enqueueSale(request: CreateOrderRequest, giftCardCapCents = 0): Promise<QueuedSale> {
+export async function enqueueSale(
+  request: CreateOrderRequest,
+  giftCardCapCents = 0,
+  idempotencyKey: string = crypto.randomUUID()
+): Promise<QueuedSale> {
   const refusal = offlineSaleRefusal(request, giftCardCapCents);
   if (refusal) throw new OfflineRefusedError(refusal);
   const id = currentIdentity();
   if (!id) throw new OfflineRefusedError('Sign in before selling offline.');
   const entry: QueuedSale = {
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey,
     orgId: id.orgId,
     userId: id.userId,
     registerId: getSelectedRegisterId() ?? null,
@@ -149,13 +153,16 @@ export interface PlaceOrderOptions {
  * the only reason to queue; a server refusal reaches the cashier as it always did.
  */
 export async function placeOrder(body: CreateOrderRequest, opts: PlaceOrderOptions = {}): Promise<Order | QueuedMarker> {
+  // One key for the online attempt and any queued copy: if the server saved the sale but the reply
+  // was lost, the queued copy replays to that order instead of ringing the sale a second time.
+  const idempotencyKey = crypto.randomUUID();
   const queue = async (): Promise<QueuedMarker> => {
-    const entry = await enqueueSale(body, opts.offlineGiftCardCapCents);
+    const entry = await enqueueSale(body, opts.offlineGiftCardCapCents, idempotencyKey);
     return { queued: true, idempotencyKey: entry.idempotencyKey };
   };
   if (opts.queueable && !navigator.onLine) return queue();
   try {
-    const order = await ordersApi.create(body, opts.overrideToken);
+    const order = await ordersApi.create({ ...body, idempotencyKey }, opts.overrideToken);
     reportServerReachable(true);
     return order;
   } catch (error) {

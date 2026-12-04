@@ -132,6 +132,15 @@ describe('placeOrder', () => {
     expect(await queueCount()).toBe(1);
   });
 
+  it('queues under the key the lost online attempt used, so a sale the server did save replays instead of doubling', async () => {
+    create.mockRejectedValue(networkDown());
+    const result = await placeOrder(sale(), { queueable: true });
+    const sentKey = (create.mock.calls[0][0] as { idempotencyKey?: string }).idempotencyKey;
+    expect(sentKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(isQueuedMarker(result) && result.idempotencyKey).toBe(sentKey);
+    expect((await listQueue())[0].idempotencyKey).toBe(sentKey);
+  });
+
   it('does not queue an HTTP error', async () => {
     create.mockRejectedValue(new ApiClientError(422, 'Not enough stock'));
     await expect(placeOrder(sale(), { queueable: true })).rejects.toThrow('Not enough stock');
