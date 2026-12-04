@@ -8,7 +8,7 @@ import { AuthenticationError, ForbiddenError } from '../../utils/errors';
 import { getOpenShift, touchShift } from '../../services/registerShifts';
 import { SHIFT_ENDED, REGISTER_INACTIVE } from './registerErrorCodes';
 import { DEFAULT_ORG_ID, isOrgId, runWithOrg } from '../../services/orgContext';
-import { findApiKeyByPrefix, findLoginUser } from '../../services/systemDb';
+import { findApiKeyByPrefix, findLoginUser, getIdentityAuthState } from '../../services/systemDb';
 import { isHosted } from '../../services/platform/domain';
 import { assertTenantAccess } from '../../services/platform/access';
 
@@ -73,6 +73,10 @@ export interface AuthRequest extends Request {
      * next login.
      */
     roles: AuthRole[];
+    /** The sign-in identity this row belongs to; null for an unlinked local account. */
+    identityId?: string | null;
+    /** The identity's session version this request was authenticated at (T-62b). */
+    sessionVersion?: number;
   };
   /**
    * The till session behind this request, when it is one.
@@ -91,6 +95,8 @@ interface TokenClaims {
   roleIds: string[];
   /** Absent in tokens minted before orgs existed; falls back to the default. */
   orgId?: string;
+  /** The identity's session version when minted (T-62b); absent means 0. */
+  sv?: number;
   /**
    * Present on a PIN till session. Binds the token to a shift: the session is
    * over when the shift is, so signing out or going idle cannot leave a working
@@ -219,6 +225,22 @@ async function orgForClaims(claims: TokenClaims): Promise<string> {
   return user.orgId;
 }
 
+/**
+ * The identity behind a session, read from the system path (one indexed lookup). A password session whose
+ * version is not the identity's current one was minted before a password change, reset or lockout, and
+ * is refused. Till sessions (PIN, shift or register bound) rest on a device, not the password, so only
+ * the forced-change flag applies to them. An unlinked local account has no identity and no check.
+ */
+async function identityStateFor(user: Record<string, unknown>, claims: TokenClaims) {
+  if (typeof user.identityId !== 'string') return null;
+  const state = await getIdentityAuthState(db.getAdapter(), user.identityId);
+  const isTillSession = Boolean(claims.shiftId || claims.registerId || claims.assumed);
+  if (!state || (!isTillSession && state.sessionVersion !== (claims.sv ?? 0))) {
+    throw new AuthenticationError('Not authenticated');
+  }
+  return state;
+}
+
 function readBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
@@ -307,9 +329,10 @@ async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string)
     if (!user || user.status !== 'active') {
       throw new AuthenticationError('Not authenticated');
     }
+    const state = await identityStateFor(user, claims);
 
     // A provisioned administrator changes the temporary password before anything else.
-    if (user.mustChangePassword === true && !PASSWORD_CHANGE_ALLOWED.test(req.originalUrl)) {
+    if (state?.mustChangePassword === true && !PASSWORD_CHANGE_ALLOWED.test(req.originalUrl)) {
       throw new ForbiddenError('Change your password to continue.', 'PASSWORD_CHANGE_REQUIRED');
     }
 
@@ -324,6 +347,7 @@ async function loadSession(req: AuthRequest, claims: TokenClaims, orgId: string)
       email: String(user.email),
       roleIds: (user.roleIds as string[]) || [],
       roles: (user.roles as AuthRole[]) || [],
+      ...(state ? { identityId: String(user.identityId), sessionVersion: state.sessionVersion } : {}),
     };
   }
 
@@ -390,6 +414,7 @@ export async function optionalAuth(req: AuthRequest, _res: Response, next: NextF
     const user = await runWithOrg(orgId, () => db.getAdapter().getUserByEmail(claims.email));
 
     if (user && user.status === 'active' && String(user.orgId) === orgId) {
+      await identityStateFor(user, claims);
       req.orgId = orgId;
       req.user = {
         id: String(user.id),

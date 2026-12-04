@@ -16,7 +16,14 @@ import {
 } from '../middleware/authorize';
 import { Seeder } from '../../services/seeder';
 import { resetDemoData } from '../../services/ownerDb';
-import { listOrgIds } from '../../services/systemDb';
+import {
+  clearIdentityPasswordFailures,
+  ensureIdentityForUser,
+  identityHasOtherOrgs,
+  listIdentityLockouts,
+  listOrgIds,
+  setIdentityPassword,
+} from '../../services/systemDb';
 import { setPin, clearPin } from '../../services/pins';
 import { ValidationError, NotFoundError, ForbiddenError, ConflictError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
@@ -90,15 +97,34 @@ router.get('/users', requirePermission('users', 'read'), async (_req: AuthReques
   try {
     const adapter = db.getAdapter();
     const users = await adapter.getAllUsers();
+    // The password lock lives on the identity (T-62b); the identity id itself stays server side.
+    const locks = await listIdentityLockouts(adapter, users.flatMap((u) => (typeof u.identityId === 'string' ? [u.identityId] : [])));
 
     res.json({
       success: true,
-      data: users,
+      data: users.map(({ identityId, ...user }) => (locks.has(String(identityId)) ? { ...user, passwordLockedUntil: locks.get(String(identityId)) } : user)),
     });
   } catch (error) {
     next(error);
   }
 });
+
+/**
+ * A new users row signs in through an identity (T-62b). A row whose address another person's identity
+ * already holds is discarded, and so is one that could not be linked: an unlinked row could not sign in.
+ */
+async function linkIdentity(adapter: ReturnType<typeof db.getAdapter>, userId: string): Promise<string> {
+  let identityId: string | null;
+  try {
+    identityId = await ensureIdentityForUser(adapter, userId);
+  } catch (error) {
+    await adapter.deleteUser(userId).catch(() => undefined);
+    throw error;
+  }
+  if (identityId) return identityId;
+  await adapter.deleteUser(userId);
+  throw new ConflictError('That email address is already in use.');
+}
 
 /**
  * POST /api/admin/users
@@ -130,6 +156,8 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
       roleIds: userData.roleIds,
       status: userData.status,
     });
+
+    await linkIdentity(adapter, String(user.id));
 
     logger.info(`Created user: ${user.email} (${user.id})`);
     await audit(req, { action: 'create', entity: 'user', entityId: String(user.id), after: user });
@@ -177,13 +205,28 @@ router.put('/users/:id', requirePermission('users', 'write'), async (req: AuthRe
 
     const updateData: Record<string, unknown> = { ...userData };
 
+    const existing = userData.password || userData.email !== undefined ? await adapter.getUserById(id) : null;
+    if ((userData.password || userData.email !== undefined) && !existing) throw new NotFoundError('User not found');
+    // The sign-in email is the identity's, and an identity can sit in several orgs.
+    if (userData.email !== undefined && userData.email !== existing?.email) {
+      throw new ConflictError('A sign-in email cannot be changed here.');
+    }
+
+    let identityId: string | null = null;
     // Hash password if provided
     if (userData.password) {
+      // The password is the identity's, shared by every org the person works in: an admin here may set it
+      // only for someone who works nowhere else, so no org can take over an account used in another.
+      identityId = typeof existing?.identityId === 'string' ? existing.identityId : await ensureIdentityForUser(adapter, id);
+      if (!identityId) throw new ConflictError('That email address is already in use.');
+      if (await identityHasOtherOrgs(adapter, identityId, currentOrgId())) {
+        throw new ConflictError('This person signs in to other organizations too, so only they can change their password.');
+      }
+
       // Against the account's identity as it will be *after* this patch: an
       // admin renaming someone and setting a password to the new name in one
       // request should still be refused. Falls back to the stored values for
       // whichever half the patch leaves alone.
-      const existing = await adapter.getUserById(id);
       const contextual = findPasswordProblems(userData.password, {
         email: userData.email ?? (existing?.email as string | undefined),
         name: userData.name ?? (existing?.name as string | undefined),
@@ -201,6 +244,8 @@ router.put('/users/:id', requirePermission('users', 'write'), async (req: AuthRe
     if (!user) {
       throw new NotFoundError('User not found');
     }
+    // updateData.passwordHash keeps the legacy copy on users in step for one release (rollback); sign-in reads the identity.
+    if (identityId && typeof updateData.passwordHash === 'string') await setIdentityPassword(adapter, identityId, updateData.passwordHash);
 
     logger.info(`Updated user: ${id}`);
     await audit(req, { action: 'update', entity: 'user', entityId: id, after: user });
@@ -373,14 +418,17 @@ router.post(
         throw new NotFoundError('User not found');
       }
 
-      const before = {
-        passwordLockedUntil: user.passwordLockedUntil,
-        passwordFailedCount: user.passwordFailedCount,
-      };
-      await adapter.resetPasswordFailures(id);
+      // The lock is the identity's, so it is cleared here only for someone who works nowhere else; a
+      // person shared with another org waits it out (15 minutes), since clearing it would be that org's call too.
+      const identityId = typeof user.identityId === 'string' ? user.identityId : null;
+      if (!identityId) throw new NotFoundError('User not found');
+      if (await identityHasOtherOrgs(adapter, identityId, orgId)) {
+        throw new ConflictError('This person signs in to other organizations too. The lock clears on its own.');
+      }
+      await clearIdentityPasswordFailures(adapter, identityId);
       const after = { passwordLockedUntil: null, passwordFailedCount: 0 };
 
-      await audit(req, { action: 'update', entity: 'user', entityId: id, before, after });
+      await audit(req, { action: 'update', entity: 'user', entityId: id, after });
 
       // Hand-picked, never the adapter's row: it carries `passwordHash`.
       res.json({

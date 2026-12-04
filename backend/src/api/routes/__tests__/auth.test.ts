@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 // The auth routes reach the database through this service. Stubbing it keeps these
 // as route tests — no Postgres, no SQLite native bindings, no seeded fixtures.
@@ -12,12 +13,14 @@ const updateUserLastLogin = vi.fn();
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -34,6 +37,7 @@ async function activeUser(overrides: Record<string, unknown> = {}) {
   return {
     id: 'user-1',
     email: 'test@example.com',
+    identityId: 'identity-1',
     passwordHash: await bcrypt.hash(KNOWN_PASSWORD, 4),
     name: 'Test User',
     status: 'active',

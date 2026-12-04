@@ -1,5 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { appPoolConfig, withPool } from './dbPools';
+import db from './database';
+import { ensureIdentityForUser, setIdentityPassword } from './systemDb';
 import { BCRYPT_ROUNDS } from './hashing';
 import { runWithOrg } from './orgContext';
 import { LOCK_KEY } from './orgProvisioning';
@@ -48,13 +50,15 @@ export function acceptInvite(orgId: string, inviteId: string, password: string):
         if (problems.length > 0) return { ok: false, reason: 'weak_password', message: problems[0] } satisfies AcceptResult;
         const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
-        return await inOrgTransaction(client, orgId, async (): Promise<AcceptResult> => {
+        let spentUserId = '';
+        const spentResult = await inOrgTransaction(client, orgId, async (): Promise<AcceptResult> => {
           await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [LOCK_KEY]);
           const spent = await client.query(
             'UPDATE user_invites SET used_at = NOW() WHERE id = $1 AND used_at IS NULL AND expires_at > NOW() RETURNING user_id',
             [inviteId]
           );
           if (spent.rows.length === 0) return INVALID;
+          spentUserId = String(spent.rows[0].user_id);
           // A new password also clears any lockout the account had collected.
           await client.query(
             `UPDATE users SET password_hash = $1, must_change_password = false, password_failed_count = 0, password_locked_until = NULL
@@ -63,6 +67,19 @@ export function acceptInvite(orgId: string, inviteId: string, password: string):
           );
           return { ok: true };
         });
+        if (!spentResult.ok) return spentResult;
+
+        // Sign-in reads the identity (T-62b), so the password lands there too: it links the row if it is not
+        // yet, ends older sessions and clears any lock. If that fails the invite is given back, not lost.
+        try {
+          const identityId = await ensureIdentityForUser(db.getAdapter(), spentUserId);
+          if (!identityId) throw new Error('The invited address belongs to another sign-in identity');
+          await setIdentityPassword(db.getAdapter(), identityId, passwordHash);
+        } catch (error) {
+          await inOrgTransaction(client, orgId, () => client.query('UPDATE user_invites SET used_at = NULL WHERE id = $1', [inviteId])).catch(() => undefined);
+          throw error;
+        }
+        return spentResult;
       } finally {
         client.release();
       }

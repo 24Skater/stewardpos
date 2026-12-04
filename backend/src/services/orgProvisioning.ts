@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { appPoolConfig, withPool } from './dbPools';
+import db from './database';
+import { setIdentityPassword } from './systemDb';
 import { DEFAULT_ROLES } from './defaultRoles';
 import { BCRYPT_ROUNDS } from './hashing';
 import { sendEmail } from './email';
@@ -39,6 +41,8 @@ type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Rec
 interface OwnerOutcome {
   failure?: ProvisionResult;
   invited?: string;
+  /** The owner's identity, whose temporary password the new link replaces (T-62b: sign-in reads the identity). */
+  resetIdentityId?: string;
 }
 
 /**
@@ -101,7 +105,7 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
           return { result: owner.failure };
         }
         await client.query('COMMIT');
-        return { result: { ok: true, created } as ProvisionResult, invited: owner.invited };
+        return { result: { ok: true, created } as ProvisionResult, invited: owner.invited, resetIdentityId: owner.resetIdentityId };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
         const failure = uniqueViolation(error);
@@ -114,6 +118,8 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
   );
 
   if (!outcome.invited || !outcome.result.ok) return outcome.result;
+  // After COMMIT, because the identity is on the system path: the temporary password stops working everywhere.
+  if (outcome.resetIdentityId) await setIdentityPassword(db.getAdapter(), outcome.resetIdentityId, unusableHash);
   const inviteUrl = `${tenantOrigin(slug)}/accept-invite#token=${token}`;
   await mailInvite(request.orgId, outcome.invited, inviteUrl, request.organizationName);
   return { ...outcome.result, inviteUrl };
@@ -135,7 +141,7 @@ function uniqueViolation(error: unknown): ProvisionResult | null {
  */
 async function grantOwner(client: Client, rawEmail: string, unusableHash: string, tokenHash: string): Promise<OwnerOutcome> {
   const email = rawEmail.trim().toLowerCase();
-  const users = await client.query('SELECT id, email, must_change_password FROM users');
+  const users = await client.query('SELECT id, email, must_change_password, identity_id FROM users');
 
   if (users.rows.length === 0) {
     const user = await client.query(
@@ -148,6 +154,8 @@ async function grantOwner(client: Client, rawEmail: string, unusableHash: string
       `INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE system_role = 'admin'`,
       [user.rows[0].id]
     );
+    // No identity yet: the account has no usable password, so it cannot sign in. Accepting the invite
+    // creates and links the identity (services/inviteAccept.ts).
     await issueInvite(client, String(user.rows[0].id), tokenHash);
     return { invited: email };
   }
@@ -164,7 +172,7 @@ async function grantOwner(client: Client, rawEmail: string, unusableHash: string
   }
   // Defence in depth with the advisory lock: if the invite we read as unused is gone (spent meanwhile), issue nothing.
   const issued = await issueInvite(client, String(only.id), tokenHash, only.must_change_password !== true);
-  return issued ? { invited: email } : {};
+  return issued ? { invited: email, resetIdentityId: typeof only.identity_id === 'string' ? only.identity_id : undefined } : {};
 }
 
 /** One live invite per user: a replay replaces the token, so the link mailed before stops working. */

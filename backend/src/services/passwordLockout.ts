@@ -1,9 +1,10 @@
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
-import type { DbRow } from '../adapters/db/types';
+import type { LoginIdentity } from '../adapters/db/types';
 import type { DatabaseAdapter } from './database';
 import config from '../config';
 import { BCRYPT_ROUNDS } from './hashing';
+import { clearIdentityPasswordFailures, recordIdentityPasswordFailure } from './systemDb';
 
 /**
  * Per-account lockout for password sign-in.
@@ -51,9 +52,9 @@ import { BCRYPT_ROUNDS } from './hashing';
 
 /** Outcome of a password check, with the lockout bookkeeping already applied. */
 export type PasswordLoginResult =
-  | { outcome: 'ok'; user: DbRow }
-  /** Wrong password, no such account, or locked-and-still-wrong. Say nothing. */
-  | { outcome: 'invalid' }
+  | { outcome: 'ok' }
+  /** Wrong password, no such account, or locked-and-still-wrong. Say nothing. `lockedUntil` is set when this very failure locked it. */
+  | { outcome: 'invalid'; lockedUntil?: number }
   /** Right password, but the account is locked. Safe to say so. */
   | { outcome: 'locked'; until: number };
 
@@ -79,86 +80,48 @@ export async function burnPasswordComparison(password: string): Promise<false> {
   return false;
 }
 
-/** Epoch milliseconds, from whichever shape the adapter returned. */
-function asEpochMs(value: unknown): number | null {
-  if (value == null) return null;
-  const millis = value instanceof Date ? value.getTime() : Number(value);
-  return Number.isFinite(millis) ? millis : null;
-}
-
 /**
- * Check a password and apply lockout, for an account already resolved by email.
- *
- * The single place `password_failed_count` / `password_locked_until` are read
- * or written, mirroring `verifyPin`'s ownership of the PIN equivalents. Keeping
- * it in one function is what stops a second sign-in surface growing its own
- * slightly different rules.
+ * Check a password and apply lockout, for the identity already resolved by email (T-62b: the password,
+ * its counter and its lock belong to the identity, so one guesser gets one set of attempts across every
+ * org). The single place `password_failed_count` / `password_locked_until` are read or written,
+ * mirroring `verifyPin`'s ownership of the PIN equivalents. A lock also ends the identity's sessions.
  */
 export async function verifyPasswordLogin(
   adapter: DatabaseAdapter,
-  user: DbRow | null,
+  identity: LoginIdentity | null,
   password: string
 ): Promise<PasswordLoginResult> {
-  // No account, or a row with no usable hash. Burn a comparison so this costs
-  // what a real check costs, then answer exactly as a wrong password does.
-  if (!user || typeof user.passwordHash !== 'string') {
+  // No identity: burn a comparison so this costs what a real check costs, then answer as a wrong password.
+  if (!identity || typeof identity.passwordHash !== 'string') {
     await burnPasswordComparison(password);
     return { outcome: 'invalid' };
   }
 
-  const userId = String(user.id);
-  const lockedUntil = asEpochMs(user.passwordLockedUntil);
+  const lockedUntil = identity.passwordLockedUntil;
   const isLocked = lockedUntil != null && lockedUntil > Date.now();
 
   // Compared even when already locked, so that response timing cannot
-  // distinguish "locked" from "checked and failed" — the same reasoning
+  // distinguish "locked" from "checked and failed" - the same reasoning
   // `verifyPin` gives for the identical line.
-  const isMatch = await bcrypt.compare(password, user.passwordHash);
+  const isMatch = await bcrypt.compare(password, identity.passwordHash);
 
   if (isLocked) {
     // A correct password while locked is the one case worth explaining: the
     // caller has demonstrated they are not the one guessing. Still refused.
-    // The failure count is deliberately not incremented here — the account is
-    // already shut, and counting further would let an attacker extend somebody
-    // else's lockout indefinitely.
+    // The failure count is deliberately not incremented here - counting
+    // further would let an attacker extend somebody else's lockout indefinitely.
     return isMatch ? { outcome: 'locked', until: lockedUntil } : { outcome: 'invalid' };
   }
 
   if (!isMatch) {
-    const failedCount = Number(user.passwordFailedCount ?? 0) + 1;
-
-    if (failedCount >= config.security.passwordMaxFailures) {
-      const newLockedUntil = Date.now() + config.security.passwordLockoutMs;
-      await adapter.recordPasswordFailure(userId, {
-        failedCount,
-        lockedUntil: newLockedUntil,
-      });
-
-      // Written straight to the adapter rather than through the req-based
-      // `audit()` wrapper: there is no authenticated actor on a failed login,
-      // and the "who" this entry concerns IS the account being locked. Same
-      // reasoning `verifyPin` uses for the PIN lockout entry.
-      await adapter.createAuditLog({
-        userId: null,
-        action: 'update',
-        entity: 'user',
-        entityId: userId,
-        after: {
-          passwordLockedUntil: newLockedUntil,
-          passwordFailedCount: failedCount,
-          reason: 'password_lockout',
-        },
-      });
-
-      return { outcome: 'invalid' };
-    }
-
-    await adapter.recordPasswordFailure(userId, { failedCount, lockedUntil: null });
-    return { outcome: 'invalid' };
+    const failedCount = identity.passwordFailedCount + 1;
+    const lock = failedCount >= config.security.passwordMaxFailures ? Date.now() + config.security.passwordLockoutMs : null;
+    await recordIdentityPasswordFailure(adapter, identity.id, { failedCount, lockedUntil: lock });
+    return lock == null ? { outcome: 'invalid' } : { outcome: 'invalid', lockedUntil: lock };
   }
 
   // Only a clean success clears the counter. Doing it on any answered request
   // would mean a single correct guess wiped the record of everything before it.
-  await adapter.resetPasswordFailures(userId);
-  return { outcome: 'ok', user };
+  await clearIdentityPasswordFailures(adapter, identity.id);
+  return { outcome: 'ok' };
 }

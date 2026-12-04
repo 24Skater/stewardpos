@@ -14,7 +14,7 @@ let spendAfterRead = false;
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
   calls.push({ text, values });
   if (text.startsWith('INSERT INTO organizations')) return { rows: [{ id: ORG }] };
-  if (text === 'SELECT id, email, must_change_password FROM users') return { rows: users };
+  if (text === 'SELECT id, email, must_change_password, identity_id FROM users') return { rows: users };
   if (text.startsWith('SELECT used_at FROM user_invites')) {
     const seen = invites;
     // The accept that wins the race commits after this read and before the replay's DELETE.
@@ -29,6 +29,9 @@ vi.mock('../dbPools', () => ({
   appPoolConfig: () => ({}),
   withPool: (_cfg: unknown, fn: (pool: unknown) => unknown) => fn({ connect: async () => ({ query, release: vi.fn() }) }),
 }));
+const setIdentityPassword = vi.fn();
+vi.mock('../systemDb', () => ({ setIdentityPassword }));
+vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 const sendEmail = vi.fn();
 vi.mock('../email', () => ({ sendEmail }));
 const warn = vi.fn();
@@ -49,6 +52,7 @@ beforeEach(() => {
   invites = [];
   userInsertConflicts = false;
   spendAfterRead = false;
+  setIdentityPassword.mockReset().mockResolvedValue(undefined);
   sendEmail.mockReset().mockResolvedValue({ status: 'sent', detail: 'ok' });
   warn.mockReset();
   config.platform.rootDomain = 'platform.test';
@@ -158,6 +162,15 @@ describe('provisionOrg owner invite', () => {
     expect(reset.text).toContain('AND must_change_password');
     expect(reset.values[0]).toBe('u1');
     expect(String(reset.values[1])).toMatch(/^\$2[aby]\$/);
+  });
+
+  it('also replaces it on the identity, which is what sign-in reads, and only after COMMIT', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: true, identity_id: 'i1' }];
+
+    await provisionOrg(request);
+
+    expect(setIdentityPassword).toHaveBeenCalledWith({}, 'i1', expect.stringMatching(/^\$2[aby]\$/));
+    expect(calls.some((c) => c.text === 'COMMIT')).toBe(true);
   });
 
   it('does not touch the password of an owner who is only waiting on an invite', async () => {

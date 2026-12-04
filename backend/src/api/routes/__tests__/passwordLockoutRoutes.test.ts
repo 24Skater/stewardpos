@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 import jwt from 'jsonwebtoken';
 
 const getUserByEmail = vi.fn();
@@ -9,11 +10,13 @@ const updateUserLastLogin = vi.fn().mockResolvedValue(undefined);
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       getUserById,
       updateUserLastLogin,
       recordPasswordFailure,
@@ -38,6 +41,7 @@ function admin(overrides: Record<string, unknown> = {}) {
     name: 'Admin',
     status: 'active',
     orgId: '00000000-0000-0000-0000-000000000001',
+    identityId: 'identity-1',
     passwordHash: hash,
     roleIds: ['r1'],
     roles: [ADMIN_ROLE],
@@ -74,7 +78,7 @@ describe('POST /api/auth/login lockout', () => {
 
     expect(response.status).toBe(200);
     expect(response.body.data.token).toBeTruthy();
-    expect(resetPasswordFailures).toHaveBeenCalledWith('u1');
+    expect(identityStore.clearPasswordFailures).toHaveBeenCalledWith('identity-1');
   });
 
   it('counts a wrong password against the account, not just the IP', async () => {
@@ -83,7 +87,7 @@ describe('POST /api/auth/login lockout', () => {
     const response = await login('wrong');
 
     expect(response.status).toBe(401);
-    expect(recordPasswordFailure).toHaveBeenCalledWith('u1', { failedCount: 2, lockedUntil: null });
+    expect(identityStore.recordPasswordFailure).toHaveBeenCalledWith('identity-1', 2, null);
   });
 
   it('says only "Invalid credentials" to someone guessing at a locked account', async () => {
@@ -136,6 +140,7 @@ describe('POST /api/admin/users/:id/password/unlock', () => {
     getUserByEmail.mockResolvedValue(admin());
     getUserById.mockResolvedValue({
       id: 'u2',
+      identityId: 'identity-1',
       email: 'locked@shop.example',
       orgId: '00000000-0000-0000-0000-000000000001',
       passwordLockedUntil: Date.now() + 600_000,
@@ -147,7 +152,7 @@ describe('POST /api/admin/users/:id/password/unlock', () => {
       .set('Authorization', `Bearer ${token()}`);
 
     expect(response.status).toBe(200);
-    expect(resetPasswordFailures).toHaveBeenCalledWith('u2');
+    expect(identityStore.clearPasswordFailures).toHaveBeenCalledWith('identity-1');
     expect(response.body.data.passwordLockedUntil).toBeNull();
     expect(response.body.data.passwordFailedCount).toBe(0);
   });
@@ -176,6 +181,7 @@ describe('POST /api/admin/users/:id/password/unlock', () => {
     getUserById.mockResolvedValue({
       id: 'u2',
       email: 'locked@shop.example',
+      identityId: 'identity-1',
       passwordHash: hash,
       passwordLockedUntil: Date.now() + 600_000,
       passwordFailedCount: 10,

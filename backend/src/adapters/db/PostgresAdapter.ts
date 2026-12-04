@@ -540,6 +540,7 @@ function mapUserPin(row: DbRow): DbRow {
     name: row.name,
     status: row.status,
     orgId: row.org_id ?? null,
+    identityId: row.identity_id ?? null,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : new Date(row.pin_set_at as string).getTime(),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -980,6 +981,7 @@ export class PostgresAdapter {
         // could not be applied and the column is still nullable. `authenticate`
         // maps either answer to the same org.
         orgId: user.org_id ?? null,
+        identityId: user.identity_id ?? null,
         // Lockout state (migration 025). Read on every sign-in by
         // `services/passwordLockout.ts`; without these two the service would
         // silently see `undefined` and never lock anything.
@@ -4218,6 +4220,7 @@ export class PostgresAdapter {
         email: u.email,
         name: u.name,
         status: u.status,
+        identityId: u.identity_id ?? null,
         roleIds: u.role_ids || [],
         roles: u.roles || [],
         pinSetAt: u.pin_set_at ? new Date(u.pin_set_at).getTime() : null,

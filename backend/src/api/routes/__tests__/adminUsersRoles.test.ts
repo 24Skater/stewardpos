@@ -27,11 +27,19 @@ const getUserById = vi.fn();
 const getOrgPolicy = vi.fn();
 const getActiveUsersWithPin = vi.fn();
 const setUserPin = vi.fn();
+// Sign-in reads the identity (T-62b); on SQLite the adapter's identity store holds it.
+const identityStore = {
+  ensureForUser: vi.fn(),
+  setPassword: vi.fn(),
+  clearPasswordFailures: vi.fn(),
+  lockouts: vi.fn(),
+};
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       getAllUsers,
       createUser,
       updateUser,
@@ -108,7 +116,9 @@ beforeEach(() => {
   deleteRole.mockResolvedValue(true);
   getAuditLogs.mockResolvedValue({ logs: [{ id: 'a1', action: 'create' }], total: 1 });
   createAuditLog.mockResolvedValue({});
-  getUserById.mockResolvedValue({ id: 'u2', email: PERSON.email, name: PERSON.name });
+  getUserById.mockResolvedValue({ id: 'u2', identityId: 'identity-2', email: PERSON.email, name: PERSON.name });
+  identityStore.ensureForUser.mockReset().mockResolvedValue('identity-2');
+  identityStore.setPassword.mockReset();
   getOrgPolicy.mockResolvedValue({ maxRegisters: null, pinLength: 6 });
   getActiveUsersWithPin.mockResolvedValue([]);
   setUserPin.mockResolvedValue({ id: 'u2', email: PERSON.email, name: PERSON.name });
@@ -124,6 +134,17 @@ describe('POST /api/admin/users', () => {
 
   it('creates one', async () => {
     expect((await request(app).post('/api/admin/users').set(auth()).send(body)).status).toBe(201);
+  });
+
+  it('links the new user to an identity, and discards the row when the address is taken', async () => {
+    await request(app).post('/api/admin/users').set(auth()).send(body);
+    expect(identityStore.ensureForUser).toHaveBeenCalledWith('u2');
+
+    identityStore.ensureForUser.mockResolvedValue(null);
+    const response = await request(app).post('/api/admin/users').set(auth()).send(body);
+
+    expect(response.status).toBe(409);
+    expect(deleteUser).toHaveBeenCalledWith('u2');
   });
 
   it('hashes the password and never passes the plaintext on', async () => {
@@ -215,6 +236,15 @@ describe('PUT /api/admin/users/:id', () => {
 
     const stored = updateUser.mock.calls[0][1];
     expect(await bcrypt.compare(replacement, String(stored.passwordHash))).toBe(true);
+    // And on the identity, which is what sign-in reads.
+    expect(identityStore.setPassword).toHaveBeenCalledWith('identity-2', stored.passwordHash);
+  });
+
+  it('refuses to change a linked user\'s sign-in email', async () => {
+    const response = await request(app).put('/api/admin/users/u2').set(auth()).send({ email: 'other@example.com' });
+
+    expect(response.status).toBe(409);
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it('applies the password policy on update, not only on create', async () => {

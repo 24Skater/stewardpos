@@ -9,6 +9,8 @@ import { ownerPoolConfig } from './ownerDb';
 import { orgScopedPool, type OrgScopedPool } from '../adapters/db/orgScopedPool';
 import { DEFAULT_ORG_ID, runWithOrg } from './orgContext';
 import { DEFAULT_ROLES } from './defaultRoles';
+import db from './database';
+import { ensureIdentityForUser, setIdentityPassword } from './systemDb';
 
 /**
  * The register PIN the seeded demo administrator signs on to a till with.
@@ -155,6 +157,13 @@ export class Seeder {
     logger.info('✓ Roles seeded');
   }
 
+  /** Sign-in reads the identity (T-62b): link the demo administrator and put the demo password there too. */
+  private async linkIdentity(userId: string, passwordHash: string): Promise<void> {
+    const identityId = await ensureIdentityForUser(db.getAdapter(), userId);
+    if (!identityId) throw new Error('admin@demo.local belongs to another sign-in identity');
+    await setIdentityPassword(db.getAdapter(), identityId, passwordHash);
+  }
+
   private async seedAdminUser(): Promise<void> {
     logger.info('Seeding admin user...');
 
@@ -196,6 +205,7 @@ export class Seeder {
         if (existingUser.rows.length === 0) throw new Error('admin@demo.local belongs to another organization');
         userId = existingUser.rows[0].id;
       }
+      await this.linkIdentity(userId, passwordHash);
       
       // Get admin role
       const roleResult = await this.pgPool.query(
@@ -228,6 +238,7 @@ export class Seeder {
 
       if (result) {
         const userId = result.id;
+        await this.linkIdentity(userId, passwordHash);
         
         // Get admin role
         const role = this.sqliteDb

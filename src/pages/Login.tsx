@@ -92,7 +92,9 @@ export default function Login() {
     setLoading(true);
     setFailure(null);
     try {
-      await authApi.changePassword({ currentPassword: password, newPassword });
+      // A password change ends every older session, this one included; the reply carries a current one.
+      const renewed = await authApi.changePassword({ currentPassword: password, newPassword });
+      authStore.setToken(renewed.token, renewed.expiresIn);
       await invalidateSession();
       navigate(safeRedirect(searchParams.get('next')), { replace: true });
     } catch (error: unknown) {
