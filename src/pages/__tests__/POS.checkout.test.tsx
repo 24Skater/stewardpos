@@ -1173,6 +1173,16 @@ describe('selling offline', () => {
     expect(screen.getByRole('button', { name: 'Cart (0)' })).toBeInTheDocument();
   });
 
+  it('takes a second sale after a queued one', async () => {
+    mutateAsync.mockResolvedValue({ queued: true, idempotencyKey: 'k1' });
+    completeSale(await openCheckout());
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(toastTitled('Saved offline')));
+
+    await addShirt();
+
+    expect(await screen.findByRole('button', { name: 'Cart (1)' })).toBeInTheDocument();
+  });
+
   it('keeps the cart and says why when the tender cannot be taken offline', async () => {
     mutateAsync.mockRejectedValue(new OfflineRefusedError('Gift cards cannot be used offline.'));
     const dialog = await openCheckout();

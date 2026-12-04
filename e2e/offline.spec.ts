@@ -39,10 +39,10 @@ async function apiContext() {
 }
 
 async function waitForTile(page: Page) {
-  // `.grid > *` also matches the PIN pad, so wait for a tile that can be sold.
-  const sellable = page.locator('.grid').first().locator('> *:not([aria-disabled="true"])');
-  await expect(sellable.first(), `no sellable tile. ${await where(page)}`).toBeVisible({ timeout: 15_000 });
-  return sellable.first();
+  // By name, like payment-checkout.spec.ts: Apple Juice is seeded in stock with no options.
+  const tile = page.getByRole('button', { name: /^Apple Juice, \$/ });
+  await expect(tile, `no Apple Juice tile. ${await where(page)}`).toBeVisible({ timeout: 15_000 });
+  return tile;
 }
 
 async function sellOneForCash(page: Page) {
@@ -50,7 +50,8 @@ async function sellOneForCash(page: Page) {
   const line = page.getByRole('button', { name: /^Remove .* from the order$/ }).first();
   // Read the page when the check fails, not before it starts waiting.
   await expect(line).toBeVisible({ timeout: 10_000 }).catch(async () => {
-    throw new Error(`tile did not reach the cart offline. ${await where(page)}`);
+    const cart = await page.getByRole('button', { name: /^Cart \(/ }).first().textContent({ timeout: 2_000 }).catch(() => null);
+    throw new Error(`tile did not reach the cart offline. cart=${cart} ${await where(page)}`);
   });
   await page.getByRole('button', { name: /^Checkout|^Complete Sale/i }).first().click();
   const tendered = page.locator('#cashTendered');

@@ -46,7 +46,8 @@ describe('AdminLoyalty', () => {
     program.mockResolvedValue({ mode: 'internal', program: saved });
     saveProgram.mockResolvedValue(saved);
     renderPage();
-    expect(await screen.findByLabelText('Points earned per $1')).toHaveValue('2');
+    // The form renders with defaults before the program arrives, so wait for the loaded value.
+    await waitFor(() => expect(screen.getByLabelText('Points earned per $1')).toHaveValue('2'));
     expect(screen.getByLabelText('Tier name')).toHaveValue('Gold');
 
     fireEvent.change(screen.getByLabelText('Points earned per $1'), { target: { value: '3' } });
