@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi, type UpdateSettingsRequest } from '@/lib/api';
+import { cachedFetch } from '@/lib/offline/cachedFetch';
 import { queryKeys } from './keys';
 
 /**
@@ -11,8 +12,9 @@ import { queryKeys } from './keys';
 export function useSettings() {
   return useQuery({
     queryKey: queryKeys.settings.all,
-    queryFn: () => adminApi.settings.get(),
+    queryFn: () => cachedFetch('settings', () => adminApi.settings.get()),
     staleTime: 5 * 60_000,
+    networkMode: 'always',
   });
 }
 

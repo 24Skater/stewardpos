@@ -62,7 +62,8 @@ export const authStore = {
         return true;
       }
     } catch (error) {
-      this.clearToken();
+      // No connection (TypeError from fetch) is not a refusal: keep the token for an offline till (T-41).
+      if (!(error instanceof TypeError)) this.clearToken();
       return false;
     }
     return false;

@@ -17,6 +17,7 @@ Everything an operator needs, in the order they need it.
 | Guide | What it covers |
 |-------|----------------|
 | [register-management.md](./register-management.md) | Running more than one till: locations, pairing, cashier PINs, manager overrides, loss prevention |
+| [offline.md](./offline.md) | What the register does with no connection: offline shell, cached prices, what is still online-only |
 | [user-accounts.md](./user-accounts.md) | Adding staff, roles, deactivating, lockout protection, and how Google/OIDC sign-in will fit |
 | [api-keys.md](./api-keys.md) | Machine access: scopes, storage, revocation |
 | [inbound-orders.md](./inbound-orders.md) | Taking pickup orders from a web shop or delivery app |
