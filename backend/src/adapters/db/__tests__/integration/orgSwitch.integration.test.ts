@@ -158,11 +158,14 @@ describe('hand-off codes', () => {
     await h.query("UPDATE users SET status = 'active' WHERE id = $1", [userIn[ORG_B]]);
   });
 
-  it('carry the identity\'s current session version', async () => {
+  it('are void once a password change, reset or lockout moves the session version', async () => {
     const code = await issueToB(await signedIn(ORG_A));
     await h.query('UPDATE identities SET session_version = session_version + 1 WHERE id = $1', [identityId]);
-    const redeemed = await handoffOnB(code);
-    // A password change since the code was issued: the new session is minted at the current version and works.
+    expect((await handoffOnB(code)).status).toBe(400);
+  });
+
+  it('mint a session at the identity\'s current version that works on the target host', async () => {
+    const redeemed = await handoffOnB(await issueToB(await signedIn(ORG_A)));
     expect(redeemed.status).toBe(200);
     expect((await request(app).get('/api/auth/session').set(asIn(ORG_B, String(redeemed.body.data.token)))).status).toBe(200);
   });
