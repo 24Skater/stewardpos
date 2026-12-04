@@ -54,6 +54,8 @@ test.describe('offline sales end to end', () => {
   // No retries: the shared shift expires after 300 s without server activity, and three
   // two-minute offline attempts would end it and lock every spec that runs after this one.
   test.describe.configure({ retries: 0 });
+  // Bound every action so a hang names its step instead of a bare test timeout.
+  test.use({ actionTimeout: 15_000, navigationTimeout: 20_000 });
   test('queue, blocked close, sync, orders and drawer cash on the server', async ({ page, context }) => {
     test.setTimeout(120_000);
     const { context: api, headers } = await apiContext();
