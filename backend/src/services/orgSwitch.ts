@@ -18,17 +18,22 @@ export function isTillOnly(roles: { systemRole?: string }[] | undefined): boolea
 type Account = Record<string, unknown>;
 
 /**
- * The sign-in rules for a users row in the current org, as password login applies them: it exists, is
- * active, is the row `identityId` is linked to, is not till-only, and its org is entitled. Reads only; null
- * means refuse. Run inside `runWithOrg` of that org.
+ * The row rules shared by sign-in and the portfolio, in the current org: the users row exists, is active, is the
+ * one `identityId` is linked to, and is not till-only. Reads only; null means refuse. Run inside `runWithOrg`.
  */
-async function signInAccount(userId: string, identityId: string, orgId: string): Promise<Account | null> {
+export async function linkedAccount(userId: string, identityId: string, orgId: string): Promise<Account | null> {
   const adapter = db.getAdapter();
   const row = await adapter.getUserById(userId);
   if (!row || row.status !== 'active' || row.identityId !== identityId || String(row.orgId) !== orgId) return null;
   const account = await adapter.getUserByEmail(String(row.email));
   if (!account || String(account.id) !== userId || isTillOnly(account.roles as { systemRole?: string }[])) return null;
-  // Read-only is a state a person can still sign in to; revoked or never subscribed is not.
+  return account;
+}
+
+/** `linkedAccount`, plus: the org is entitled. Read-only is a state a person can sign in to; revoked or never subscribed is not. */
+async function signInAccount(userId: string, identityId: string, orgId: string): Promise<Account | null> {
+  const account = await linkedAccount(userId, identityId, orgId);
+  if (!account) return null;
   return (await checkEntitlement(orgId, false)).allow ? account : null;
 }
 

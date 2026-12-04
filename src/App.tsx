@@ -34,6 +34,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const ServicesPos = lazy(() => import("./pages/ServicesPos"));
 const Pickup = lazy(() => import("./pages/Pickup"));
 const Dashboard = lazy(() => import("./pages/admin/Dashboard"));
+const Portfolio = lazy(() => import("./pages/admin/Portfolio"));
 const AdminInventory = lazy(() => import("./pages/admin/AdminInventory"));
 const AdminReports = lazy(() => import("./pages/admin/AdminReports"));
 const AdminExports = lazy(() => import("./pages/admin/AdminExports"));
@@ -113,6 +114,7 @@ const App = () => (
               <Route path="/settings" element={<RequireAuth permission={{ domain: "settings", action: "read" }}><Settings /></RequireAuth>} />
               <Route path="/services" element={<RequireAuth permission={{ domain: "services", action: "read" }}><ServicesPos /></RequireAuth>} />
               <Route path="/admin" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><Dashboard /></RequireAuth>} />
+              <Route path="/admin/portfolio" element={<RequireAuth><Portfolio /></RequireAuth>} />
               <Route path="/admin/inventory" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><AdminInventory /></RequireAuth>} />
               <Route path="/admin/reports" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><AdminReports /></RequireAuth>} />
               <Route path="/admin/exports" element={<RequireAuth permission={{ domain: "exports", action: "read" }}><AdminExports /></RequireAuth>} />

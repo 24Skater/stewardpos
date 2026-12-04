@@ -11,6 +11,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Portfolio dashboard (T-63): `GET /api/portfolio` and a "My Organizations" admin page show every org a person works in with today's sales, open invoices and active members, each read under that org's own RLS and only where their role there allows reports; "Open" uses the org switcher hand-off. See `docs/guides/multi-tenant.md`.
 - Org switching (T-62d, migrations 073 Postgres and 070 SQLite): `GET /api/auth/orgs`, `POST /api/auth/switch` and `POST /api/auth/handoff` move a person in several hosted orgs to another org's host through a one-time, 60-second, hashed hand-off code (`session_handoffs`), with an org switcher in the admin sidebar and a `/handoff` page; hidden and 404 on standalone. See `docs/guides/multi-tenant.md` and `docs/guides/user-accounts.md`.
 - Customer display stream cap (T-53): a paired display holds at most two live streams per API instance; a third closes the oldest, so a display reconnecting after a network drop is never locked out. No migration. See `docs/guides/customer-display.md`.
 - Offline phase 3 (T-43): the register header shows queued sales, the last sync time, a Sync now button and the refused sales with their reasons; the drawer cannot be closed while sales are unsynced (the Close button is disabled, and `POST /api/drawer/close` refuses with 409 `OFFLINE_SALES_PENDING` when `X-Offline-Queue` is a positive integer). End-to-end spec `e2e/offline.spec.ts`. No migration. See `docs/guides/offline.md`.

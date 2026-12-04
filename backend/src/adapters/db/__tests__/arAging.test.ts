@@ -28,6 +28,7 @@ describe('AR aging buckets', () => {
     );
     expect(aging.buckets).toEqual({ current: 1_000, days1to30: 100, days31to60: 2_500, days61to90: 0, days90plus: 9_000 });
     expect(aging.totalCents).toBe(12_600);
+    expect(aging.invoiceCount).toBe(4);
     expect(aging.customers.map((c) => [c.customerName, c.totalCents])).toEqual([['Bo', 9_000], ['Ada', 3_500], [null, 100]]);
     expect(aging.customers[1].buckets.days31to60).toBe(2_500);
   });
@@ -37,6 +38,7 @@ describe('AR aging buckets', () => {
       asOf: AS_OF,
       buckets: { current: 0, days1to30: 0, days31to60: 0, days61to90: 0, days90plus: 0 },
       totalCents: 0,
+      invoiceCount: 0,
       customers: [],
     });
   });

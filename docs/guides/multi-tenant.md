@@ -171,7 +171,16 @@ and a refused host check does not spend the code. A till session cannot switch. 
 three routes answer 404 and the switcher is hidden. Audit: the hand-off sign-in is recorded in the
 target org only, naming neither org; the operator log has identity, from and to org, outcome.
 Removing a membership drops the org from the list and refuses its sessions and any unspent code.
-Not yet built: the portfolio (T-63).
+**Portfolio (T-63).** `GET /api/portfolio` (page: `/admin/portfolio`, "My Organizations") lists every org the
+signed-in identity is an active linked member of, from `listMembershipsForIdentity` (the only cross-org
+query). Each org is then read alone, four at a time with a 3-second limit, inside `runWithOrg` under that
+org's RLS: the person's own `users` row there is re-read (active, same identity, not till-only) and the
+figures are returned only if that row's role holds `reports: read`; otherwise the card has `figures: null`.
+An org that is REVOKED or never subscribed shows its state and no figures. The figures are a fixed five:
+today's net sales and order count (UTC day, as the dashboard), open invoices count and balance (the AR
+aging set) and active memberships. An org that errors or times out is left out, not guessed at. Nothing
+is cached, so a removal or role change shows on the next request. Standalone shows one card for the
+current org. A till session is refused. The operator log records the identity and the count of orgs only.
 
 **Composite foreign keys.** A child's foreign key to its parent does not include
 `org_id`, and foreign key checks bypass RLS, so a row could point at another
