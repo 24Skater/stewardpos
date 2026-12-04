@@ -1,6 +1,6 @@
 # T-62 design: one person, several organizations
 
-Status: proposed, waiting for owner approval. No code until it is approved. Task: [T-62](./tasks/T-62-multi-org-accounts.md); the portfolio that depends on it: [T-63](./tasks/T-63-portfolio-dashboard.md). Source: PLAN.md owner decision 12.
+Status: approved by the owner on 2026-12-03 (see "Owner decisions" at the end). Task: [T-62](./tasks/T-62-multi-org-accounts.md); the portfolio that depends on it: [T-63](./tasks/T-63-portfolio-dashboard.md). Source: PLAN.md owner decision 12.
 
 Read against `origin/main` at e2b04bd and the open T-56 branch `feat/T-56-admin-invite` (PR #175).
 
@@ -256,9 +256,9 @@ T-62 (L in PLAN.md) becomes four PRs, in order. Each leaves `main` green and shi
 
 | ID | Scope | Diff | Depends on |
 |---|---|---|---|
-| T-62a | Identities schema, backfill, per-org email unique, app-role revoke, catalogue allowlist, self-check, SQLite twin. No behaviour change. | M | T-56 merged |
-| T-62b | Login, password change and lockout on the identity; `findLoginIdentity` and the named write functions; the admin password and lockout rules for multi-org identities. | M | T-62a |
-| T-62c | Adding people: hosted admin user creation by invite; accept for an existing identity by signing in; provisioning sends an invite, not `owner_email_taken`. Docs: `multi-tenant.md` known limits, `PLATFORM.md`, `hosted-provisioning.md`. | M | T-62b |
+| T-62a | Identities schema (with `session_version`), backfill, app-role revoke, catalogue allowlist, self-check, SQLite twin. No behaviour change. Migrations 069 Postgres / 067 SQLite. The global `users.email` unique stays: five `ON CONFLICT (email)` inserts and `owner_email_taken` rely on it, so the per-org swap moves to T-62c. | M | T-56 merged |
+| T-62b | Login, password change and lockout on the identity; `findLoginIdentity` and the named write functions; the admin password and lockout rules for multi-org identities; the session version check (decision 5). Every path that creates a `users` row with a password also creates or links its identity, through the system path: from T-62a a trigger refuses any `identity_id` write by a role without BYPASSRLS. Until T-62b ships, password changes, resets, invite accepts and lockouts still write only to `users`, so T-62b's migration links rows created since T-62a **and re-copies `password_hash`, `password_failed_count`, `password_locked_until` and `must_change_password` from each linked `users` row into its identity**, or a password changed in between would revert to the old one. | M | T-62a |
+| T-62c | Adding people: hosted admin user creation by invite; `users.email` unique becomes per org, and the `ON CONFLICT (email)` inserts follow it; accept for an existing identity by signing in; provisioning sends an invite, not `owner_email_taken`. Docs: `multi-tenant.md` known limits, `PLATFORM.md`, `hosted-provisioning.md`. | M | T-62b |
 | T-62d | `GET /api/auth/orgs`, `POST /api/auth/switch`, `POST /api/auth/handoff`, `session_handoffs`, the switcher in the header and the `/handoff` page. | M | T-62c |
 | T-63 | Portfolio as specified above (task file amended to point here). | M | T-62d |
 

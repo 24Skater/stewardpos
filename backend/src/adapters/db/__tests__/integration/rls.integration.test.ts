@@ -235,10 +235,13 @@ describe('the catalogue', () => {
     }
   });
 
-  it('lists every table without org_id explicitly: organizations keyed by id, schema_migrations with no policy', () => {
+  it('lists every table without org_id explicitly: organizations keyed by id, identities and schema_migrations with no policy', () => {
     // A new table without org_id fails here: add org_id (STANDARDS rule 5) or justify it on this list.
-    const ALLOWLIST = ['organizations', 'schema_migrations'];
+    // identities (T-62) is global by design: one sign-in per person; only the system role may reach it,
+    // which dbRoles.integration.test.ts proves.
+    const ALLOWLIST = ['identities', 'organizations', 'schema_migrations'];
     expect(tables.filter((t) => !t.has_org_id).map((t) => t.name)).toEqual(ALLOWLIST);
+    expect(tables.find((t) => t.name === 'identities')?.policies).toEqual([]);
 
     expect(tables.find((t) => t.name === 'organizations')).toMatchObject({ rls: true, forced: true, policies: onlyTenantPolicy('id') });
     expect(tables.find((t) => t.name === 'schema_migrations')?.policies).toEqual([]);
