@@ -46,6 +46,8 @@ changing it; otherwise they choose one. Until they accept, the user cannot sign 
 you cannot set one for them. A user who has not accepted can still be given a PIN for the till. Standalone
 installs keep the current form, where the admin types the password.
 
+On a hosted organization the Add User dialog has no password field and its button reads **Send invite**. When the invite goes out you see "Invite sent to <email>". If the email could not be sent, a message stays at the top of the list until you dismiss it, and **Resend invite** on that person's row tries again.
+
 If the email does not arrive (the admin is told when it could not be sent), use **Resend invite** on that
 person's row. It appears only for a user who has not accepted yet; each resend replaces the earlier link,
 so only the newest one works, and the link is only ever emailed, never shown to the admin.
