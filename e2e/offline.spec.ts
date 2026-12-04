@@ -16,7 +16,10 @@ const SALES = 2;
 
 /** Everything a failed assertion needs, since CI keeps no screenshots. */
 async function where(page: Page): Promise<string> {
-  const text = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 400)).catch(() => '(page unreadable)');
+  const text = await page.evaluate(() => {
+    const t = document.body.innerText.replace(/\s+/g, ' ');
+    return `${t.slice(0, 300)} ... ${t.slice(-300)}`; // toasts render at the end of body
+  }).catch(() => '(page unreadable)');
   return `url=${page.url()} text="${text}"`;
 }
 
@@ -41,6 +44,8 @@ async function waitForTile(page: Page) {
 
 async function sellOneForCash(page: Page) {
   await (await waitForTile(page)).click();
+  const line = page.getByRole('button', { name: /^Remove .* from the order$/ }).first();
+  await expect(line, `tile did not reach the cart offline. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
   await page.getByRole('button', { name: /^Checkout|^Complete Sale/i }).first().click();
   const tendered = page.locator('#cashTendered');
   await expect(tendered, `no cash field. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
