@@ -13,15 +13,16 @@ const ORG = '00000000-0000-0000-0000-000000000001';
 const OLD_PASSWORD = 'correct-horse-battery-staple';
 const NEW_PASSWORD = 'a-brand-new-passphrase-77';
 
-const identity = { id: 'identity-1', hash: '', version: 0, mustChange: false };
+const identity = { id: 'identity-1', hash: '', version: 0, mustChange: false, failed: 0 };
 const getUserByEmail = vi.fn();
 const updateUser = vi.fn();
+const createAuditLog = vi.fn();
 const store = {
   findLoginIdentity: vi.fn(async () => ({
     id: identity.id,
     email: 'admin@example.com',
     passwordHash: identity.hash,
-    passwordFailedCount: 0,
+    passwordFailedCount: identity.failed,
     passwordLockedUntil: null,
     mustChangePassword: identity.mustChange,
     sessionVersion: identity.version,
@@ -38,7 +39,7 @@ const store = {
 };
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, updateUser, updateUserLastLogin: vi.fn(), createAuditLog: vi.fn(), identityStore: () => store }) },
+  default: { getAdapter: () => ({ getUserByEmail, updateUser, updateUserLastLogin: vi.fn(), createAuditLog, identityStore: () => store }) },
 }));
 
 const { default: config } = await import('../../../config');
@@ -61,7 +62,7 @@ const session = (token: string) => request(app).get('/api/auth/session').set('Au
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  Object.assign(identity, { hash: await bcrypt.hash(OLD_PASSWORD, 4), version: 0, mustChange: false });
+  Object.assign(identity, { hash: await bcrypt.hash(OLD_PASSWORD, 4), version: 0, mustChange: false, failed: 0 });
   getUserByEmail.mockResolvedValue(user());
   updateUser.mockResolvedValue({});
 });
@@ -115,6 +116,18 @@ describe('session version', () => {
     expect(response.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
   });
 
+  it('locks the identity on the last allowed failure and audits it in the host org', async () => {
+    identity.failed = config.security.passwordMaxFailures - 1;
+
+    const response = await request(app).post('/api/auth/login').send({ email: 'admin@example.com', password: 'wrong-password' });
+
+    expect(response.status).toBe(401);
+    expect(store.recordPasswordFailure).toHaveBeenCalledWith('identity-1', config.security.passwordMaxFailures, expect.any(Number));
+    expect(createAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({ entityId: 'u1', after: expect.objectContaining({ reason: 'password_lockout' }) })
+    );
+  });
+
   it("refuses an admin's assumed register session minted before a password change", async () => {
     const assumed = jwt.sign(
       { id: 'u1', email: 'admin@example.com', roleIds: ['r1'], orgId: ORG, sv: 0, shiftId: 's1', registerId: 'reg1', assumed: true },
@@ -134,6 +147,20 @@ describe('session version', () => {
 
     expect(response.status).toBe(403);
     expect(response.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
+  });
+
+  it('refuses a password change for a row with no identity, without touching any password', async () => {
+    getUserByEmail.mockResolvedValue(user({ identityId: null }));
+    const token = jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'], orgId: ORG }, config.jwt.secret, { expiresIn: '1h' });
+
+    const response = await request(app)
+      .post('/api/auth/password')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD });
+
+    expect(response.status).toBe(401);
+    expect(store.setPassword).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it('skips the check for an unlinked local account', async () => {
