@@ -654,6 +654,8 @@ export interface User {
   pinSetAt?: number | null;
   /** Epoch ms the PIN lockout lapses, or null. A past value means it already has. */
   pinLockedUntil?: number | null;
+  /** Hosted: this person has not accepted their invitation yet, so it can be sent again. */
+  invitePending?: boolean;
   /** Epoch ms while the account is locked out of password sign-in, else null. */
   passwordLockedUntil?: number | null;
   lastLoginAt?: number;

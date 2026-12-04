@@ -3,9 +3,10 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import UserManager from '../UserManager';
 import type { Role, User } from '@/lib/api';
 
-const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), resendInvite: vi.fn() }));
+const toast = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api', () => ({ adminApi: { users: api } }));
-vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
 
 const roles = [
   { id: 'r-admin', name: 'Admin' },
@@ -21,6 +22,8 @@ beforeEach(() => {
   api.list.mockReset().mockResolvedValue([me, ann]);
   api.create.mockReset();
   api.update.mockReset().mockResolvedValue({});
+  api.resendInvite.mockReset();
+  toast.mockReset();
 });
 
 describe('UserManager', () => {
@@ -85,5 +88,47 @@ describe('UserManager', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /add user/i }));
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Password is too common');
+  });
+
+  describe('resending an invitation', () => {
+    const pending = { ...ann, invitePending: true } as User;
+
+    it('offers the action only for an active person with a pending invite', async () => {
+      api.list.mockResolvedValue([me, pending, { ...ann, id: 'u4', name: 'Cy', email: 'cy@example.com', invitePending: true, status: 'inactive' }, { id: 'u5', name: 'Di', email: 'di@example.com', roleIds: [], status: 'active' }]);
+      renderManager();
+      await screen.findByText('ann@example.com');
+
+      expect(screen.getAllByRole('button', { name: /resend invite/i })).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Resend invite to Ann' })).toBeInTheDocument();
+    });
+
+    it('confirms when the email went out', async () => {
+      api.list.mockResolvedValue([me, pending]);
+      api.resendInvite.mockResolvedValue({ inviteSent: true });
+      renderManager();
+      fireEvent.click(await screen.findByRole('button', { name: 'Resend invite to Ann' }));
+
+      await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+      expect(api.resendInvite).toHaveBeenCalledWith('u2');
+      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Invitation sent' }));
+    });
+
+    it('says so when the email could not be delivered', async () => {
+      api.list.mockResolvedValue([me, pending]);
+      api.resendInvite.mockResolvedValue({ inviteSent: false });
+      renderManager();
+      fireEvent.click(await screen.findByRole('button', { name: 'Resend invite to Ann' }));
+
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Invitation not sent', variant: 'destructive' })));
+    });
+
+    it('shows the server message when the request fails', async () => {
+      api.list.mockResolvedValue([me, pending]);
+      api.resendInvite.mockRejectedValue(new Error('This person has already accepted their invitation.'));
+      renderManager();
+      fireEvent.click(await screen.findByRole('button', { name: 'Resend invite to Ann' }));
+
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Could not send invitation', description: 'This person has already accepted their invitation.' })));
+    });
   });
 });

@@ -27,6 +27,7 @@ const store = {
     mustChangePassword: identity.mustChange,
     sessionVersion: identity.version,
     memberships: [{ orgId: ORG, userId: 'u1' }],
+    inactiveMemberships: [],
   })),
   recordPasswordFailure: vi.fn(),
   clearPasswordFailures: vi.fn(),

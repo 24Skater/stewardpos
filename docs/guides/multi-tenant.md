@@ -152,7 +152,8 @@ row and mails a one-time link; the admin sets no password and never sees the lin
 is the same whether or not the address already has an identity, so an org learns nothing about
 other orgs. On accept, a new address chooses a password; an address that already has an identity
 signs in with its existing password (checked against the identity's lockout, never replaced), and
-only then is the row linked. A provisioning `ownerEmail` that already has an identity gets the
+only then is the row linked. `POST /api/admin/users/:id/invite` sends a pending, active row a fresh
+invite (hosted only; it replaces the earlier unused one) and answers `inviteSent`; the web Users screen offers it as **Resend invite**. A provisioning `ownerEmail` that already has an identity gets the
 same invite instead of a 409. A session token minted before tokens named their org, for an address
 held in several orgs, names none of them and is refused.
 

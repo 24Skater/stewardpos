@@ -199,3 +199,97 @@ describe('POST /api/admin/users standalone', () => {
     expect(inviteUser).not.toHaveBeenCalled();
   });
 });
+
+describe('POST /api/admin/users/:id/invite', () => {
+  const PENDING = { id: 'u9', identityId: null, email: 'cashier@example.com', name: 'Cashier', status: 'active' };
+  const send = (id = 'u9') => request(app).post(`/api/admin/users/${id}/invite`).set(auth()).send({});
+
+  beforeEach(() => {
+    getUserById.mockResolvedValue(PENDING);
+  });
+
+  it('sends a fresh invite to a pending person and never returns the link', async () => {
+    const res = await send();
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, inviteSent: true, data: { inviteSent: true } });
+    expect(inviteUser).toHaveBeenCalledWith('00000000-0000-0000-0000-000000000001', 'u9', 'cashier@example.com');
+    expect(JSON.stringify(res.body)).not.toMatch(/token|accept-invite/);
+    expect(createAuditLog).toHaveBeenCalledWith(expect.objectContaining({ entity: 'user', entityId: 'u9', after: { inviteResent: true, inviteSent: true } }));
+  });
+
+  it('reports inviteSent false when the mail did not go out', async () => {
+    inviteUser.mockResolvedValue(false);
+
+    const res = await send();
+
+    expect(res.status).toBe(200);
+    expect(res.body.inviteSent).toBe(false);
+    expect(res.body.data).toEqual({ inviteSent: false });
+  });
+
+  it('refuses on a standalone install', async () => {
+    hosted = false;
+
+    expect((await send()).status).toBe(409);
+    expect(inviteUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses someone who has already accepted', async () => {
+    getUserById.mockResolvedValue({ ...PENDING, identityId: 'identity-9' });
+
+    expect((await send()).status).toBe(409);
+    expect(inviteUser).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for a row that is not in this organization', async () => {
+    getUserById.mockResolvedValue(null);
+
+    expect((await send('other-org-user')).status).toBe(404);
+    expect(inviteUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses a deactivated row', async () => {
+    getUserById.mockResolvedValue({ ...PENDING, status: 'inactive' });
+
+    expect((await send()).status).toBe(409);
+    expect(inviteUser).not.toHaveBeenCalled();
+  });
+
+  it('needs the permission that adding a user needs', async () => {
+    getUserByEmail.mockImplementation(async (email: string) =>
+      email === 'admin@example.com' ? actor({ users: { read: true, write: false, delete: false } }) : null
+    );
+
+    expect((await send()).status).toBe(403);
+    expect(inviteUser).not.toHaveBeenCalled();
+  });
+
+  it('passes on a failure to issue the invite', async () => {
+    inviteUser.mockRejectedValue(new Error('db down'));
+
+    expect((await send()).status).toBe(500);
+    expect(deleteUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/admin/users and pending invites', () => {
+  it('flags a hosted row with no identity as pending, without exposing identity ids', async () => {
+    getAllUsers.mockResolvedValue([{ id: 'u9', identityId: null }, { id: 'u2', identityId: 'identity-2' }]);
+    identityStore.lockouts.mockResolvedValue(new Map());
+
+    const res = await request(app).get('/api/admin/users').set(auth());
+
+    expect(res.body.data).toEqual([{ id: 'u9', invitePending: true }, { id: 'u2', invitePending: false }]);
+  });
+
+  it('never flags anyone on a standalone install', async () => {
+    hosted = false;
+    getAllUsers.mockResolvedValue([{ id: 'u9', identityId: null }]);
+    identityStore.lockouts.mockResolvedValue(new Map());
+
+    const res = await request(app).get('/api/admin/users').set(auth());
+
+    expect(res.body.data).toEqual([{ id: 'u9', invitePending: false }]);
+  });
+});

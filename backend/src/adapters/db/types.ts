@@ -388,6 +388,8 @@ export interface LoginIdentity {
   mustChangePassword: boolean;
   sessionVersion: number;
   memberships: { orgId: string; userId: string }[];
+  /** Linked rows that are not active: only for telling a correct password that the account is off (T-62e). Never grants access. */
+  inactiveMemberships: { orgId: string; userId: string }[];
 }
 
 /** What every authenticated request needs from the identity behind it. */

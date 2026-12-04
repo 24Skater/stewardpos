@@ -92,6 +92,11 @@ describe('issueInvite', () => {
 
   it('replaces any live invite otherwise', async () => {
     expect(await mailInvite(ORG, 'a@example.com', 'https://x.test/accept-invite#token=t', 'Org')).toBe(true);
+    const before = calls.length;
     expect(await issueInvite({ query }, 'u9', 'a'.repeat(64))).toBe(true);
+    // The earlier unused invite is deleted first, so only the newest link can be accepted (resend relies on this).
+    const texts = calls.slice(before).map((c) => c.text);
+    expect(texts[0]).toMatch(/^DELETE FROM user_invites WHERE user_id = \$1 AND used_at IS NULL/);
+    expect(texts[1]).toMatch(/^INSERT INTO user_invites/);
   });
 });

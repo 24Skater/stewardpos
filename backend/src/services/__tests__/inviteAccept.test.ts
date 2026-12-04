@@ -95,7 +95,7 @@ describe('acceptInvite and the identity', () => {
 });
 
 describe('acceptInvite for an address with an identity', () => {
-  const identity = { id: 'ident-1', email: 'new@example.com', passwordHash: '', passwordFailedCount: 0, passwordLockedUntil: null, mustChangePassword: false, sessionVersion: 0, memberships: [] };
+  const identity = { id: 'ident-1', email: 'new@example.com', passwordHash: '', passwordFailedCount: 0, passwordLockedUntil: null, mustChangePassword: false, sessionVersion: 0, memberships: [], inactiveMemberships: [] };
 
   it('answers invalid when the invite is spent between the password check and the spend', async () => {
     const bcrypt = (await import('bcryptjs')).default;

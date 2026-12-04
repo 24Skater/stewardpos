@@ -115,6 +115,7 @@ const identity = async (over: Record<string, unknown> = {}) => ({
   mustChangePassword: false,
   sessionVersion: 0,
   memberships: [{ orgId: ORG_B, userId: 'other' }],
+  inactiveMemberships: [],
   ...over,
 });
 

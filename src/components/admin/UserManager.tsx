@@ -10,7 +10,7 @@ import { adminApi } from '@/lib/api';
 import type { Role, User } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/hooks/use-toast';
-import { Edit, Loader2, Plus, UserCheck, UserX } from 'lucide-react';
+import { Edit, Loader2, Mail, Plus, UserCheck, UserX } from 'lucide-react';
 
 interface UserManagerProps {
   roles: Role[];
@@ -105,6 +105,19 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
     }
   };
 
+  const resendInvite = async (user: User) => {
+    try {
+      const { inviteSent } = await adminApi.users.resendInvite(user.id);
+      toast(
+        inviteSent
+          ? { title: 'Invitation sent', description: `A new link was emailed to ${user.email}.` }
+          : { title: 'Invitation not sent', description: `The email to ${user.email} could not be delivered. Check the email settings and try again.`, variant: 'destructive' }
+      );
+    } catch (error: unknown) {
+      toast({ title: 'Could not send invitation', description: getErrorMessage(error), variant: 'destructive' });
+    }
+  };
+
   const isNew = editing === 'new';
   const canSave = draft.name.trim() && draft.email.trim() && draft.roleIds.length > 0 && (!isNew || draft.password);
 
@@ -153,6 +166,11 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
                       <Button variant="ghost" size="sm" onClick={() => open(user)} aria-label={`Edit ${user.name}`}>
                         <Edit className="h-4 w-4" />
                       </Button>
+                      {user.invitePending && user.status === 'active' && (
+                        <Button variant="ghost" size="sm" onClick={() => resendInvite(user)} aria-label={`Resend invite to ${user.name}`}>
+                          <Mail className="h-4 w-4" />
+                        </Button>
+                      )}
                       {user.id !== currentUserId && (user.status === 'active' ? (
                         <Button variant="ghost" size="sm" onClick={() => setStatus(user, 'inactive')} aria-label={`Deactivate ${user.name}`}>
                           <UserX className="h-4 w-4" />

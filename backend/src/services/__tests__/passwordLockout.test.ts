@@ -31,6 +31,7 @@ function account(overrides: Record<string, unknown> = {}) {
     mustChangePassword: false,
     sessionVersion: 0,
     memberships: [],
+    inactiveMemberships: [],
     passwordFailedCount: 0,
     passwordLockedUntil: null,
     ...overrides,
