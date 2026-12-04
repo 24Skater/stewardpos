@@ -64,6 +64,14 @@ describe('tender type routes', () => {
     expect(createTenderType).not.toHaveBeenCalled();
   });
 
+  it('refuses a built-in method\'s name on create and rename, in any case or spacing', async () => {
+    for (const name of ['Card', ' cash ', 'GIFT_CARD', 'Store  Credit']) {
+      expect((await request(app).post(base).set(auth()).send({ name })).status).toBe(400);
+    }
+    expect((await request(app).patch(`${base}/${'0'.repeat(8)}-0000-4000-8000-000000000068`).set(auth()).send({ name: 'Card' })).status).toBe(400);
+    expect(createTenderType).not.toHaveBeenCalled();
+  });
+
   it('answers 409 when the name is taken', async () => {
     createTenderType.mockRejectedValue(new ConflictError('A payment type with that name already exists'));
     expect((await request(app).post(base).set(auth()).send({ name: 'venmo' })).status).toBe(409);
