@@ -6,7 +6,9 @@ import { giftCardConfigSchema, giftCardPresetsSchema, offlineGiftCardCapSchema }
 import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { inviteUser } from '../../services/userInvites';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import {
   authorize,
@@ -68,7 +70,8 @@ router.use('/accounting', accountingRoutes);
 const createUserSchema = z.object({
   name: z.string().min(1),
   email: z.string().email(),
-  password: passwordSchema,
+  /** Standalone only. A hosted org adds people by invite, so a password sent there is ignored. */
+  password: passwordSchema.optional(),
   roleIds: z.array(z.string()).min(1),
   status: z.enum(['active', 'inactive']).default('active'),
 });
@@ -134,6 +137,24 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
   try {
     const userData = createUserSchema.parse(req.body);
     const adapter = db.getAdapter();
+
+    // Hosted: the person is invited, never given a password by an admin. The answer is the same whether or
+    // not the address already has a sign-in, so an org learns nothing about other orgs.
+    if (isHosted()) {
+      const email = userData.email.trim().toLowerCase();
+      if (await adapter.getUserByEmail(email)) throw new ConflictError('A user with that email already exists in this organization.');
+      const unusableHash = await bcrypt.hash(crypto.randomBytes(32).toString('base64url'), BCRYPT_ROUNDS);
+      const invited = await adapter.createUser({ name: userData.name, email, passwordHash: unusableHash, roleIds: userData.roleIds, status: userData.status });
+      // A row with no invite behind it could never be accepted, so it does not stay.
+      const inviteSent = await inviteUser(currentOrgId(), String(invited.id), email).catch(async (error: unknown) => {
+        await adapter.deleteUser(String(invited.id)).catch(() => undefined);
+        throw error;
+      });
+      await audit(req, { action: 'create', entity: 'user', entityId: String(invited.id), after: { ...invited, invited: true } });
+      res.status(201).json({ success: true, data: invited, inviteSent });
+      return;
+    }
+    if (!userData.password) throw new ValidationError('Password is required');
 
     // The rules that need to know whose account this is. `passwordSchema` on
     // the field above cannot check them: it sees the password and nothing else,
@@ -215,6 +236,10 @@ router.put('/users/:id', requirePermission('users', 'write'), async (req: AuthRe
     let identityId: string | null = null;
     // Hash password if provided
     if (userData.password) {
+      // Hosted, a person who has not accepted their invite has no sign-in to set a password on.
+      if (isHosted() && typeof existing?.identityId !== 'string') {
+        throw new ConflictError('This person has not accepted their invitation yet.');
+      }
       // The password is the identity's, shared by every org the person works in: an admin here may set it
       // only for someone who works nowhere else, so no org can take over an account used in another.
       identityId = typeof existing?.identityId === 'string' ? existing.identityId : await ensureIdentityForUser(adapter, id);

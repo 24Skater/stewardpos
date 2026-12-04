@@ -24,6 +24,7 @@ let ownerBPass = '';
 const NEW_PASS = 'A-chosen-passphrase-42';
 const ORG_A = '00000000-0000-4000-8000-0000000052a1';
 const ORG_B = '00000000-0000-4000-8000-0000000052b2';
+const ORG_C = '00000000-0000-4000-8000-0000000052c3';
 const slugA = `a${mark}`;
 const slugB = `b${mark}`;
 const hostOf = (slug: string) => `${slug}-stewardpos.app.${ROOT}`;
@@ -61,9 +62,10 @@ afterAll(async () => {
   Object.assign(config.platform, original);
   await h.query('DELETE FROM products WHERE description = $1', [mark]);
   for (const table of ['audit_logs', 'user_invites', 'user_roles', 'users', 'roles', 'settings', 'products']) {
-    await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [[ORG_A, ORG_B]]);
+    await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [[ORG_A, ORG_B, ORG_C]]);
   }
-  await h.query('DELETE FROM organizations WHERE id = ANY($1)', [[ORG_A, ORG_B]]);
+  await h.query('DELETE FROM identities WHERE email ILIKE $1', [`%${mark}%`]);
+  await h.query('DELETE FROM organizations WHERE id = ANY($1)', [[ORG_A, ORG_B, ORG_C]]);
   await closeSystemPool();
   await Promise.all([h.close(), db.close()]);
 });
@@ -163,11 +165,31 @@ describe('provisioning a second org', () => {
     expect(sendEmail.mock.calls).toHaveLength(sent);
   });
 
-  it('refuses an owner address already used by another org', async () => {
-    const res = await provision({ orgId: '00000000-0000-4000-8000-0000000052c3', slug: `c${mark}`, organizationName: 'C', ownerEmail: owner });
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe('owner_email_taken');
-    expect((await h.query('SELECT 1 FROM organizations WHERE slug = $1', [`c${mark}`])).rows).toHaveLength(0);
+  it('sends an invite, not a 409, for an owner address another org already uses, and links it on the existing password (T-62c)', async () => {
+    const res = await provision({ orgId: ORG_C, slug: `c${mark}`, organizationName: 'C', ownerEmail: owner });
+    expect(res.status).toBe(201);
+    expect(res.body.inviteUrl).toContain(hostOf(`c${mark}`));
+    const token = tokenFor(owner);
+
+    // Not linked yet: the address is a stranger in C until its holder proves it, so C's host refuses it.
+    expect((await login(`c${mark}`, owner, NEW_PASS)).status).toBe(401);
+    // A wrong password does not link, and counts against the identity.
+    expect((await accept(`c${mark}`, token, 'not-the-right-passphrase-1')).status).toBe(400);
+    expect((await h.query('SELECT identity_id FROM users WHERE org_id = $1', [ORG_C])).rows).toEqual([{ identity_id: null }]);
+    expect((await h.query('SELECT password_failed_count FROM identities WHERE lower(email) = lower($1)', [owner])).rows).toEqual([{ password_failed_count: 1 }]);
+
+    const identityState = async () =>
+      (await h.query('SELECT password_hash, session_version FROM identities WHERE lower(email) = lower($1)', [owner])).rows[0];
+    const before = await identityState();
+    expect((await accept(`c${mark}`, token, NEW_PASS)).status).toBe(200);
+    expect(await identityState()).toEqual(before); // the existing password was not replaced, and no session was ended
+
+    expect((await login(`c${mark}`, owner, NEW_PASS)).status).toBe(200);
+    expect((await login(slugA, owner, NEW_PASS)).status).toBe(200);
+    // One identity, a users row in each org.
+    expect((await h.query('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [owner])).rows[0].n).toBe(2);
+    expect((await h.query('SELECT count(*)::int AS n FROM identities WHERE lower(email) = lower($1)', [owner])).rows[0].n).toBe(1);
+    expect((await accept(`c${mark}`, token, NEW_PASS)).status).toBe(400); // once only
   });
 });
 

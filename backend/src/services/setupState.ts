@@ -91,7 +91,7 @@ export function createFirstAdmin(input: FirstAdminInput): Promise<FirstAdminResu
       // route, so an upsert would let a caller reset any user's password by claiming their email.
       const user = await client.query(
         `INSERT INTO users (email, password_hash, name, status) VALUES ($1, $2, $3, 'active')
-         ON CONFLICT (email) DO NOTHING RETURNING id`,
+         ON CONFLICT (org_id, lower(email)) DO NOTHING RETURNING id`,
         [input.email, input.passwordHash, input.name]
       );
       if (user.rows.length === 0) {
@@ -135,7 +135,7 @@ export function createFirstAdminSqlite(sqliteDb: Database.Database, input: First
     const user = sqliteDb
       .prepare(
         `INSERT INTO users (email, password_hash, name, status) VALUES (?, ?, ?, ?)
-         ON CONFLICT (email) DO NOTHING RETURNING id`
+         ON CONFLICT DO NOTHING RETURNING id`
       )
       .get(input.email, input.passwordHash, input.name, 'active') as { id: string } | undefined;
     if (!user) {

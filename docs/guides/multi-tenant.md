@@ -138,17 +138,26 @@ refuses to run against it.
 
 ## Known limits
 
-**Global `users.email`.** Login is by email alone and the platform's SSO
-identity is global, so email stays unique across all orgs. A signup whose
-address already belongs to a user in another org is refused, which reveals that
-the address exists somewhere. Accepted until login is org-scoped. Every other
-natural key is per org (migration 056): `roles.name`, `categories.name`,
-`discount_types.code`, `promo_codes.code`, `returns.return_number`,
+**`users.email` is per org, the sign-in identity is global.** One person may hold a user row in
+several orgs (migration 072): `users.email` is unique per org, case-insensitively, on
+`(org_id, lower(email))`, and every `ON CONFLICT` insert names that index. Sign-in is by the
+identity (`identities`, unique by email, reachable only through `systemDb.ts`), and a user row
+is linked to it only when its holder proves the identity: an org admin cannot link an address
+by typing it. Every other natural key is per org (migration 056): `roles.name`,
+`categories.name`, `discount_types.code`, `promo_codes.code`, `returns.return_number`,
 `store_credits.code` and `gift_cards.code_hash`.
 
-The consequence for provisioning: one person cannot hold accounts in two orgs (admins,
-cashiers, time-clock volunteers). An owner email already used in another org stays a 409
-(`owner_email_taken`) until T-62 (one person, several organizations) lands.
+Adding a person on a hosted org is by invite only (`POST /api/admin/users` creates an unlinked
+row and mails a one-time link; the admin sets no password and never sees the link). The answer
+is the same whether or not the address already has an identity, so an org learns nothing about
+other orgs. On accept, a new address chooses a password; an address that already has an identity
+signs in with its existing password (checked against the identity's lockout, never replaced), and
+only then is the row linked. A provisioning `ownerEmail` that already has an identity gets the
+same invite instead of a 409. A session token minted before tokens named their org, for an address
+held in several orgs, names none of them and is refused.
+
+Not yet built: the org switcher and portfolio (T-62d, T-63). Until then a person with two orgs
+signs in on each org's own host.
 
 **Composite foreign keys.** A child's foreign key to its parent does not include
 `org_id`, and foreign key checks bypass RLS, so a row could point at another

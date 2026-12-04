@@ -21,7 +21,7 @@ The console treats any 4xx but 429 as permanent and retries 5xx with backoff. PO
 | 400 | `invalid_request`, `invalid_slug` | malformed |
 | 401 | `unauthorized` | missing or wrong service token |
 | 404 | `not_hosted` | `PLATFORM_ROOT_DOMAIN` unset, or SQLite |
-| 409 | `slug_taken`, `slug_mismatch`, `owner_email_taken` | permanent, for an operator. `slug_mismatch`: the org exists under a different slug |
+| 409 | `slug_taken`, `slug_mismatch` | permanent, for an operator. `slug_mismatch`: the org exists under a different slug |
 | 500 | `internal` | retried |
 
 The console makes no deprovision or suspend call to any app today, so POS has none. Access ends through
@@ -44,7 +44,7 @@ sets the password, so concurrent accepts cannot both succeed. It shares the sign
 call (still 201/200 with `inviteUrl`; the console shows the link). A replay before the invite is used replaces the token; once
 the owner has set a password a replay issues nothing. `must_change_password` (migration 058 on Postgres, 056 on SQLite) stays for
 passwords an operator resets, and provisioning no longer sets it. Hosted needs `EMAIL_ADAPTER=smtp` or `resend` for the mail to
-arrive. `users.email` is unique across orgs until T-62, so an owner address already used in another POS org is a 409.
+arrive. `users.email` is unique per org (T-62c), so an owner address already used in another POS org is not a 409: that person gets an invite and accepts it by signing in with their existing password.
 
 ## Host check and tokens
 

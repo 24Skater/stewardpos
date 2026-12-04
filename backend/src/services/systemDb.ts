@@ -55,15 +55,16 @@ export interface LoginUser {
 
 /**
  * The org of the users row with this email. Only for a session token minted before tokens named their
- * org; sign-in itself goes through findLoginIdentity. users.email is still unique across orgs until T-62c.
+ * org; sign-in itself goes through findLoginIdentity. users.email is unique per org (T-62c), so an address
+ * held in several orgs names none of them: that is null, never a guess.
  */
 export async function findLoginUser(adapter: DatabaseAdapter, email: string): Promise<LoginUser | null> {
   if (!(adapter instanceof PostgresAdapter)) {
     const user = await adapter.getUserByEmail(email);
     return user ? { id: String(user.id), orgId: singleOrgOf(user) } : null;
   }
-  const [user] = await rows('SELECT id, org_id FROM users WHERE email = $1', [email]);
-  return user ? { id: String(user.id), orgId: orgOf(user) } : null;
+  const found = await rows('SELECT id, org_id FROM users WHERE email = $1 LIMIT 2', [email]);
+  return found.length === 1 ? { id: String(found[0].id), orgId: orgOf(found[0]) } : null;
 }
 
 const epochMs = (value: unknown): number | null => (value == null ? null : new Date(value as string).getTime());
@@ -197,6 +198,29 @@ export async function ensureIdentityForUser(adapter: DatabaseAdapter, userId: st
     throw error;
   } finally {
     client.release();
+  }
+}
+
+/**
+ * Links an unlinked users row to an identity whose holder has just proved it (the invite accept signs in
+ * with its password first). Only a row of `orgId` with no identity and the same address (case aside) is
+ * linked, and the row takes the identity's spelling of the address, which sign-in looks it up by. False
+ * when none matches, or the identity already has a row in that org.
+ */
+export async function linkUserToIdentity(adapter: DatabaseAdapter, orgId: string, userId: string, identityId: string): Promise<boolean> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().linkUser(userId, identityId);
+  try {
+    const linked = await rows(
+      `UPDATE users u SET identity_id = i.id, email = i.email FROM identities i
+        WHERE u.id = $1 AND u.org_id = $2 AND i.id = $3 AND u.identity_id IS NULL AND lower(u.email) = lower(i.email)
+        RETURNING u.id`,
+      [userId, orgId, identityId]
+    );
+    return linked.length > 0;
+  } catch (error) {
+    // users_org_identity: the identity already has a row in this org.
+    if ((error as { code?: string }).code === '23505') return false;
+    throw error;
   }
 }
 

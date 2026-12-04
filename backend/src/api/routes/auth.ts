@@ -220,9 +220,11 @@ const acceptInviteSchema = z.object({
 
 /**
  * POST /api/auth/invite/accept
- * Sets the first admin's password from the one-time link provisioning mailed. No session: the token is
- * the credential. It names its org, and the request host must be that org's host (as at sign-in), so a
- * link for org A does nothing on org B's host. Each token works once and expires after 72 hours.
+ * Accepts the one-time link an invite mailed (a first admin, or a person an admin added). No session: the
+ * token is the credential. It names its org, and the request host must be that org's host (as at sign-in),
+ * so a link for org A does nothing on org B's host. Each token works once and expires after 72 hours.
+ * `password` is the new password for a person with no sign-in yet, or their existing password when the
+ * address already has one (which is then linked and never changed).
  */
 router.post('/invite/accept', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -233,7 +235,19 @@ router.post('/invite/accept', async (req: Request, res: Response, next: NextFunc
 
     const result = await acceptInvite(invite.orgId, invite.id, password);
     if (!result.ok) throw new ValidationError(result.message);
-    res.json({ success: true, message: 'Password set. You can sign in now.' });
+    await runWithOrg(invite.orgId, () =>
+      db.getAdapter().createAuditLog({
+        userId: null,
+        action: 'update',
+        entity: 'user',
+        entityId: result.userId,
+        after: { reason: 'invite_accepted', identity: result.identity === 'existing' ? 'linked existing identity' : 'new identity' },
+      })
+    );
+    res.json({
+      success: true,
+      message: result.identity === 'existing' ? 'You have joined. Sign in with your existing password.' : 'Password set. You can sign in now.',
+    });
   } catch (error) {
     next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
   }
