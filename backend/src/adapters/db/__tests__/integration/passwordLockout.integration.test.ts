@@ -131,7 +131,7 @@ describe('password lockout columns', () => {
     const user = await h.adapter.getUserByEmail(email);
     expect(Object.keys(user ?? {}).sort()).toEqual(
       [
-        'createdAt', 'email', 'id', 'lastLoginAt', 'name', 'orgId',
+        'createdAt', 'email', 'id', 'identityId', 'lastLoginAt', 'name', 'orgId',
         'mustChangePassword', 'passwordFailedCount', 'passwordHash', 'passwordLockedUntil',
         'roleIds', 'roles', 'status',
       ].sort()

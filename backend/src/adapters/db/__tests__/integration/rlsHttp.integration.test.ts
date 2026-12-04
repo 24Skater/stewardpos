@@ -25,7 +25,12 @@ beforeAll(async () => {
     await h.query('INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $2)', [orgId, `${mark}-${i}`]);
     // The harness owner session acts as the default org, so each row names its org explicitly.
     const role = await h.query("INSERT INTO roles (org_id, name, system_role, permissions) VALUES ($1, 'Administrator', 'admin', '{}') RETURNING id", [orgId]);
-    const user = await h.query("INSERT INTO users (org_id, email, password_hash, name, status) VALUES ($1, $2, $3, 'Admin', 'active') RETURNING id", [orgId, email, hash]);
+    // Sign-in reads the identity (T-62b), so each admin gets one, linked as the app links it.
+    const identity = await h.query('INSERT INTO identities (email, password_hash) VALUES ($1, $2) RETURNING id', [email, hash]);
+    const user = await h.query(
+      "INSERT INTO users (org_id, email, password_hash, name, status, identity_id) VALUES ($1, $2, $3, 'Admin', 'active', $4) RETURNING id",
+      [orgId, email, hash, identity.rows[0].id]
+    );
     await h.query('INSERT INTO user_roles (org_id, user_id, role_id) VALUES ($1, $2, $3)', [orgId, user.rows[0].id, role.rows[0].id]);
     const product = await h.query("INSERT INTO products (org_id, name, base_price_cents, category, description) VALUES ($1, $2, 100, 'c', $3) RETURNING id", [orgId, `${mark}-product-${i}`, mark]);
     const order = await h.query("INSERT INTO orders (org_id, subtotal_cents, total_cents, payment_method) VALUES ($1, 100, 100, 'cash') RETURNING id", [orgId]);
@@ -49,6 +54,7 @@ afterAll(async () => {
     await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [ORGS]);
   }
   await h.query('DELETE FROM organizations WHERE id = ANY($1)', [ORGS]);
+  await h.query('DELETE FROM identities WHERE email = ANY($1)', [org.map((o) => o.email)]);
   await closeSystemPool();
   await Promise.all([h.close(), db.close()]);
 });
