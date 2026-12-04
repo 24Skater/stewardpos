@@ -51,6 +51,9 @@ async function sellOneForCash(page: Page) {
 const status = (page: Page) => page.getByRole('status').filter({ hasText: /Online|Offline/ });
 
 test.describe('offline sales end to end', () => {
+  // No retries: the shared shift expires after 300 s without server activity, and three
+  // two-minute offline attempts would end it and lock every spec that runs after this one.
+  test.describe.configure({ retries: 0 });
   test('queue, blocked close, sync, orders and drawer cash on the server', async ({ page, context }) => {
     test.setTimeout(120_000);
     const { context: api, headers } = await apiContext();
@@ -85,7 +88,11 @@ async function runScenario(
     await waitForTile(page);
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload();
-    await waitForTile(page);
+    // Add the tile once online so its options are cached (T-42 needs them offline), then empty the cart.
+    await (await waitForTile(page)).click();
+    const removeLine = page.getByRole('button', { name: /^Remove .* from the order$/ }).first();
+    await expect(removeLine, `tile did not reach the cart online. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
+    await removeLine.click();
 
     const ordersBefore = (await (await api.get('/api/orders', { headers })).json()).data.length;
     const drawerBefore = (await (await api.get('/api/drawer/current', { headers })).json()).data;
