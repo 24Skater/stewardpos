@@ -14,13 +14,16 @@ const API = 'http://localhost:3002';
 const ADMIN = { email: 'admin@demo.local', password: 'DemoPass!1' };
 const SALES = 2;
 
+/** Browser warnings and errors, so a silent failure in the till still shows up in the report. */
+const consoleLines: string[] = [];
+
 /** Everything a failed assertion needs, since CI keeps no screenshots. */
 async function where(page: Page): Promise<string> {
   const text = await page.evaluate(() => {
     const t = document.body.innerText.replace(/\s+/g, ' ');
     return `${t.slice(0, 300)} ... ${t.slice(-300)}`; // toasts render at the end of body
   }).catch(() => '(page unreadable)');
-  return `url=${page.url()} text="${text}"`;
+  return `url=${page.url()} text="${text}" console=${JSON.stringify(consoleLines.slice(-10))}`;
 }
 
 async function apiContext() {
@@ -45,7 +48,10 @@ async function waitForTile(page: Page) {
 async function sellOneForCash(page: Page) {
   await (await waitForTile(page)).click();
   const line = page.getByRole('button', { name: /^Remove .* from the order$/ }).first();
-  await expect(line, `tile did not reach the cart offline. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
+  // Read the page when the check fails, not before it starts waiting.
+  await expect(line).toBeVisible({ timeout: 10_000 }).catch(async () => {
+    throw new Error(`tile did not reach the cart offline. ${await where(page)}`);
+  });
   await page.getByRole('button', { name: /^Checkout|^Complete Sale/i }).first().click();
   const tendered = page.locator('#cashTendered');
   await expect(tendered, `no cash field. ${await where(page)}`).toBeVisible({ timeout: 10_000 });
@@ -92,6 +98,9 @@ async function runScenario(
   headers: Record<string, string>
 ): Promise<void> {
   {
+    page.on('console', (m) => {
+      if (m.type() === 'warning' || m.type() === 'error') consoleLines.push(m.text().slice(0, 200));
+    });
     // One online visit so the shell and catalog are cached, then a reload under the worker.
     await page.goto('/pos');
     await waitForTile(page);
