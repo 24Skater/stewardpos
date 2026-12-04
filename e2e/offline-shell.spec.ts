@@ -21,7 +21,13 @@ test.describe('offline shell', () => {
     await context.setOffline(true);
     await page.reload();
 
-    await expect(page.getByRole('status').filter({ hasText: /Offline/ })).toBeVisible({ timeout: 15_000 });
+    try {
+      await expect(page.getByRole('status').filter({ hasText: /Offline/ })).toBeVisible({ timeout: 15_000 });
+    } catch (error) {
+      const body = await page.innerText('body').catch(() => '(no body)');
+      const statuses = await page.getByRole('status').allInnerTexts().catch(() => []);
+      throw new Error(`${(error as Error).message}\nurl=${page.url()}\nstatuses=${JSON.stringify(statuses)}\nbody=${body.slice(0, 600)}`);
+    }
     // Products come from IndexedDB, so tiles still render.
     await page.waitForSelector('.grid > *', { timeout: 15_000 });
 
