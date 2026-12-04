@@ -1,6 +1,7 @@
 import type { TipRequest } from "../tips";
 import type { GiftCardIssued } from "./giftCards";
 import type { LoyaltyRequest } from "./loyalty";
+import type { TenderType } from "./tenderTypes";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -441,7 +442,7 @@ export interface QuotedCart {
   loyaltyRedemption?: { customerId: string; points: number; discountCents: number } | null;
 }
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit' | 'custom';
 
 /** Where an inbound pickup order is in its life; null on a register sale. */
 export type FulfillmentStatus =
@@ -461,6 +462,8 @@ export interface PaymentRequest {
   amount: number;
   /** A store credit code, a card transaction id, a Zelle confirmation. */
   reference?: string;
+  /** Which of the shop's own payment types a 'custom' payment is. */
+  tenderTypeId?: string;
 }
 
 export interface Payment {
@@ -469,6 +472,9 @@ export interface Payment {
   method: TenderMethod;
   amount: number;
   reference?: string | null;
+  /** For a 'custom' payment: its type and the name it was rung under. */
+  tenderTypeId?: string | null;
+  tenderName?: string | null;
   createdAt: number;
 }
 
@@ -776,6 +782,8 @@ export interface Settings {
   receiptShowBarcode?: boolean;
   features?: Record<string, boolean>;
   providers?: Record<string, unknown>;
+  /** The enabled payment types the register offers after the built-in ones, in sort order (read-only). */
+  tenderTypes?: TenderType[];
 }
 
 export type UpdateSettingsRequest = Partial<Settings>;

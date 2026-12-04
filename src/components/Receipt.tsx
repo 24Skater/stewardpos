@@ -1,4 +1,5 @@
 import type { Order, OrderItem, Settings } from "@/lib/api";
+import { customReferences } from "@/lib/register-math";
 
 interface ReceiptProps {
   order: Order;
@@ -30,6 +31,9 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
         {order.registerDisplayCode ? <p>Register: {order.registerDisplayCode}</p> : null}
         {order.cashierName ? <p>Served by: {order.cashierName}</p> : null}
         <p>Payment: {order.paymentMethod}</p>
+        {customReferences(order).map((p) => (
+          <p key={`${p.name}-${p.reference}`}>{p.name}: {p.reference}</p>
+        ))}
       </div>
 
       {/*

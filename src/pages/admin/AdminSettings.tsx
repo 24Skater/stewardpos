@@ -22,6 +22,7 @@ import BrandingSettings from '@/components/settings/BrandingSettings';
 import EmailSettings from '@/components/settings/EmailSettings';
 import SmsSettings from '@/components/settings/SmsSettings';
 import DonationSettings from '@/components/settings/DonationSettings';
+import TenderTypesManager from '@/components/settings/TenderTypesManager';
 import { useToast } from '@/hooks/use-toast';
 import { getErrorMessage } from '@/lib/errors';
 import { FEATURES } from '@/lib/features';
@@ -849,6 +850,12 @@ export default function AdminSettings() {
                   )}
                 </div>
 
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardContent className="pt-6">
+                <TenderTypesManager />
               </CardContent>
             </Card>
           </TabsContent>

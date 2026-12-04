@@ -75,6 +75,8 @@ export type {
   FromQuoteRequest,
   InvoicePaymentRequest,
 } from './invoices';
+export { tenderTypesApi } from './tenderTypes';
+export type { ReferenceMode, TenderType, TenderTypeInput } from './tenderTypes';
 export { accountingApi } from './accounting';
 export type {
   AccountMapping,
