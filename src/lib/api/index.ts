@@ -143,7 +143,7 @@ export type {
   TemplatePreview,
   MailStatus,
 } from './admin';
-export type { AssumedTillSession, TillSession } from './auth';
+export type { AssumedTillSession, TillSession, PortfolioCard, PortfolioFigures } from './auth';
 export type {
   ApiAuthentication,
   ApiDocs,
