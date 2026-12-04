@@ -7,30 +7,19 @@ import { test, expect } from '@playwright/test';
  * `import.meta.env.PROD` is true, so run this against the built stack served on
  * baseURL (nginx image), not `vite dev`.
  */
-// Temporary diagnostic (T-41): what the page and its stored credentials look like at each step.
-async function snap(page: import('@playwright/test').Page, label: string): Promise<void> {
-  const keys = await page.evaluate(() => Object.keys(localStorage).sort().join(',')).catch(() => '?');
-  const body = (await page.innerText('body').catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
-  console.log(`[offline-diag] ${label} url=${page.url()} keys=${keys} body=${body}`);
-}
-
 test.describe('offline shell', () => {
   test('register loads from cache with the network off', async ({ page, context }) => {
     await page.goto('/pos');
     await page.waitForSelector('.grid > *', { timeout: 15_000 });
-    await snap(page, 'first load');
 
     // Wait for the worker to install and take control; the first load is not controlled.
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload();
     await page.waitForSelector('.grid > *', { timeout: 15_000 });
     expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
-    await snap(page, 'online reload');
 
     await context.setOffline(true);
     await page.reload();
-    await page.waitForTimeout(3000);
-    await snap(page, 'offline reload');
 
     await expect(page.getByRole('status').filter({ hasText: /Offline/ })).toBeVisible({ timeout: 15_000 });
     // Products come from IndexedDB, so tiles still render.

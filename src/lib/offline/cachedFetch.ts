@@ -1,6 +1,7 @@
 import { loadCatalog, saveCatalog, type CatalogData } from './catalogCache';
 import { offlineKey } from './identity';
 import { logger } from '@/lib/logger';
+import { reportServerReachable } from './reachability';
 
 /** A failed fetch() (no connection) rejects with TypeError; an HTTP error is an ApiClientError. */
 function isNetworkError(error: unknown): boolean {
@@ -17,12 +18,17 @@ export async function cachedFetch<K extends keyof CatalogData>(
 ): Promise<NonNullable<CatalogData[K]>> {
   try {
     const data = await fetcher();
+    reportServerReachable(true);
     void offlineKey()
       .then((key) => key && saveCatalog(key, { [field]: data } as CatalogData))
       .catch((e) => logger.warn('Catalog cache write failed', e));
     return data;
   } catch (error) {
-    if (!isNetworkError(error)) throw error;
+    if (!isNetworkError(error)) {
+      reportServerReachable(true); // it answered, even if with an error
+      throw error;
+    }
+    reportServerReachable(false);
     try {
       const key = await offlineKey();
       const cached = key ? (await loadCatalog(key))?.[field] : undefined;
