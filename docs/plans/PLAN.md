@@ -22,6 +22,7 @@ Foundations first, as hinted. Changes: T-08 (ReceiptDialog fakes "sent") goes fi
 13. Offline: T-41 -> T-42 -> T-43
 14. Tenancy follow-ups (after T-51 and T-52 merge): {T-53, T-54, T-57, T-58} -> T-55 -> T-56 -> T-62 -> T-63. T-57 goes before T-36, T-38 and T-40.
 15. Owner-decision follow-ups (run alongside 12-14): {T-59, T-60, T-64, T-65, T-66} -> T-61
+16. Checkout for nonprofits (owner choice 2026-12-04): {T-68, T-69} -> T-70. T-68 and T-69 touch different parts of checkout and can run together; T-70 tags donations, so it follows T-69.
 
 ## Tasks
 
@@ -90,6 +91,9 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-65 | Membership credit at the register | sonnet | S | T-37 | Y |
 | T-66 | Returns give back membership benefits | sonnet | M | T-37 | Y |
 | T-67 | Accounting import formats (QBO, IIF, Xero) | sonnet | M | T-39 | Y |
+| T-68 | Configurable tenders and payment references | sonnet | L | T-39 | Y |
+| T-69 | Donation line at checkout | sonnet | M | T-11, T-39 | Y |
+| T-70 | Fundraiser and campaign tagging on sales | sonnet | L | T-69 | Y |
 
 ## Multi-tenancy impact on v1.1
 
@@ -109,9 +113,6 @@ Tip pooling and payout; live Xero and QuickBooks Desktop sync (file imports are 
 
 ## PROPOSED (no tasks, nothing started)
 
-- Zelle confirmation reference; configurable Venmo, Cash App and other tenders.
-- Campaign or fundraiser tagging on sales, aligned with Table.
-- Untaxed donation line at checkout (T-11 reserves the `donation` flag).
 - Daily reports bucketed by store time zone.
 - One verified card path on real hardware.
 
