@@ -117,6 +117,11 @@ export interface RefundResult {
 }
 
 export interface TerminalPort {
+  /**
+   * True only when the reader can take a card with no connection to the server and have the sale queued.
+   * Absent means no: neither the manual nor the Stripe adapter does, so a card is refused offline.
+   */
+  readonly supportsOffline?: boolean;
   createCharge(amount: number, currency: string, meta: ChargeMeta): Promise<ChargeResult>;
   getChargeStatus(chargeId: string): Promise<ChargeResult>;
   cancelCharge(chargeId: string): Promise<void>;
@@ -124,4 +129,9 @@ export interface TerminalPort {
   refundCharge(request: RefundRequest): Promise<RefundResult>;
   listReaders(): Promise<TerminalReader[]>;
   testConnection(): Promise<ConnectionTestResult>;
+}
+
+/** Whether a card sale may be queued offline on this terminal. */
+export function supportsOfflineCard(terminal: TerminalPort): boolean {
+  return terminal.supportsOffline === true;
 }

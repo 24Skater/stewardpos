@@ -138,6 +138,7 @@ import {
   mapOrderItemModifierRow,
   mapInboundOrderFields,
   isDuplicateExternalOrder,
+  isDuplicateIdempotencyKey,
   statusChangedPayload,
   CANCELLABLE_STATUSES,
   CANCEL_CLAIM_STALE_MS,
@@ -145,6 +146,7 @@ import {
   type PickupSearch,
   type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
+  DUPLICATE_IDEMPOTENCY_KEY,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -2006,8 +2008,8 @@ export class PostgresAdapter {
 
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -2040,6 +2042,9 @@ export class PostgresAdapter {
           order.paid !== false,
           order.externalPaidCents ?? null,
           order.priceMismatch === true,
+          order.idempotencyKey ?? null,
+          order.offlineCreatedAt ?? null,
+          order.offlinePriceDiffCents ?? null,
         ]
       );
 
@@ -2178,12 +2183,29 @@ export class PostgresAdapter {
       if (isDuplicateExternalOrder(error)) {
         throw new ConflictError('That external order was already received', DUPLICATE_EXTERNAL_ORDER);
       }
+      if (isDuplicateIdempotencyKey(error)) {
+        throw new ConflictError('That sale was already received', DUPLICATE_IDEMPOTENCY_KEY);
+      }
       if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
     } finally {
       client.release();
+    }
+  }
+
+  /** The order a till already created under this idempotency key, or null (the unique index makes it at most one). */
+  async getOrderByIdempotencyKey(orgId: string, key: string): Promise<Record<string, unknown> | null> {
+    try {
+      const result = await this.pool.query(
+        'SELECT id FROM orders WHERE org_id = $1::uuid AND idempotency_key = $2::text',
+        [orgId, key]
+      );
+      return result.rows[0] ? await this.getOrderById(result.rows[0].id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by idempotency key:', error);
+      throw new DatabaseError('Failed to get order by idempotency key');
     }
   }
 

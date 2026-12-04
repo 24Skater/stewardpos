@@ -311,6 +311,16 @@ export function isDuplicateExternalOrder(error: unknown): boolean {
     : e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(e.message).includes('orders.external_id');
 }
 
+export const DUPLICATE_IDEMPOTENCY_KEY = 'DUPLICATE_IDEMPOTENCY_KEY';
+
+/** True when a driver error is the (org, idempotency key) unique index refusing a second copy of a queued sale. */
+export function isDuplicateIdempotencyKey(error: unknown): boolean {
+  const e = error as { code?: string; constraint?: string; message?: string } | null;
+  return e?.code === '23505'
+    ? e.constraint === 'uq_orders_idempotency'
+    : e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(e.message).includes('orders.idempotency_key');
+}
+
 /** The columns migration 055 added to `orders`; the same shape for both adapters (SQLite stores booleans as 0/1). */
 export function mapInboundOrderFields(r: DbRow): DbRow {
   return {
@@ -323,6 +333,10 @@ export function mapInboundOrderFields(r: DbRow): DbRow {
     externalPaidCents: r.external_paid_cents == null ? null : Number(r.external_paid_cents),
     priceMismatch: Boolean(r.price_mismatch),
     cancelClaimedAt: r.cancel_claimed_at == null ? null : Number(r.cancel_claimed_at),
+    // Migration 070 (offline sales). The diff is in cents: repriced total minus the total the cashier saw.
+    idempotencyKey: r.idempotency_key ?? null,
+    offlineCreatedAt: r.offline_created_at == null ? null : Number(r.offline_created_at),
+    offlinePriceDiffCents: r.offline_price_diff_cents == null ? null : Number(r.offline_price_diff_cents),
   };
 }
 

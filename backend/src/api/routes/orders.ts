@@ -30,7 +30,11 @@ import { tipRequestSchema, type TipRequest } from '../../services/tips';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
 import { bindMembershipCredit, CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
+import { DUPLICATE_IDEMPOTENCY_KEY } from '../../adapters/db/types';
 import { loyaltyRequestSchema, settleLoyaltySale, type LoyaltyRequest } from '../../loyalty';
+
+/** A queued sale named an org other than the signed-in one. */
+export const ORG_MISMATCH = 'ORG_MISMATCH';
 
 const router = Router();
 
@@ -204,16 +208,27 @@ const createOrderSchema = z.object({
    * ones, and it is checked against the tender before the order is written.
    */
   attemptId: z.string().uuid().optional(),
+  /** A till's client UUID for a queued sale: a replay returns the first order instead of creating a second. */
+  idempotencyKey: z.string().uuid().optional(),
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt: z.number().int().positive().optional(),
+  /** What the cashier was shown, in cents. Only compared with the repriced total; never used as one. */
+  shownTotalCents: z.number().int().min(0).optional(),
+  /** The org the till believed it was in; a queued sale replayed into another org is refused. */
+  orgId: z.string().optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 /**
  * GET /api/orders
  * List all orders
  */
-router.get('/', requirePermission('orders', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/', requirePermission('orders', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const adapter = db.getAdapter();
-    const orders = await adapter.getAllOrders();
+    const all = await adapter.getAllOrders();
+    // shortcut: filters the full list in memory, add an indexed adapter query when order history gets large.
+    const orders =
+      req.query.offlinePriceDiff === 'true' ? all.filter((o) => o.offlinePriceDiffCents != null) : all;
 
     logger.info(`Retrieved ${orders.length} orders`);
 
@@ -386,8 +401,23 @@ async function recordDiscountUsage(
  */
 router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orderData = createOrderSchema.parse(req.body);
+    const { orgId: claimedOrgId, shownTotalCents, ...orderData } = createOrderSchema.parse(req.body);
     const adapter = db.getAdapter();
+
+    // A queued sale replayed under another org is refused before anything is written; the till keeps it.
+    if (claimedOrgId !== undefined && claimedOrgId !== req.orgId) {
+      throw new ConflictError('This sale belongs to a different organisation', ORG_MISMATCH);
+    }
+    // A replay returns the first order. The unique index below is what holds when two arrive at once.
+    const replay = async (): Promise<Response> =>
+      res.status(200).json({
+        success: true,
+        data: await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey!),
+        replayed: true,
+      });
+    if (orderData.idempotencyKey && (await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey))) {
+      return void (await replay());
+    }
 
     const register = await resolveCallerRegister(req);
     // resolveCallerRegister only ever returns an active register today: an
@@ -461,6 +491,19 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       ? validateTender(orderData.payments, priced.total)
       : singleTender(orderData.paymentMethod, priced.total);
 
+    // Checked again here: the till capped gift card use offline from its cached settings, which may be stale.
+    if (orderData.offlineCreatedAt !== undefined) {
+      const giftCents = tender.payments
+        .filter((payment) => payment.method === 'gift_card')
+        .reduce((sum, payment) => sum + toCents(payment.amount), 0);
+      const cap = Number((await adapter.getSettings())?.config?.offlineGiftCardCapCents ?? 0);
+      if (giftCents > cap) {
+        throw new UnprocessableEntityError(
+          `This offline sale put $${toDollars(giftCents).toFixed(2)} on a gift card, over the $${toDollars(cap).toFixed(2)} offline limit. A manager needs to review it.`
+        );
+      }
+    }
+
     // A gift card cannot buy a gift card: that would move value between cards with no money in.
     if (orderData.giftCards.length > 0 && tender.payments.some((payment) => payment.method === 'gift_card')) {
       throw new ValidationError('A gift card cannot be used to buy a gift card');
@@ -532,7 +575,12 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       }
     }
 
-    const order = await adapter.createOrder({
+    // Repriced minus shown; recorded only when they differ.
+    const priceDiffCents = shownTotalCents === undefined ? 0 : toCents(priced.total) - shownTotalCents;
+
+    let order;
+    try {
+      order = await adapter.createOrder({
       ...orderData,
       ...priced,
       ...cash,
@@ -553,7 +601,12 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       overrideByUserId: discountOverrideApproverId,
       taxExemptCertificate: orderData.taxExemption?.certificateNumber ?? null,
       taxExemptReason: orderData.taxExemption?.reason ?? null,
-    });
+      offlinePriceDiffCents: priceDiffCents === 0 ? null : priceDiffCents,
+      });
+    } catch (error) {
+      if (error instanceof ConflictError && error.code === DUPLICATE_IDEMPOTENCY_KEY) return void (await replay());
+      throw error;
+    }
 
     // The attempt is settled: this is what moves it out of the reconciliation
     // list. Failing here would leave a completed sale looking unreconciled,

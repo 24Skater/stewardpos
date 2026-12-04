@@ -134,6 +134,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 const { ApiClientError } = await import('@/lib/api-client');
+const { OfflineRefusedError } = await import('@/lib/offline/saleQueue');
 const POS = (await import('../POS')).default;
 
 const QUICK_DISCOUNTS = [
@@ -1145,5 +1146,59 @@ describe('the header tools', () => {
     fireEvent.click(screen.getByRole('button', { name: /returns/i }));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+describe('selling offline', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('asks for queueing on a cash sale, with the offline gift card cap from settings', async () => {
+    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { offlineGiftCardCapCents: 2500 } };
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    expect(mutateAsync.mock.calls[0][0]).toMatchObject({ queueable: true, offlineGiftCardCapCents: 2500 });
+  });
+
+  it('saves a queued sale, clears the cart and opens no receipt', async () => {
+    mutateAsync.mockResolvedValue({ queued: true, idempotencyKey: 'k1' });
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(toastTitled('Saved offline')));
+    expect(screen.queryByRole('dialog', { name: 'Complete Sale' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cart (0)' })).toBeInTheDocument();
+  });
+
+  it('keeps the cart and says why when the tender cannot be taken offline', async () => {
+    mutateAsync.mockRejectedValue(new OfflineRefusedError('Gift cards cannot be used offline.'));
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Cannot sell offline', description: 'Gift cards cannot be used offline.' })
+      )
+    );
+    expect(screen.getByRole('dialog', { name: 'Complete Sale' })).toBeInTheDocument();
+  });
+
+  it('refuses a card payment while offline without touching the terminal', async () => {
+    settingsQuery.data = {
+      ...DEFAULT_SETTINGS,
+      config: { paymentMethods: { card: { enabled: true, provider: 'square' } } },
+    };
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const dialog = await openCheckout();
+    fireEvent.click(within(dialog).getByTestId('pay-card'));
+
+    completeSale(dialog);
+
+    expect(await within(dialog).findByText(/Card payments need a connection/)).toBeInTheDocument();
+    expect(charge).not.toHaveBeenCalled();
   });
 });

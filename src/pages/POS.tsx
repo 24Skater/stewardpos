@@ -42,6 +42,9 @@ import type { OverrideAction, EmvReceipt, GiftCardIssued } from "@/lib/api";
 import TipSelector from "@/components/TipSelector";
 import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
+import { cachedFetch } from "@/lib/offline/cachedFetch";
+import { isServerReachable } from "@/lib/offline/reachability";
+import { OfflineRefusedError, isQueuedMarker } from "@/lib/offline/saleQueue";
 import type { AppliedDiscount, AppliedGiftCard, CartTotals } from "@/lib/register-math";
 import {
   amountDueAfterCredit,
@@ -933,7 +936,8 @@ export default function POS() {
     // The list only says a product has option groups; the groups themselves come from the product.
     if (!selection && product.hasModifiers) {
       try {
-        const detail = await productsApi.get(productId);
+        // Cached when fetched online so an offline till can still offer the same options.
+        const detail = await cachedFetch('product', () => productsApi.get(productId), `product:${productId}`);
         const groups = (detail.modifierGroups ?? []).filter(g => g.options.length > 0);
         if (groups.length > 0) {
           setPendingModifiers({ productId, variantId, openPriceCents, name: product.name, groups });
@@ -941,7 +945,12 @@ export default function POS() {
         }
       } catch (error) {
         logger.warn("Failed to load modifier groups", error);
-        toast({ title: "Could not load options", description: "Try again.", variant: "destructive" });
+        const offline = !navigator.onLine || !isServerReachable();
+        toast({
+          title: "Could not load options",
+          description: offline ? "This item's options were not saved for offline use, so it cannot be added until you are back online." : "Try again.",
+          variant: "destructive",
+        });
         return;
       }
     }
@@ -1041,6 +1050,28 @@ export default function POS() {
     setCheckoutOpen(true);
   };
 
+  /** A sale saved to the offline queue is finished for the cashier: clear the cart and say it will sync. */
+  const finishQueuedSale = () => {
+    toast({
+      title: "Saved offline",
+      description: "No connection. This sale is stored on this device and will be sent when you are back online.",
+    });
+    finishGiftCards();
+    setCart([]);
+    setCashTendered('');
+    setAppliedCredit(null);
+    setTip(null);
+    setCustomerEmail("");
+    setSelectedCustomer(null);
+    setUseMemberCredit(false);
+    setTaxExemption(null);
+    setAppliedDiscounts([]);
+    if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
+    else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
+    else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
+    setCheckoutOpen(false);
+  };
+
   const handleCompleteCheckout = async (overrideToken?: string) => {
     try {
       const { subtotal, discountTotal, taxTotal, total } = calculateTotals();
@@ -1086,7 +1117,17 @@ export default function POS() {
         ...customerFields(),
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      const response = await createOrder.mutateAsync({
+        body: orderData,
+        overrideToken,
+        queueable: true,
+        offlineGiftCardCapCents: settings?.config?.offlineGiftCardCapCents,
+      });
+      if (isQueuedMarker(response)) {
+        finishQueuedSale();
+        return;
+      }
+
       
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.
@@ -1142,6 +1183,10 @@ export default function POS() {
         });
         return;
       }
+      if (error instanceof OfflineRefusedError) {
+        toast({ title: "Cannot sell offline", description: error.message, variant: "destructive" });
+        return;
+      }
       if (refusedForPoints(error)) return;
       const refused = overrideRequiredAction(error);
       if (refused === 'discount_approval') {
@@ -1180,6 +1225,11 @@ export default function POS() {
   };
 
   const handleChargeCard = async () => {
+    // No adapter reports offline card support, so a card is refused rather than queued.
+    if (!navigator.onLine || !isServerReachable()) {
+      setTerminalState({ phase: 'error', errorMessage: 'Card payments need a connection. Take cash or Zelle, or wait until you are back online.' });
+      return;
+    }
     setTerminalState({ phase: 'charging' });
 
     try {
@@ -1321,7 +1371,8 @@ export default function POS() {
         cardAuthCode: authCode,
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      // Never queued: the card is already charged, so the sale is saved now or reported.
+      const response = (await createOrder.mutateAsync({ body: orderData, overrideToken })) as Order;
 
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.

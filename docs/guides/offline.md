@@ -1,7 +1,7 @@
 # Working offline
 
 The register is an installable-style web app with an offline shell. This guide
-covers what works with no connection today (T-41) and what does not yet.
+covers what works with no connection (T-41 and T-42) and what does not yet.
 
 ## What works offline
 
@@ -14,18 +14,72 @@ covers what works with no connection today (T-41) and what does not yet.
 - **A connection indicator** in the register header says Online or Offline, in
   words, and updates as the connection changes.
 
+## Selling offline
+
+With no connection, completing a sale saves it on the till (IndexedDB) instead of
+failing. The cashier sees "Saved offline" and the cart clears; there is no receipt
+until the sale syncs. A sale is queued only when the request fails for lack of a
+connection. If the server answers with an error (for example, not enough stock) it
+is shown as usual and nothing is queued.
+
+| Tender | Offline |
+| --- | --- |
+| Cash, Zelle, other manual tenders | Allowed |
+| Card | Refused. A card is only allowed when the terminal adapter reports offline support; the manual and Stripe adapters do not. |
+| Gift card | Refused unless the manager sets `offlineGiftCardCapCents` (in `settings.config`, default 0 = not allowed). Up to that cap per sale; checked again on sync. |
+| Store credit, membership credit, loyalty points | Refused: they need a live balance. |
+| Selling a gift card | Refused. |
+
+Products with option groups can be added offline only if their options were loaded
+online earlier on this till (the product detail is saved the first time it is
+fetched). Otherwise the till says the options were not saved and the item cannot be
+added.
+
+## What syncs
+
+- Queued sales are sent oldest first, one at a time, when the browser comes back
+  online, when the server answers again, when the app starts, and once a minute while
+  any are waiting.
+- Every queued sale carries a client key. If a send is repeated (a dropped response, two
+  tabs) the server returns the first order and creates no second one.
+- The server always reprices from current prices. The till's total is only what the
+  cashier was shown. If the repriced total differs, the order stores the difference in
+  `offlinePriceDiffCents` (repriced minus shown, in cents). A manager lists these with
+  `GET /api/orders?offlinePriceDiff=true`. The sale is never silently changed to match.
+- A sale the server refuses stays on the till, marked with the reason, and the header
+  shows "needs review". It is retried on later syncs and never dropped. Reasons include:
+  the signed-in organisation differs from the one that made the sale (409), the
+  subscription is read-only or revoked (403 `SUBSCRIPTION_READ_ONLY` /
+  `SUBSCRIPTION_REVOKED`), a gift card over the offline cap or short of balance, and any
+  other 4xx.
+- No answer, a server error or an expired session stops the pass; the rest wait for the
+  next try.
+
+## What a manager should check
+
+- The header on a till with unsynced sales: "N unsynced sales, M need review".
+- Orders with a non-null `offlinePriceDiffCents`: the customer paid the shown amount, the
+  server priced the sale differently.
+- Sales marked as refused on a till: sign in as the organisation that made them, fix the
+  cause (subscription, gift card balance) and let the till sync again.
+
 ## What does not work yet
 
-- **Selling offline.** Completing a sale needs the server today. Queued offline
-  sales, and re-pricing them on reconnect, arrive in T-42; sync state and the
-  end-of-day gate in T-43.
+- Sync state on the register as a screen, "Sync now", and the end-of-day gate that
+  refuses to close while sales are unsynced arrive in T-43. The queue API for them is
+  `queueCount()`, `syncNow()` and `lastSyncAt()` in `src/lib/offline/saleQueue.ts`.
 - Anything not on the register screen (admin pages, reports).
+- Stock shown on the till is not reduced by queued sales until they sync.
 
 ## Privacy on shared tills
 
 - Saved catalog data is keyed by organisation and user. Another user, or another
   organisation, on the same browser never reads it.
-- It is erased on logout and whenever the signed-in organisation changes.
+- The catalog copy is erased on logout and whenever the signed-in organisation changes.
+  Queued sales are not: an unsynced sale is never lost. Each carries its organisation and
+  is sent only when that organisation is signed in; another organisation's sales stay put.
+- A queued gift card sale holds the card code on the till until it syncs, which is why
+  the cap exists.
 - The service worker never stores `/api/*` responses; only IndexedDB holds data.
 
 ## Deploying
