@@ -16,19 +16,21 @@ import config from '../../config';
 const PASSWORD = 'correct-horse-battery-staple';
 let hash: string;
 
-const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
-const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
-const createAuditLog = vi.fn().mockResolvedValue(undefined);
+// Sign-in reads the identity (T-62b); on SQLite the adapter's identity store holds the counters.
+const recordPasswordFailure = vi.fn();
+const clearPasswordFailures = vi.fn();
 
-// Only the methods this service touches; it never resolves a user itself.
-const adapter = { recordPasswordFailure, resetPasswordFailures, createAuditLog } as never;
+// Only what this service touches; it never resolves an identity itself.
+const adapter = { identityStore: () => ({ recordPasswordFailure, clearPasswordFailures }) } as never;
 
 function account(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'u1',
+    id: 'i1',
     email: 'admin@shop.example',
     passwordHash: hash,
-    status: 'active',
+    mustChangePassword: false,
+    sessionVersion: 0,
+    memberships: [],
     passwordFailedCount: 0,
     passwordLockedUntil: null,
     ...overrides,
@@ -47,7 +49,7 @@ describe('verifyPasswordLogin', () => {
     expect(result.outcome).toBe('ok');
     // Only a clean success clears it. A partial run of failures should not
     // survive a correct sign-in.
-    expect(resetPasswordFailures).toHaveBeenCalledWith('u1');
+    expect(clearPasswordFailures).toHaveBeenCalledWith('i1');
     expect(recordPasswordFailure).not.toHaveBeenCalled();
   });
 
@@ -55,14 +57,10 @@ describe('verifyPasswordLogin', () => {
     const result = await verifyPasswordLogin(adapter, account({ passwordFailedCount: 2 }), 'wrong');
 
     expect(result.outcome).toBe('invalid');
-    expect(recordPasswordFailure).toHaveBeenCalledWith('u1', {
-      failedCount: 3,
-      lockedUntil: null,
-    });
-    expect(createAuditLog).not.toHaveBeenCalled();
+    expect(recordPasswordFailure).toHaveBeenCalledWith('i1', 3, null);
   });
 
-  it('locks on the configured failure, and audits it', async () => {
+  it('locks on the configured failure, and reports when the lock ends', async () => {
     const last = config.security.passwordMaxFailures - 1;
     const before = Date.now();
 
@@ -70,19 +68,14 @@ describe('verifyPasswordLogin', () => {
 
     // Still just "invalid" to the caller: the lockout must not announce itself
     // to somebody guessing.
+    // Still "invalid" to the caller: the lockout must not announce itself to somebody guessing. The route
+    // gets the lock time only to audit it in the org the request is for.
     expect(result.outcome).toBe('invalid');
 
-    const [, payload] = recordPasswordFailure.mock.calls[0];
-    expect(payload.failedCount).toBe(config.security.passwordMaxFailures);
-    expect(payload.lockedUntil).toBeGreaterThanOrEqual(before + config.security.passwordLockoutMs);
-
-    // A lockout is a security event with no authenticated actor, so it is
-    // written straight to the adapter with a null userId — same as the PIN one.
-    expect(createAuditLog).toHaveBeenCalledTimes(1);
-    const entry = createAuditLog.mock.calls[0][0];
-    expect(entry.userId).toBeNull();
-    expect(entry.entityId).toBe('u1');
-    expect(entry.after.reason).toBe('password_lockout');
+    const [, failedCount, lockedUntil] = recordPasswordFailure.mock.calls[0];
+    expect(failedCount).toBe(config.security.passwordMaxFailures);
+    expect(lockedUntil).toBeGreaterThanOrEqual(before + config.security.passwordLockoutMs);
+    expect(result).toEqual({ outcome: 'invalid', lockedUntil });
   });
 
   it('refuses a locked account even with the right password', async () => {
@@ -96,7 +89,7 @@ describe('verifyPasswordLogin', () => {
     // A lockout the correct password walks through protects nothing — a
     // successful guess is precisely what it exists to prevent.
     expect(result).toEqual({ outcome: 'locked', until });
-    expect(resetPasswordFailures).not.toHaveBeenCalled();
+    expect(clearPasswordFailures).not.toHaveBeenCalled();
   });
 
   it('tells a locked account nothing when the password is also wrong', async () => {
@@ -131,20 +124,7 @@ describe('verifyPasswordLogin', () => {
     );
 
     expect(result.outcome).toBe('ok');
-    expect(resetPasswordFailures).toHaveBeenCalledWith('u1');
-  });
-
-  it('treats a Date from the adapter the same as epoch milliseconds', async () => {
-    // Postgres returns a timestamp, SQLite an integer. A service that only
-    // understood one would silently never lock on the other.
-    const until = Date.now() + 60_000;
-    const result = await verifyPasswordLogin(
-      adapter,
-      account({ passwordLockedUntil: new Date(until) }),
-      PASSWORD
-    );
-
-    expect(result).toEqual({ outcome: 'locked', until });
+    expect(clearPasswordFailures).toHaveBeenCalledWith('i1');
   });
 
   it('answers a missing account exactly as a wrong password', async () => {

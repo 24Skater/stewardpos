@@ -26,7 +26,7 @@ export interface AssumedTillSession extends Omit<TillSession, 'user'> {
 export const authApi = {
   login: (body: LoginRequest) => apiClient.post<LoginResponse>('/api/auth/login', body),
   changePassword: (body: { currentPassword: string; newPassword: string }) =>
-    apiClient.post<void>('/api/auth/password', body),
+    apiClient.post<{ token: string; expiresIn: string }>('/api/auth/password', body),
   /** Sets the first administrator's password from the one-time link provisioning mailed. No session. */
   acceptInvite: (body: { token: string; password: string }) => apiClient.post<void>('/api/auth/invite/accept', body),
   logout: () => apiClient.post<void>('/api/auth/logout'),

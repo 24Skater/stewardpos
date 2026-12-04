@@ -44,9 +44,13 @@ vi.mock('../../../services/dbPools', () => ({
 }));
 vi.mock('../../../services/database', () => ({ default: { getAdapter: () => ({}) } }));
 const findInviteByTokenHash = vi.fn();
+const ensureIdentityForUser = vi.fn();
+const setIdentityPassword = vi.fn();
 vi.mock('../../../services/systemDb', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../services/systemDb')>()),
   findInviteByTokenHash,
+  ensureIdentityForUser,
+  setIdentityPassword,
   findOrgIdBySlug: async (_a: unknown, slug: string) => ({ alpha: ORG_A, bravo: ORG_B })[slug] ?? null,
 }));
 
@@ -64,6 +68,8 @@ const accept = (body: Record<string, unknown>, host = hostA) =>
 beforeEach(() => {
   statements.length = 0;
   query.mockClear();
+  ensureIdentityForUser.mockReset().mockResolvedValue('i1');
+  setIdentityPassword.mockReset().mockResolvedValue(undefined);
   spendOpen = false;
   Object.assign(invite, { usedAt: null, expiresAt: new Date(Date.now() + 3_600_000) });
   Object.assign(user, { passwordHash: 'old', mustChange: true });
@@ -83,6 +89,13 @@ describe('POST /api/auth/invite/accept', () => {
     expect(user.passwordHash).toMatch(/^\$2[aby]\$/);
     expect(user.mustChange).toBe(false);
     expect(JSON.stringify(response.body)).not.toContain(GOOD);
+  });
+
+  it('puts the password on the identity too, which is what sign-in reads', async () => {
+    await accept({ token: TOKEN, password: GOOD });
+
+    expect(ensureIdentityForUser).toHaveBeenCalledWith({}, 'u1');
+    expect(setIdentityPassword).toHaveBeenCalledWith({}, 'i1', user.passwordHash);
   });
 
   it('takes the provisioning advisory lock before it spends the invite', async () => {

@@ -24,6 +24,9 @@ const db = vi.hoisted(() => ({
 }));
 
 vi.mock('pg', () => ({ Pool: class {} }));
+// The demo administrator's sign-in identity (T-62b) is not what these tests are about.
+vi.mock('../systemDb', () => ({ ensureIdentityForUser: async () => 'identity-1', setIdentityPassword: async () => undefined }));
+vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 
 vi.mock('better-sqlite3', () => ({
   default: class {

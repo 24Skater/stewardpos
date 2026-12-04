@@ -6,7 +6,7 @@ import {
   mapCustomerDisplay,
   mapRegisterCredential,
 } from '../adapters/db/PostgresAdapter';
-import type { DbRow } from '../adapters/db/types';
+import type { DbRow, IdentityAuthState, LoginIdentity } from '../adapters/db/types';
 import type { DueDelivery } from './webhookDelivery';
 import { systemPoolConfig } from './dbPools';
 import { DEFAULT_ORG_ID } from './orgContext';
@@ -46,12 +46,17 @@ function orgOf(row: DbRow): string {
   return String(orgId);
 }
 
+export type { IdentityAuthState, LoginIdentity };
+
 export interface LoginUser {
   id: string;
   orgId: string;
 }
 
-/** Login is by email alone, and `users.email` is unique across every org. */
+/**
+ * The org of the users row with this email. Only for a session token minted before tokens named their
+ * org; sign-in itself goes through findLoginIdentity. users.email is still unique across orgs until T-62c.
+ */
 export async function findLoginUser(adapter: DatabaseAdapter, email: string): Promise<LoginUser | null> {
   if (!(adapter instanceof PostgresAdapter)) {
     const user = await adapter.getUserByEmail(email);
@@ -59,6 +64,140 @@ export async function findLoginUser(adapter: DatabaseAdapter, email: string): Pr
   }
   const [user] = await rows('SELECT id, org_id FROM users WHERE email = $1', [email]);
   return user ? { id: String(user.id), orgId: orgOf(user) } : null;
+}
+
+const epochMs = (value: unknown): number | null => (value == null ? null : new Date(value as string).getTime());
+
+/**
+ * Login is by email alone: the identity holding that address (case-insensitively) with the active users
+ * rows linked to it, one per org (T-62b). Credentials live here, not on users.
+ */
+export async function findLoginIdentity(adapter: DatabaseAdapter, email: string): Promise<LoginIdentity | null> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().findLoginIdentity(email);
+  const [i] = await rows(
+    `SELECT i.*, COALESCE(json_agg(json_build_object('orgId', u.org_id, 'userId', u.id)) FILTER (WHERE u.id IS NOT NULL), '[]') AS memberships
+       FROM identities i LEFT JOIN users u ON u.identity_id = i.id AND u.status = 'active'
+      WHERE lower(i.email) = lower($1) GROUP BY i.id`,
+    [email]
+  );
+  if (!i) return null;
+  return {
+    id: String(i.id),
+    email: String(i.email),
+    passwordHash: String(i.password_hash),
+    passwordFailedCount: Number(i.password_failed_count),
+    passwordLockedUntil: epochMs(i.password_locked_until),
+    mustChangePassword: i.must_change_password === true,
+    sessionVersion: Number(i.session_version),
+    memberships: (i.memberships as { orgId: string; userId: string }[]).map((m) => ({ orgId: String(m.orgId), userId: String(m.userId) })),
+  };
+}
+
+/** One failed password. A lock (`lockedUntil` set) also ends the identity's sessions, in every org. */
+export async function recordIdentityPasswordFailure(
+  adapter: DatabaseAdapter,
+  identityId: string,
+  failure: { failedCount: number; lockedUntil: number | null }
+): Promise<void> {
+  if (!(adapter instanceof PostgresAdapter)) {
+    return adapter.identityStore().recordPasswordFailure(identityId, failure.failedCount, failure.lockedUntil);
+  }
+  await rows(
+    'UPDATE identities SET password_failed_count = $2, password_locked_until = $3, session_version = session_version + $4::int WHERE id = $1',
+    [identityId, failure.failedCount, failure.lockedUntil == null ? null : new Date(failure.lockedUntil), failure.lockedUntil == null ? 0 : 1]
+  );
+}
+
+/** A good sign-in, or an admin unlock: counter and lock cleared. Sessions are untouched. */
+export async function clearIdentityPasswordFailures(adapter: DatabaseAdapter, identityId: string): Promise<void> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().clearPasswordFailures(identityId);
+  await rows('UPDATE identities SET password_failed_count = 0, password_locked_until = NULL WHERE id = $1', [identityId]);
+}
+
+/** A new password, for every org at once. Clears the lock and the forced change; ends every older session. */
+export async function setIdentityPassword(adapter: DatabaseAdapter, identityId: string, passwordHash: string): Promise<void> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().setPassword(identityId, passwordHash);
+  await rows(
+    `UPDATE identities SET password_hash = $2, password_failed_count = 0, password_locked_until = NULL,
+       must_change_password = false, session_version = session_version + 1 WHERE id = $1`,
+    [identityId, passwordHash]
+  );
+}
+
+/** The one indexed read every authenticated request makes: the session version and the forced-change flag. */
+export async function getIdentityAuthState(adapter: DatabaseAdapter, identityId: string): Promise<IdentityAuthState | null> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().authState(identityId);
+  const [i] = await rows('SELECT session_version, must_change_password FROM identities WHERE id = $1', [identityId]);
+  return i ? { sessionVersion: Number(i.session_version), mustChangePassword: i.must_change_password === true } : null;
+}
+
+/** Whether the identity has a users row (active or not) in an org other than `orgId`. SQLite has one org. */
+export async function identityHasOtherOrgs(adapter: DatabaseAdapter, identityId: string, orgId: string): Promise<boolean> {
+  if (!(adapter instanceof PostgresAdapter)) return false;
+  return (await rows('SELECT 1 FROM users WHERE identity_id = $1 AND org_id <> $2 LIMIT 1', [identityId, orgId])).length > 0;
+}
+
+/** Password lock expiry (epoch ms) per identity, for the admin user list. */
+export async function listIdentityLockouts(adapter: DatabaseAdapter, identityIds: string[]): Promise<Map<string, number | null>> {
+  if (identityIds.length === 0) return new Map();
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().lockouts(identityIds);
+  const found = await rows('SELECT id, password_locked_until FROM identities WHERE id = ANY($1::uuid[])', [identityIds]);
+  return new Map(found.map((r) => [String(r.id), epochMs(r.password_locked_until)]));
+}
+
+/**
+ * Links a freshly created users row to an identity made from its own credentials, and returns the
+ * identity id. Null when the address is already taken by another person's identity (an identity that
+ * some other row links to, even one differing only by case): the caller must discard its row. An
+ * identity nobody links to any more (its person was deleted) is taken over, reset to the new row's
+ * credentials; nobody could sign in to it. A row that is already linked just returns its identity.
+ */
+export async function ensureIdentityForUser(adapter: DatabaseAdapter, userId: string): Promise<string | null> {
+  if (!(adapter instanceof PostgresAdapter)) return adapter.identityStore().ensureForUser(userId);
+  const client = await systemPool().connect();
+  try {
+    await client.query('BEGIN');
+    const [u] = (await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId])).rows as DbRow[];
+    if (!u) throw new Error('No such user to link');
+    if (u.identity_id) {
+      await client.query('COMMIT');
+      return String(u.identity_id);
+    }
+    const [taken] = (await client.query('SELECT id FROM identities WHERE lower(email) = lower($1) FOR UPDATE', [u.email])).rows as DbRow[];
+    const linked = taken && (await client.query('SELECT 1 FROM users WHERE identity_id = $1', [taken.id])).rows.length > 0;
+    if (linked) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const values = [u.email, u.password_hash, u.password_failed_count, u.password_locked_until, u.must_change_password];
+    const identityId = String(
+      taken
+        ? (
+            await client.query(
+              `UPDATE identities SET email = $1, password_hash = $2, password_failed_count = $3, password_locked_until = $4,
+                 must_change_password = $5, session_version = session_version + 1 WHERE id = $6 RETURNING id`,
+              [...values, taken.id]
+            )
+          ).rows[0].id
+        : (
+            await client.query(
+              `INSERT INTO identities (email, password_hash, password_failed_count, password_locked_until, must_change_password)
+               VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+              values
+            )
+          ).rows[0].id
+    );
+    await client.query('UPDATE users SET identity_id = $1 WHERE id = $2', [identityId, userId]);
+    await client.query('COMMIT');
+    return identityId;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    // Two creations racing on one address: the loser of identities_email is simply "taken".
+    if ((error as { code?: string }).code === '23505') return null;
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 /** The active key with this prefix, as `getApiKeyByPrefix` returns it, plus its `orgId`. */

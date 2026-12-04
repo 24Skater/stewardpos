@@ -8,11 +8,30 @@ cashier PIN (see [register-management.md](./register-management.md)).
 
 - **Add User** takes a name, email, starting password and one or more roles.
   The password must pass the same policy the sign-in screen enforces.
-- **Edit** changes name, email, roles or password (leave the password blank to
+- **Edit** changes name, roles or password (leave the password blank to
   keep it), and whether the person may approve manager overrides at the till.
+  The sign-in email cannot be changed here: it belongs to the person's sign-in
+  identity.
 - **Deactivate** stops a user signing in from their next request onward. Their
   sales, shifts and audit history stay attached to them; **Reactivate** undoes it.
 - New users appear in **Cashier PINs** below, where they can be given a PIN.
+
+### Sign-in identity, passwords and lockout
+
+Each person's password, failed-attempt counter, lock and forced-change flag live
+on a **sign-in identity** (T-62b, `docs/plans/T-62-MULTI-ORG-DESIGN.md`), not on
+the per-organization user row. Today every identity has one user row, so
+nothing looks different, with these effects:
+
+- Five wrong passwords lock the identity for 15 minutes. **Unlock** (Cashier
+  PINs screen) clears it, but only for a person who has a user row in no other
+  organization; otherwise the lock clears on its own.
+- Setting someone's password from **Edit** follows the same rule: an admin
+  cannot set the password of a person who also works in another organization.
+- A password change, an admin reset or a lockout ends every older session of
+  that person, in every organization, at their next request. Changing your own
+  password signs you in again with a fresh session. Till (PIN) sessions are
+  not affected.
 
 ### Lockout protection
 

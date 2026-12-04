@@ -376,3 +376,22 @@ export interface PickupPaymentInput {
 export function mapOrderItemModifierRow(r: DbRow): OrderItemModifier {
   return { optionId: r.option_id ?? null, name: r.name, priceDelta: centsToDollars(r.price_delta_cents) };
 }
+
+/** A sign-in identity with the active users rows linked to it, one per org (T-62b). */
+export interface LoginIdentity {
+  id: string;
+  email: string;
+  passwordHash: string;
+  passwordFailedCount: number;
+  /** Epoch milliseconds, or null. */
+  passwordLockedUntil: number | null;
+  mustChangePassword: boolean;
+  sessionVersion: number;
+  memberships: { orgId: string; userId: string }[];
+}
+
+/** What every authenticated request needs from the identity behind it. */
+export interface IdentityAuthState {
+  sessionVersion: number;
+  mustChangePassword: boolean;
+}

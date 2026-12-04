@@ -304,6 +304,7 @@ router.post(
         registerId,
         maxAgeSeconds: TILL_SESSION_MAX_AGE,
         assumed: true,
+        sessionVersion: admin.sessionVersion,
       });
 
       res.status(201).json({

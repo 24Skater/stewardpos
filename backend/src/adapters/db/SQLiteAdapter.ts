@@ -81,6 +81,7 @@ import {
   type Vendor,
 } from './purchaseOrders';
 import Database from 'better-sqlite3';
+import { SqliteIdentities } from './sqliteIdentities';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -574,6 +575,7 @@ function mapUserPin(row: DbRow): DbRow {
     name: row.name,
     status: row.status,
     orgId: row.org_id ?? DEFAULT_ORG_ID,
+    identityId: row.identity_id ?? null,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : Number(row.pin_set_at),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -692,6 +694,11 @@ export class SQLiteAdapter {
     logger.info('SQLite adapter initialized');
   }
 
+  /** Sign-in identities (T-62b); reached through services/systemDb.ts, as Postgres's are. */
+  identityStore(): SqliteIdentities {
+    return new SqliteIdentities(this.db);
+  }
+
   async testConnection(): Promise<boolean> {
     try {
       this.db.prepare('SELECT 1 as test').get();
@@ -754,6 +761,7 @@ export class SQLiteAdapter {
         // default. See that migration for why nothing is lost by it - every
         // org-scoped query reads through `COALESCE(org_id, <default>)`.
         orgId: user.org_id ?? DEFAULT_ORG_ID,
+        identityId: user.identity_id ?? null,
         // Lockout state (migration 025). Already epoch milliseconds here,
         // where Postgres stores a timestamp and converts on the way out.
         passwordFailedCount: Number(user.password_failed_count ?? 0),
@@ -4022,6 +4030,7 @@ export class SQLiteAdapter {
           email: u.email,
           name: u.name,
           status: u.status,
+          identityId: u.identity_id ?? null,
           roleIds: roleIds.map((r: Record<string, unknown>) => r.role_id as string),
           roles,
           pinSetAt: u.pin_set_at == null ? null : Number(u.pin_set_at),
