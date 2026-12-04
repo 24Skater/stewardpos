@@ -10,8 +10,12 @@ const sendEmail = vi.fn();
 vi.mock('../../../../services/email', () => ({ sendEmail }));
 
 // Wrong-password cases here share the sign-in limiter's per-address budget; the limiter itself is tested elsewhere.
-const savedLoginLimit = process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
-process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = '100';
+// Hoisted: the harness import above loads config before any code in this file would run.
+const savedLoginLimit = vi.hoisted(() => {
+  const saved = process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
+  process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = '100';
+  return saved;
+});
 
 const { default: config } = await import('../../../../config');
 const { default: app } = await import('../../../../app');
