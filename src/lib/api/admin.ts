@@ -12,7 +12,8 @@ import type {
 export interface CreateUserRequest {
   name: string;
   email: string;
-  password: string;
+  /** Omitted on hosted installs, which invite instead. */
+  password?: string;
   roleIds: string[];
   status?: 'active' | 'inactive';
 }
@@ -144,7 +145,7 @@ export interface AuditQuery {
 export const adminApi = {
   users: {
     list: () => apiClient.get<User[]>('/api/admin/users'),
-    create: (body: CreateUserRequest) => apiClient.post<User>('/api/admin/users', body),
+    create: (body: CreateUserRequest) => apiClient.post<User & { inviteSent?: boolean }>('/api/admin/users', body),
     update: (id: string, body: UpdateUserRequest) =>
       apiClient.put<User>(`/api/admin/users/${id}`, body),
     remove: (id: string) => apiClient.delete<void>(`/api/admin/users/${id}`),

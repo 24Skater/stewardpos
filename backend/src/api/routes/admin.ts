@@ -157,7 +157,8 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
         throw error;
       });
       await audit(req, { action: 'create', entity: 'user', entityId: String(invited.id), after: { ...invited, invited: true } });
-      res.status(201).json({ success: true, data: invited, inviteSent });
+      // inviteSent is in data too: the web client hands callers only `data`.
+      res.status(201).json({ success: true, data: { ...invited, inviteSent }, inviteSent });
       return;
     }
     if (!userData.password) throw new ValidationError('Password is required');

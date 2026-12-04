@@ -4,8 +4,9 @@ import UserManager from '../UserManager';
 import type { Role, User } from '@/lib/api';
 
 const api = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), resendInvite: vi.fn() }));
+const mailStatus = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/api', () => ({ adminApi: { users: api } }));
+vi.mock('@/lib/api', () => ({ adminApi: { users: api, mail: { status: mailStatus } } }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast }) }));
 
 const roles = [
@@ -24,6 +25,7 @@ beforeEach(() => {
   api.update.mockReset().mockResolvedValue({});
   api.resendInvite.mockReset();
   toast.mockReset();
+  mailStatus.mockReset().mockResolvedValue({ hosted: false, addons: { email: false, sms: false } });
 });
 
 describe('UserManager', () => {
@@ -130,5 +132,66 @@ describe('UserManager', () => {
 
       await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Could not send invitation', description: 'This person has already accepted their invitation.' })));
     });
+  });
+});
+
+describe('UserManager add user, hosted', () => {
+  const fillAndSubmit = async () => {
+    renderManager();
+    await screen.findByText('ann@example.com');
+    await vi.waitFor(() => expect(mailStatus).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /add user/i }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Bo' } });
+    fireEvent.change(within(dialog).getByLabelText('Email'), { target: { value: 'bo@example.com' } });
+    fireEvent.click(within(dialog).getByLabelText('Cashier'));
+    return dialog;
+  };
+
+  beforeEach(() => {
+    mailStatus.mockResolvedValue({ hosted: true, addons: { email: false, sms: false } });
+  });
+
+  it('has no password field, says Send invite, and sends no password', async () => {
+    api.create.mockResolvedValue({ id: 'u3', inviteSent: true });
+    const dialog = await fillAndSubmit();
+    expect(within(dialog).queryByLabelText('Password')).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send invite' }));
+
+    await vi.waitFor(() => expect(api.create).toHaveBeenCalled());
+    expect(api.create).toHaveBeenCalledWith({ name: 'Bo', email: 'bo@example.com', roleIds: ['r-cash'] });
+    expect(toast).toHaveBeenCalledWith({ title: 'Invite sent to bo@example.com' });
+  });
+
+  it('keeps a message on screen until dismissed when the invite email did not send', async () => {
+    api.create.mockResolvedValue({ id: 'u3', inviteSent: false });
+    const dialog = await fillAndSubmit();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send invite' }));
+
+    const alert = await screen.findByText(/Bo was added, but the invite email did not send\. Use Resend invite in the list to try again\./);
+    expect(toast).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(alert).not.toBeInTheDocument();
+  });
+});
+
+describe('UserManager add user, standalone', () => {
+  it('requires a password and keeps the existing success message', async () => {
+    api.create.mockResolvedValue({ id: 'u3' });
+    renderManager();
+    await screen.findByText('ann@example.com');
+    await vi.waitFor(() => expect(mailStatus).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: /add user/i }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Bo' } });
+    fireEvent.change(within(dialog).getByLabelText('Email'), { target: { value: 'bo@example.com' } });
+    fireEvent.click(within(dialog).getByLabelText('Cashier'));
+    const submit = within(dialog).getByRole('button', { name: 'Add User' });
+    expect(submit).toBeDisabled();
+
+    fireEvent.change(within(dialog).getByLabelText('Password'), { target: { value: 'Str0ng-pass!' } });
+    fireEvent.click(submit);
+
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith({ title: 'User added' }));
   });
 });

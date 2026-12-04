@@ -139,7 +139,7 @@ describe('POST /api/admin/users on a hosted org', () => {
     const res = await request(app).post('/api/admin/users').set(auth()).send(NEW);
 
     expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({ success: true, data: { id: 'u9' }, inviteSent: true });
+    expect(res.body).toMatchObject({ success: true, data: { id: 'u9', inviteSent: true }, inviteSent: true });
     const created = createUser.mock.calls[0][0];
     expect(created.email).toBe('cashier@example.com');
     expect(created.passwordHash).toMatch(/^\$2[aby]\$/);
@@ -160,6 +160,7 @@ describe('POST /api/admin/users on a hosted org', () => {
     const res = await request(app).post('/api/admin/users').set(auth()).send(NEW);
 
     expect(res.status).toBe(201);
+    expect(res.body.data.inviteSent).toBe(false);
     expect(Object.keys(res.body).sort()).toEqual(['data', 'inviteSent', 'success']);
   });
 
