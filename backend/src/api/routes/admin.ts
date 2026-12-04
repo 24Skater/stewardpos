@@ -2,7 +2,7 @@ import { tipConfigSchema } from '../../services/tips';
 import { currentOrgId } from '../../services/orgContext';
 import { openPriceConfigSchema } from '../../services/openPrice';
 import { timeClockConfigSchema } from '../../services/timeClock';
-import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
+import { giftCardConfigSchema, giftCardPresetsSchema, offlineGiftCardCapSchema } from '../../services/giftCards';
 import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
@@ -602,6 +602,9 @@ const updateSettingsSchema = z.object({
     })
     .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
       message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
+    })
+    .refine((config) => offlineGiftCardCapSchema.safeParse(config ?? {}).success, {
+      message: 'offlineGiftCardCapCents must be a whole number of cents from 0 to 1000000',
     })
     .refine((config) => timeClockConfigSchema.safeParse(config ?? {}).success, {
       message: 'overtimeHoursPerWeek must be a positive number of hours (or null) and timeClockMaxShiftHours a whole number from 1 to 48',

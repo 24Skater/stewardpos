@@ -348,6 +348,9 @@ export interface Order {
   pickupCode?: string | null;
   /** False for an inbound order the customer pays for at pickup. */
   paid?: boolean;
+  /** Set on a sale rung up offline: repriced total minus the total the cashier saw, in cents. Null when equal. */
+  offlinePriceDiffCents?: number | null;
+  offlineCreatedAt?: number | null;
   priceMismatch?: boolean;
   /**
    * Cards sold in this sale. `code` is present only on the create response and only once: show it,
@@ -514,6 +517,14 @@ export interface CreateOrderRequest {
    * the money taken.
    */
   attemptId?: string;
+  /** Queued offline sale: the till's client UUID. A replay returns the first order. */
+  idempotencyKey?: string;
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt?: number;
+  /** The total the cashier saw, in cents. The server reprices; this only lets it flag a difference. */
+  shownTotalCents?: number;
+  /** The org the till queued the sale under; the server refuses a mismatch with 409. */
+  orgId?: string;
 }
 
 // ===== Customers =====
@@ -716,6 +727,8 @@ export interface StoreConfig {
   tipCustomCap?: { type: 'percent'; bps: number } | { type: 'fixed'; cents: number } | { type: 'none' };
   /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
   giftCardPresetsCents?: number[];
+  /** Most a gift card may cover on a sale rung up offline, in cents; 0 or absent means none. */
+  offlineGiftCardCapCents?: number;
   /** Store-wide bounds for open prices, in cents, when a product sets none. */
   openPriceMinCents?: number;
   openPriceMaxCents?: number;

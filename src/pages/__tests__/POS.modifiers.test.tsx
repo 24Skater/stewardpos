@@ -217,3 +217,21 @@ describe('modifiers on the register', () => {
     expect(screen.queryByRole('button', { name: /^Remove Scone/ })).not.toBeInTheDocument();
   });
 });
+
+describe('modifiers with no connection', () => {
+  it('says the options are not saved when the product cannot be loaded offline', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    getProduct.mockRejectedValue(new TypeError('Failed to fetch'));
+    renderRegister();
+
+    fireEvent.click(await tile('Latte'));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Could not load options', description: expect.stringMatching(/offline/) })
+      )
+    );
+    expect(screen.queryByRole('button', { name: /^Remove Latte/ })).not.toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+});

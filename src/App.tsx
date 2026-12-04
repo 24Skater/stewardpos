@@ -11,6 +11,7 @@ import RequireAuth from "@/components/RequireAuth";
 import RequireTill from "@/components/RequireTill";
 import { Suspense, lazy } from "react";
 import { Loader2 } from "lucide-react";
+import { useSaleQueueSync } from "@/hooks/useSaleQueue";
 
 /**
  * The register is eager; everything else is split out.
@@ -76,6 +77,12 @@ const RouteFallback = () => (
   </div>
 );
 
+/** Sends sales queued while offline; renders nothing. */
+const SaleQueueSync = () => {
+  useSaleQueueSync();
+  return null;
+};
+
 const App = () => (
   <ErrorBoundary>
     <QueryClientProvider client={queryClient}>
@@ -83,6 +90,7 @@ const App = () => (
         <TooltipProvider>
           {/* Applies the store's brand colour and favicon to every screen. */}
           <StoreBranding />
+          <SaleQueueSync />
           <Toaster />
           <Sonner />
           <BrowserRouter>

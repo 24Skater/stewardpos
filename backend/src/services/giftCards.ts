@@ -40,6 +40,11 @@ export const giftCardPresetsSchema = z.object({
   giftCardPresetsCents: z.array(z.number().int().min(1).max(GIFT_CARD_MAX_CENTS)).max(8).optional(),
 });
 
+/** Store setting: most a gift card may cover on one sale rung up offline, in cents; 0 or absent means none. */
+export const offlineGiftCardCapSchema = z.object({
+  offlineGiftCardCapCents: z.number().int().min(0).max(GIFT_CARD_MAX_CENTS).optional(),
+});
+
 const amountSchema = z.number().int().min(1).max(GIFT_CARD_MAX_CENTS);
 
 /** Luhn mod N over the alphabet; `firstFactor` is 2 when computing a check character, 1 when validating one. */
