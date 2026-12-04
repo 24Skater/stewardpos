@@ -84,7 +84,7 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-59 | Harden customer data in outbound webhooks | sonnet | M | T-35 | Y |
 | T-60 | Card payment at pickup | sonnet | M | T-34 | Y |
 | T-61 | Cancel and refund pickup orders | sonnet | M | T-34, T-60 | Y |
-| T-62 | One person, several organizations (design first) | opus, sonnet | L | T-56 | Y |
+| T-62 | One person, several organizations (design first: [design](./T-62-MULTI-ORG-DESIGN.md)) | opus, sonnet | L | T-56 | Y |
 | T-63 | Portfolio dashboard across organizations | sonnet | M | T-62 | Y |
 | T-64 | Card on file form for memberships | sonnet | M | T-38 | Y |
 | T-65 | Membership credit at the register | sonnet | S | T-37 | Y |
@@ -133,7 +133,7 @@ Tip pooling and payout; live Xero and QuickBooks Desktop sync (file imports are 
 9. `order.created` keeps the customer's email, phone and card fields, hardened: card brand and last 4 only, a per-endpoint contact-data switch, https for contact data when hosted, signed with a timestamp, no payloads in logs (T-59).
 10. Card payment at pickup is allowed (T-60).
 11. Pickup cancel and refund is its own task (T-61).
-12. One person may belong to several organizations (a volunteer who helps plant churches), switch between them, and see them together on a portfolio dashboard, then click in to manage each one (T-62, T-63). This lifts the T-56 "email is global" limit.
+12. One person may belong to several organizations (a volunteer who helps plant churches), switch between them, and see them together on a portfolio dashboard, then click in to manage each one (T-62, T-63). This lifts the T-56 "email is global" limit. Design, awaiting approval: [T-62-MULTI-ORG-DESIGN.md](./T-62-MULTI-ORG-DESIGN.md).
 13. Memberships get a Stripe card form in the app (T-64).
 14. The register gets a membership credit button (T-65).
 15. Returns give back free-item usage and membership credit (T-66).
