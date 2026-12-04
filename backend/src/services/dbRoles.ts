@@ -1,4 +1,6 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+
+type Db = Pool | PoolClient;
 import { ROLE_NAME } from '../config/dbRoles';
 import { scramSha256Verifier } from './scram';
 
@@ -16,7 +18,7 @@ export interface RolePlan {
 }
 
 /** `format('%I'/'%L')` runs server-side, so identifiers and literals are quoted by Postgres itself. */
-async function run(pool: Pool, template: string, ...args: string[]): Promise<void> {
+async function run(pool: Db, template: string, ...args: string[]): Promise<void> {
   const { rows } = await pool.query<{ sql: string }>('SELECT format($1, VARIADIC $2::text[]) AS sql', [template, args]);
   await pool.query(rows[0].sql);
 }
@@ -26,7 +28,7 @@ async function run(pool: Pool, template: string, ...args: string[]): Promise<voi
  * the owner) or owns objects would carry privileges the grants below do not account for, so refuse
  * rather than quietly adopt it. Typical cause: DB_USER pointed at an existing, more privileged role.
  */
-export async function assertPowerless(pool: Pool, names: string[]): Promise<void> {
+export async function assertPowerless(pool: Db, names: string[]): Promise<void> {
   const { rows } = await pool.query<{ role: string; why: string }>(
     `SELECT r.rolname AS role, 'is a member of ' || g.rolname AS why
        FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member JOIN pg_roles g ON g.oid = m.roleid
@@ -50,7 +52,7 @@ export async function assertPowerless(pool: Pool, names: string[]): Promise<void
   }
 }
 
-async function upsertRole(pool: Pool, role: RoleSpec): Promise<void> {
+async function upsertRole(pool: Db, role: RoleSpec): Promise<void> {
   if (!ROLE_NAME.test(role.name)) throw new Error(`Invalid database role name "${role.name}"`);
   if (!role.password) throw new Error(`No password given for database role "${role.name}"`);
 
@@ -66,7 +68,7 @@ async function upsertRole(pool: Pool, role: RoleSpec): Promise<void> {
   );
 }
 
-async function grantTo(pool: Pool, database: string, owner: string, role: string): Promise<void> {
+async function grantTo(pool: Db, database: string, owner: string, role: string): Promise<void> {
   await run(pool, 'GRANT CONNECT ON DATABASE %I TO %I', database, role);
   await run(pool, 'GRANT USAGE ON SCHEMA public TO %I', role);
   await run(pool, 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', role);
@@ -82,6 +84,22 @@ async function grantTo(pool: Pool, database: string, owner: string, role: string
  * migrate so tables added by a migration are covered. Must be called on an owner connection.
  */
 export async function provisionRoles(pool: Pool, plan: RolePlan): Promise<void> {
+  // One transaction: the blanket grant below and the SYSTEM_ONLY_TABLES revoke land together, so the
+  // app role never holds a privilege on those tables, even for a moment or after a failure in between.
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await provisionIn(client, plan);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function provisionIn(pool: PoolClient, plan: RolePlan): Promise<void> {
   await assertPowerless(pool, [plan.app.name, plan.system.name]);
 
   // Before PostgreSQL 15 every role could create tables in `public` through PUBLIC; close that so the

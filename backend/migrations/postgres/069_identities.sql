@@ -33,9 +33,37 @@ CREATE TABLE identities (
 );
 CREATE UNIQUE INDEX identities_email ON identities (lower(email));
 
+-- Default privileges have just granted the app and system roles DML here. Take every grant back at
+-- once, in this transaction, so the app role never holds one, not even until the migrator's REVOKE;
+-- provisionRoles re-grants the system role.
+DO $$
+DECLARE g TEXT;
+BEGIN
+  FOR g IN SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END
+             FROM pg_class c, aclexplode(c.relacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
+            WHERE c.oid = 'identities'::regclass AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON identities FROM %s', g);
+  END LOOP;
+END $$;
+
 ALTER TABLE users ADD COLUMN identity_id UUID REFERENCES identities(id);
 ALTER TABLE users ADD CONSTRAINT users_org_identity UNIQUE (org_id, identity_id);
 CREATE INDEX idx_users_identity ON users (identity_id);
+
+-- Linking a users row to an identity is the system path's job (T-62b, T-62c). The app role could
+-- otherwise point a row at any identity, since foreign keys check with the owner's rights.
+CREATE FUNCTION users_identity_link_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.identity_id IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.identity_id IS DISTINCT FROM OLD.identity_id)
+     AND NOT (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    RAISE EXCEPTION 'users.identity_id is set only through the system path' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER users_identity_link_guard BEFORE INSERT OR UPDATE OF identity_id ON users
+  FOR EACH ROW EXECUTE FUNCTION users_identity_link_guard();
 
 -- One identity per existing user: users.email is globally unique today, so nothing merges. The owner
 -- role runs this and bypasses RLS, so it sees every org.

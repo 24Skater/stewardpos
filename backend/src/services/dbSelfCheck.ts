@@ -36,7 +36,8 @@ export async function assertAppRoleIsSafe(): Promise<void> {
     const { rows: reachable } = await pool.query<{ name: string }>(
       `SELECT t AS name FROM unnest($1::text[]) t
         WHERE to_regclass('public.' || t) IS NOT NULL
-          AND has_table_privilege('public.' || t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')`,
+          AND (has_table_privilege('public.' || t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+               OR has_any_column_privilege('public.' || t, 'SELECT, INSERT, UPDATE, REFERENCES'))`,
       [SYSTEM_ONLY_TABLES]
     );
     if (reachable.length > 0) {

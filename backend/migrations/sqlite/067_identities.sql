@@ -1,6 +1,8 @@
 -- Counterpart to the Postgres migration of the same purpose (069): one sign-in identity per person.
 -- SQLite holds one org, so every identity has exactly one users row. A case-only email collision fails
--- on identities_email here; the Postgres migration names the rows.
+-- on identities_email here; the Postgres migration names the rows. One transaction, so a failure
+-- leaves nothing behind and the migration can simply be run again.
+BEGIN;
 CREATE TABLE identities (
   id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
   email TEXT NOT NULL,
@@ -24,3 +26,4 @@ UPDATE users SET identity_id = (SELECT i.id FROM identities i WHERE i.email = us
  WHERE identity_id IS NULL;
 
 INSERT INTO schema_migrations (version, name) VALUES (67, '067_identities');
+COMMIT;

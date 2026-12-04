@@ -206,6 +206,20 @@ describe('what the app role cannot do', () => {
     }
     await tryAll();
   }, 60_000);
+
+  it('cannot link a users row to an identity: only the system path may (T-62a)', async () => {
+    const client = await app.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT set_config('app.org_id', '00000000-0000-0000-0000-000000000001', true)`);
+      await expect(
+        client.query(`INSERT INTO users (email, password_hash, name, identity_id) VALUES ('t62a@x.test', 'h', 'n', gen_random_uuid())`)
+      ).rejects.toThrow(/set only through the system path/);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
 });
 
 describe('the startup self-check', () => {
@@ -291,12 +305,16 @@ describe('the startup self-check', () => {
     await expect(check()).resolves.toBeUndefined();
   });
 
-  it('refuses an app role that holds any privilege on identities (T-62a)', async () => {
-    await h.query(`GRANT SELECT ON identities TO ${appUser}`);
+  it.each([
+    ['a table grant', `GRANT SELECT ON identities TO ${appUser}`, `REVOKE ALL ON identities FROM ${appUser}`],
+    ['a column grant', `GRANT SELECT (email) ON identities TO ${appUser}`, `REVOKE ALL ON identities FROM ${appUser}`],
+    ['a grant to PUBLIC', 'GRANT SELECT ON identities TO PUBLIC', 'REVOKE ALL ON identities FROM PUBLIC'],
+  ])('refuses an app role that reaches identities through %s (T-62a)', async (_label, grant, revoke) => {
+    await h.query(grant);
     try {
       await expect(check()).rejects.toThrow(/privileges on identities, which only the system role may reach/);
     } finally {
-      await h.query(`REVOKE ALL ON identities FROM ${appUser}`);
+      await h.query(revoke);
     }
     await expect(check()).resolves.toBeUndefined();
   });
