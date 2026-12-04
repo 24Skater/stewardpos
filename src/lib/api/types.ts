@@ -288,6 +288,8 @@ export interface OrderItem {
   lineTotal: number;
   notes?: string;
   modifiers?: OrderItemModifier[];
+  /** 'donation' on a donation line, which has no product; absent on lines from before donations. */
+  kind?: 'item' | 'donation';
 }
 
 export interface OrderTaxLine {
@@ -306,6 +308,8 @@ export interface TaxExemption {
 export interface Order {
   id: string;
   createdAt: number;
+  /** Includes any donation; `donationCents` is the part of it that is a gift. */
+  donationCents?: number;
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -392,6 +396,8 @@ export interface QuoteCartRequest {
   tip?: TipRequest;
   /** Gift cards to sell: an amount, never a price. */
   giftCards?: GiftCardSale[];
+  /** A donation: an amount only. One per sale; the server checks it against the store's cap. */
+  donation?: DonationSale;
   /** The customer and the points to spend; the server says what they are worth. */
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */
@@ -399,6 +405,10 @@ export interface QuoteCartRequest {
 }
 
 /** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
+export interface DonationSale {
+  amountCents: number;
+}
+
 export interface GiftCardSale {
   amountCents: number;
 }
@@ -492,6 +502,8 @@ export interface CreateOrderRequest {
   taxExemption?: TaxExemption;
   /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
   giftCards?: GiftCardSale[];
+  /** A donation: an amount only; never taxed or discounted, and the server checks it. */
+  donation?: DonationSale;
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */
   customerId?: string;
@@ -729,6 +741,11 @@ export interface StoreConfig {
   tipCustomCap?: { type: 'percent'; bps: number } | { type: 'fixed'; cents: number } | { type: 'none' };
   /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
   giftCardPresetsCents?: number[];
+  /** Donation: one-tap amounts and the most one may be, in cents; the receipt label and an optional note. Needs `features.donations`. */
+  donationPresetsCents?: number[];
+  donationMaxCents?: number;
+  donationLabel?: string;
+  donationReceiptNote?: string | null;
   /** Most a gift card may cover on a sale rung up offline, in cents; 0 or absent means none. */
   offlineGiftCardCapCents?: number;
   /** Store-wide bounds for open prices, in cents, when a product sets none. */

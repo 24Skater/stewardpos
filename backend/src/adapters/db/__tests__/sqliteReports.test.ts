@@ -87,7 +87,7 @@ describeSqlite('register reports on SQLite', () => {
     expect(await h.adapter.getSalesByDay(RANGE, filter)).toEqual([{ date: '2001-01-11', orderCount: 1, gross: 5.05, net: 5.05 }]);
     expect(await h.adapter.getTopProducts(RANGE, 5, filter)).toEqual([{ productId: ids.product, name: 'Beans', quantity: 1, revenue: 5.05 }]);
     expect(await h.adapter.getPaymentMix(RANGE, filter)).toEqual([{ method: 'cash', count: 1, amount: 5.05 }]);
-    expect(await h.adapter.getReturnsTotals(RANGE, filter)).toEqual({ returnCount: 0, refunded: 0, pendingCount: 0, pendingAmount: 0 });
+    expect(await h.adapter.getReturnsTotals(RANGE, filter)).toEqual({ returnCount: 0, refunded: 0, pendingCount: 0, pendingAmount: 0, donationRefunded: 0 });
     expect(await h.adapter.getReturnsByReason(RANGE, filter)).toEqual([]);
   });
 
@@ -164,7 +164,7 @@ describeSqlite('register reports on SQLite', () => {
     const rows = [await ret('damaged', 'completed', 4), await ret(undefined, 'completed', 1.5), await ret('damaged', 'pending', 2)];
     for (const r of rows) backdate(h.db, 'returns', String(r.id), at('2001-01-21T12:00:00.000Z'));
 
-    expect(await h.adapter.getReturnsTotals(RANGE)).toEqual({ returnCount: 2, refunded: 5.5, pendingCount: 1, pendingAmount: 2 });
+    expect(await h.adapter.getReturnsTotals(RANGE)).toEqual({ returnCount: 2, refunded: 5.5, pendingCount: 1, pendingAmount: 2, donationRefunded: 0 });
     expect(await h.adapter.getReturnsByReason(RANGE)).toEqual([
       { reasonCode: 'damaged', returnCount: 1, refunded: 4 },
       { reasonCode: 'unspecified', returnCount: 1, refunded: 1.5 },

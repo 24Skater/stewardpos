@@ -22,6 +22,7 @@ import {
   NOTES_MAX,
 } from '../../services/cartPricing';
 import { giftCardShare } from '../../services/giftCards';
+import { donationRequestSchema } from '../../services/donations';
 import { lockoutKeys } from '../../services/giftCardLockout';
 import { toCents } from '../../services/pricing';
 import { getOpenShift } from '../../services/registerShifts';
@@ -79,6 +80,7 @@ const chargeSchema = z.object({
     .default([]),
   /** Gift cards sold in this cart; priced by the server. */
   giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
   appliedDiscounts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   tip: tipRequestSchema.optional(),
   /** Resolved server-side; the credit's share comes off the card, not the sale. */
@@ -102,7 +104,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
     const parsed = chargeSchema.safeParse(req.body);
     if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
 
-    const { items, giftCards, appliedDiscounts, tip, storeCreditCode, giftCardCode, taxExemption, loyalty, customerId, currency, readerId, description } =
+    const { items, giftCards, donation, appliedDiscounts, tip, storeCreditCode, giftCardCode, taxExemption, loyalty, customerId, currency, readerId, description } =
       parsed.data;
     const dbAdapter = db.getAdapter();
     const register = await resolveCallerRegister(req);
@@ -115,6 +117,7 @@ router.post('/charge', requirePermission('orders', 'write'), async (req: AuthReq
       taxExempt: taxExemption !== undefined,
       registerAllowsOpenPrice: register.allowOpenPrice,
       giftCards,
+      donation,
       loyalty,
       customerId,
     });

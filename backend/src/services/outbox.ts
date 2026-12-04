@@ -44,6 +44,8 @@ export async function enqueueEvent(adapter: OutboxAdapter, type: EventType, data
 
 /** One line of a new order as a kitchen display or online store needs it. Amounts are dollars, like every other order event. */
 export interface OrderCreatedLine {
+  /** 'donation' for a donation line, which a receiver may ignore or route; else 'item'. */
+  kind: 'donation' | 'item';
   name: string;
   quantity: number;
   modifiers: { name: string }[];
@@ -116,7 +118,7 @@ interface CreatedOrderLike {
   pickupCode?: unknown;
   paid?: unknown;
   customerName?: unknown;
-  items?: { nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
+  items?: { kind?: unknown; nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
 }
 
 /** The order as created plus the additive fields in `OrderCreatedData`. */
@@ -136,6 +138,7 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
     paid: created.paid !== false,
     customer: { name: (created.customerName as string | null | undefined) ?? null },
     lines: (created.items ?? []).map((item) => ({
+      kind: item.kind === 'donation' ? ('donation' as const) : ('item' as const),
       name: String(item.nameSnapshot ?? ''),
       quantity: Number(item.quantity),
       modifiers: (item.modifiers ?? []).map((m) => ({ name: String(m.name) })),

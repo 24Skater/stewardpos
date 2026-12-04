@@ -1,4 +1,5 @@
 import { GIFT_CARD_LINE_ID } from './giftCardLedger';
+import { DONATION_LINE_ID } from './donations';
 import type { DbRow } from './types';
 
 export function mappingFromRow(r: DbRow): AccountMapping {
@@ -57,11 +58,13 @@ export type JournalFactKind =
   | 'discount'
   | 'tip'
   | 'gift_card_sold'
+  | 'donation'
   | 'tax' // per rate name
   | 'tax_included' // tax already inside the prices of an inclusive sale
   | 'tender' // per payment method, sales and invoice payments
   | 'invoice_payment'
-  | 'refund' // refunded item value
+  | 'refund' // refunded item value, less donations
+  | 'refund_donation'
   | 'refund_tax'
   | 'refund_tip'
   | 'refund_tender'
@@ -106,6 +109,7 @@ const SALE_TAX = 'Sales tax';
 // shortcut: a pickup order paid later posts on its order day, not its payment day; move to the payment date if books need it.
 const LIVE_ORDER = "o.paid AND COALESCE(o.fulfillment_status, '') <> 'CANCELED'";
 const GIFT = `'${GIFT_CARD_LINE_ID}'`;
+const DONATION = `'${DONATION_LINE_ID}'`;
 
 /**
  * One UNION of every fact in the window. Orders, refunds and invoice payments are separate sources, so a
@@ -120,17 +124,20 @@ export function journalFactsSql(d: JournalDialect): string {
     `SELECT ${d.ts('r.created_at')} AS ts, '${kind}' AS kind, ${ref} AS ref, ${cents} AS cents
      FROM returns r WHERE r.status = 'completed' AND ${d.within('r.created_at')} AND ${where}`;
   const taxIncluded = '(o.subtotal_cents - o.discount_total_cents + o.tax_total_cents + o.tip_cents - o.total_cents)';
+  // Donation lines come back out of the refund's item value onto their own source, so each side still balances.
+  const refundedDonation = `COALESCE((SELECT SUM(ri.line_total_cents) FROM return_items ri WHERE ri.return_id = r.id AND ri.product_id = ${DONATION}), 0)`;
   const refundAdjustment = '(r.subtotal_cents + r.tax_total_cents + r.tip_cents - r.total_cents)';
 
   return [
     `SELECT ${d.ts('o.created_at')} AS ts, 'revenue' AS kind, COALESCE(p.category, '') AS ref,
             CAST(SUM(oi.line_total_cents) AS BIGINT) AS cents
      FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id
-     WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER} AND (oi.product_id IS NULL OR oi.product_id <> ${GIFT})
+     WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER} AND (oi.product_id IS NULL OR oi.product_id NOT IN (${GIFT}, ${DONATION}))
      GROUP BY o.id, o.created_at, p.category`,
     sale('discount', `''`, 'o.discount_total_cents', 'o.discount_total_cents <> 0'),
     sale('tip', `''`, 'o.tip_cents', 'o.tip_cents <> 0'),
     sale('gift_card_sold', `''`, 'o.gift_card_sold_cents', 'o.gift_card_sold_cents <> 0'),
+    sale('donation', `''`, 'o.donation_cents', 'o.donation_cents <> 0'),
     sale('tax_included', `''`, taxIncluded, `${taxIncluded} <> 0`),
     `SELECT ${d.ts('o.created_at')} AS ts, 'tax' AS kind, t.name AS ref, t.tax_cents AS cents
      FROM order_tax_lines t JOIN orders o ON o.id = t.order_id
@@ -146,7 +153,8 @@ export function journalFactsSql(d: JournalDialect): string {
      FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,
     `SELECT ${d.ts('ip.created_at')} AS ts, 'invoice_payment' AS kind, '' AS ref, ip.amount_cents AS cents
      FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,
-    refund('refund', `''`, 'r.subtotal_cents', 'r.subtotal_cents <> 0'),
+    refund('refund', `''`, `(r.subtotal_cents - ${refundedDonation})`, `(r.subtotal_cents - ${refundedDonation}) <> 0`),
+    refund('refund_donation', `''`, refundedDonation, `${refundedDonation} <> 0`),
     `SELECT ${d.ts('r.created_at')} AS ts, 'refund_tax' AS kind, t.name AS ref, -t.tax_cents AS cents
      FROM order_tax_lines t JOIN returns r ON r.id = t.return_id
      WHERE r.status = 'completed' AND t.tax_cents <> 0 AND ${d.within('r.created_at')}`,

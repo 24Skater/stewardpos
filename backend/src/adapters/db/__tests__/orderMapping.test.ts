@@ -42,6 +42,7 @@ describe('mapOrderItemRow', () => {
     expect(Object.keys(mapped).sort()).toEqual([
       'color',
       'id',
+      'kind',
       'lineDiscount',
       'lineTotal',
       'nameSnapshot',

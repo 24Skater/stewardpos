@@ -16,6 +16,7 @@ import { checkEntitlement } from '../../services/platform/entitlements';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
+import { donationRequestSchema } from '../../services/donations';
 import { priceCart, pricingActor, taxExemptionSchema, giftCardSalesSchema, type PricedCart } from '../../services/cartPricing';
 import { DEFAULT_TIP_PRESETS_BPS, customTipCapCents, resolveTipCents, tipRequestSchema } from '../../services/tips';
 import { CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
@@ -224,6 +225,7 @@ router.post('/tip', requireDisplayToken, tipLimiter, async (req: DisplayRequest,
 const cartSchema = z.object({
   items: z.array(quoteItemSchema).max(200).default([]),
   giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).max(50).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
@@ -307,6 +309,7 @@ async function priceForDisplay(req: AuthRequest, body: CartBody, registerAllowsO
     taxExempt: body.taxExemption !== undefined,
     registerAllowsOpenPrice,
     giftCards: body.giftCards,
+    donation: body.donation,
     loyalty: body.loyalty,
     customerId: body.customerId,
   });

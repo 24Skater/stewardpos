@@ -2,6 +2,7 @@ import { tipConfigSchema } from '../../services/tips';
 import { currentOrgId } from '../../services/orgContext';
 import { openPriceConfigSchema } from '../../services/openPrice';
 import { timeClockConfigSchema } from '../../services/timeClock';
+import { donationConfigSchema } from '../../services/donations';
 import { giftCardConfigSchema, giftCardPresetsSchema, offlineGiftCardCapSchema } from '../../services/giftCards';
 import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
@@ -703,6 +704,9 @@ const updateSettingsSchema = z.object({
     })
     .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
       message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
+    })
+    .refine((config) => donationConfigSchema.safeParse(config ?? {}).success, {
+      message: 'donationPresetsCents must be up to 8 whole-cent amounts, donationMaxCents whole cents of at least 1, donationLabel 1 to 40 characters and donationReceiptNote at most 300',
     })
     .refine((config) => offlineGiftCardCapSchema.safeParse(config ?? {}).success, {
       message: 'offlineGiftCardCapCents must be a whole number of cents from 0 to 1000000',

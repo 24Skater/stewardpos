@@ -20,6 +20,7 @@ const KINDS: Array<{ kind: JournalSourceKind; label: string; hint: string }> = [
   { kind: 'discount', label: 'Discounts', hint: '' },
   { kind: 'tip', label: 'Tips payable', hint: '' },
   { kind: 'gift_card_sold', label: 'Gift card liability (sold)', hint: '' },
+  { kind: 'donation', label: 'Donations', hint: '' },
   { kind: 'tax', label: 'Sales tax', hint: 'by rate name' },
   { kind: 'tax_included', label: 'Tax included in prices', hint: '' },
   { kind: 'tender', label: 'Tender', hint: 'cash, card, gift_card, store_credit, membership_credit, zelle, other' },

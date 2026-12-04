@@ -59,6 +59,8 @@ export interface CreateChargeRequest {
   giftCardCode?: string;
   /** Cards sold in this sale, as amounts. */
   giftCards?: Array<{ amountCents: number }>;
+  /** A donation on the sale, as an amount. */
+  donation?: { amountCents: number };
   /** Points to spend; the server prices them into the charge. */
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */

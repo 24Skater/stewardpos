@@ -29,6 +29,7 @@ is shown as usual and nothing is queued.
 | Gift card | Refused unless the manager sets `offlineGiftCardCapCents` (in `settings.config`, default 0 = not allowed). Up to that cap per sale; checked again on sync. |
 | Store credit, membership credit, loyalty points | Refused: they need a live balance. |
 | Selling a gift card | Refused. |
+| A donation line | Allowed; priced again on sync under the settings then in force. See [donations.md](./donations.md). |
 
 Products with option groups can be added offline only if their options were loaded
 online earlier on this till (the product detail is saved the first time it is

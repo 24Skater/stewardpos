@@ -72,6 +72,14 @@ describe('SalesReport', () => {
     expect(screen.getByText('$34.80')).toBeInTheDocument();
   });
 
+  it('shows donations as their own figure only when there were some', () => {
+    const { rerender } = render(<SalesReport data={{ ...DATA, summary: { ...DATA.summary, donations: 17.5 } }} loading={false} error={null} />);
+    expect(screen.getByText('Donations')).toBeInTheDocument();
+    expect(screen.getByText('$17.50')).toBeInTheDocument();
+    rerender(<SalesReport data={DATA} loading={false} error={null} />);
+    expect(screen.queryByText('Donations')).not.toBeInTheDocument();
+  });
+
   it('says what is only committed, not yet paid out', () => {
     render(<SalesReport data={DATA} loading={false} error={null} />);
 

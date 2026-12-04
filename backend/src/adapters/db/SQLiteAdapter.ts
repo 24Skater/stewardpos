@@ -120,6 +120,7 @@ import {
   type LoyaltyProgram,
   type LoyaltyProgramInput,
 } from './loyaltyLedger';
+import { DONATION_LINE_ID, lineKind } from './donations';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
   DeliveryMark,
@@ -333,6 +334,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     tip: centsToDollars(order.tip_cents ?? 0),
     tipCents: Number(order.tip_cents ?? 0),
     giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
+    donationCents: Number(order.donation_cents ?? 0),
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -373,6 +375,7 @@ export function mapOrderItemRow(item: DbRow): DbRow {
     id: item.id,
     orderId: item.order_id,
     productId: item.product_id,
+    kind: lineKind(item.product_id),
     variantId: item.variant_id,
     nameSnapshot: item.name_snapshot,
     size: item.size,
@@ -1800,8 +1803,8 @@ export class SQLiteAdapter {
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1838,7 +1841,8 @@ export class SQLiteAdapter {
           order.priceMismatch === true ? 1 : 0,
           order.idempotencyKey ?? null,
           order.offlineCreatedAt ?? null,
-          order.offlinePriceDiffCents ?? null
+          order.offlinePriceDiffCents ?? null,
+          Number(order.donationCents || 0)
         );
 
       const createdOrder = this.db
@@ -1888,7 +1892,7 @@ export class SQLiteAdapter {
           items.push({ ...mapOrderItemRow(createdItem), modifiers: itemModifiers });
 
           // Update variant stock if variantId is provided (a gift card line has no stock)
-          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID) {
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID && item.productId !== DONATION_LINE_ID) {
             // Conditional for the same reason as the Postgres adapter: clamping
             // at zero reported success on an oversell instead of failing.
             const stockResult = this.db
@@ -6560,11 +6564,12 @@ export class SQLiteAdapter {
         .prepare(
           `SELECT
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
              COALESCE(SUM(discount_total_cents), 0) as discounts,
              COALESCE(SUM(tax_total_cents), 0) as tax,
-             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net,
-             COALESCE(SUM(tip_cents), 0) as tips
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net,
+             COALESCE(SUM(tip_cents), 0) as tips,
+             COALESCE(SUM(donation_cents), 0) as donations
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}`
         )
@@ -6577,6 +6582,7 @@ export class SQLiteAdapter {
         tax: centsToDollars(row.tax ?? 0),
         net: centsToDollars(row.net ?? 0),
         tips: centsToDollars(row.tips ?? 0),
+        donations: centsToDollars(row.donations ?? 0),
       };
     } catch (error) {
       logger.error('Error getting sales totals:', error);
@@ -6596,8 +6602,8 @@ export class SQLiteAdapter {
           `SELECT
              strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') as date,
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
-             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}
            GROUP BY 1
@@ -6673,7 +6679,7 @@ export class SQLiteAdapter {
              COALESCE(SUM(oi.line_total_cents), 0) as revenue
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id <> '${GIFT_CARD_LINE_ID}'${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
            GROUP BY oi.product_id
            ORDER BY revenue DESC, quantity DESC
            LIMIT ?`
@@ -6705,7 +6711,7 @@ export class SQLiteAdapter {
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            LEFT JOIN product_variants pv ON pv.id = oi.variant_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id <> '${GIFT_CARD_LINE_ID}'
+           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
            GROUP BY oi.product_id
            ORDER BY revenue_cents DESC`
         )
@@ -6779,7 +6785,8 @@ export class SQLiteAdapter {
              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as return_count,
              COALESCE(SUM(CASE WHEN status = 'completed' THEN total_cents ELSE 0 END), 0) as refunded_cents,
              SUM(CASE WHEN status IN ('pending', 'approved') THEN 1 ELSE 0 END) as pending_count,
-             COALESCE(SUM(CASE WHEN status IN ('pending', 'approved') THEN total_cents ELSE 0 END), 0) as pending_amount_cents
+             COALESCE(SUM(CASE WHEN status IN ('pending', 'approved') THEN total_cents ELSE 0 END), 0) as pending_amount_cents,
+             COALESCE(SUM(CASE WHEN status = 'completed' THEN (SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri WHERE ri.return_id = returns.id AND ri.product_id = '${DONATION_LINE_ID}') ELSE 0 END), 0) as donation_refunded_cents
            FROM returns
            WHERE created_at >= ? AND created_at <= ?${clause}`
         )
@@ -6790,6 +6797,7 @@ export class SQLiteAdapter {
         refunded: centsToDollars(row.refunded_cents ?? 0),
         pendingCount: Number(row.pending_count ?? 0),
         pendingAmount: centsToDollars(row.pending_amount_cents ?? 0),
+        donationRefunded: centsToDollars(row.donation_refunded_cents ?? 0),
       };
     } catch (error) {
       logger.error('Error getting returns totals:', error);
@@ -6870,10 +6878,10 @@ export class SQLiteAdapter {
              r.has_cash_drawer as has_cash_drawer,
              r.status as status,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
              COALESCE(SUM(o.discount_total_cents), 0) as discounts,
              COALESCE(SUM(o.tax_total_cents), 0) as tax,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM registers r
            JOIN locations l ON l.id = r.location_id
            JOIN orders o ON o.register_id = r.id
@@ -6928,8 +6936,8 @@ export class SQLiteAdapter {
              COALESCE(o.cashier_user_id, 'unknown') as cashier_user_id,
              COALESCE(u.name, 'Unknown') as cashier_name,
              COUNT(*) as order_count,
-             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM orders o
            LEFT JOIN users u ON u.id = o.cashier_user_id
            WHERE o.created_at >= ? AND o.created_at <= ?${clause}
@@ -6985,7 +6993,7 @@ export class SQLiteAdapter {
              l.name as location_name,
              COUNT(DISTINCT o.register_id) as register_count,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM locations l
            JOIN registers r ON r.location_id = l.id
            JOIN orders o ON o.register_id = r.id
@@ -7438,6 +7446,19 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error computing expected drawer cash:', error);
       throw new DatabaseError('Failed to compute expected cash');
+    }
+  }
+
+  /** Donations taken on this session's sales, in dollars: shown as their own total; they stay inside expected cash like any sale. */
+  async getDrawerDonations(sessionId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare('SELECT COALESCE(SUM(donation_cents), 0) AS cents FROM orders WHERE drawer_session_id = ?')
+        .get(sessionId) as DbRow;
+      return centsToDollars(row.cents);
+    } catch (error) {
+      logger.error('Error computing drawer donations:', error);
+      throw new DatabaseError('Failed to compute donations');
     }
   }
 

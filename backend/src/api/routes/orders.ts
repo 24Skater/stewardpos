@@ -27,6 +27,7 @@ import {
   type GiftCardSales,
 } from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
+import { donationRequestSchema, type DonationRequest } from '../../services/donations';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
 import { bindMembershipCredit, CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
@@ -141,6 +142,7 @@ export const quoteItemSchema = z.object({
 const quoteSchema = z.object({
   items: z.array(quoteItemSchema).default([]),
   giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
@@ -154,6 +156,8 @@ const createOrderSchema = z.object({
   items: z.array(orderItemSchema).default([]),
   /** Gift cards sold in this order, `{ amountCents }` each; priced by the server, never taxed or discounted. */
   giftCards: giftCardSalesSchema.default([]),
+  /** A donation on this order: only the amount is read; the server checks it and builds the line. */
+  donation: donationRequestSchema.optional(),
   subtotal: z.number().min(0).optional(),
   discountTotal: z.number().min(0).default(0),
   taxTotal: z.number().min(0).default(0),
@@ -313,6 +317,7 @@ function priceCart(
   taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
   registerAllowsOpenPrice: boolean,
   giftCards: GiftCardSales,
+  donation: DonationRequest | undefined,
   loyalty?: LoyaltyRequest,
   customerId?: string
 ) {
@@ -320,7 +325,7 @@ function priceCart(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, loyalty, customerId }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId }
   );
 }
 
@@ -330,12 +335,12 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts, tip, taxExemption, giftCards, loyalty, customerId } = quoteSchema.parse(req.body);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards, donation, loyalty, customerId } = quoteSchema.parse(req.body);
     // Only a cart carrying a manual price needs to know which register is asking.
     const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
       ? (await resolveCallerRegister(req)).allowOpenPrice
       : false;
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, loyalty, customerId);
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -444,7 +449,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
 
     const priced = await priceCart(
       req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
-      register.allowOpenPrice, orderData.giftCards, orderData.loyalty, orderData.customerId
+      register.allowOpenPrice, orderData.giftCards, orderData.donation, orderData.loyalty, orderData.customerId
     );
 
     // A discount whose catalog entry demands approval, or whose amount blew

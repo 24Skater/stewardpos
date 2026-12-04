@@ -18,7 +18,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const TENDERS = ['cash', 'card', 'gift_card', 'store_credit', 'membership_credit', 'zelle', 'other'];
 
 export type JournalSourceKind =
-  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'tax' | 'tax_included'
+  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'donation' | 'tax' | 'tax_included'
   | 'tender' | 'invoice_payment' | 'refund' | 'refund_adjustment';
 
 export interface JournalLine {
@@ -53,6 +53,8 @@ const ROUTES: Record<JournalFactKind, { kind: JournalSourceKind; sign: 1 | -1 }>
   discount: { kind: 'discount', sign: 1 },
   tip: { kind: 'tip', sign: -1 },
   gift_card_sold: { kind: 'gift_card_sold', sign: -1 },
+  donation: { kind: 'donation', sign: -1 },
+  refund_donation: { kind: 'donation', sign: 1 },
   tax: { kind: 'tax', sign: -1 },
   tax_included: { kind: 'tax_included', sign: 1 },
   tender: { kind: 'tender', sign: 1 },
@@ -69,6 +71,7 @@ const KIND_LABELS: Record<JournalSourceKind, string> = {
   discount: 'Discounts',
   tip: 'Tips payable',
   gift_card_sold: 'Gift card liability (sold)',
+  donation: 'Donations',
   tax: 'Sales tax',
   tax_included: 'Tax included in prices',
   tender: 'Tender',

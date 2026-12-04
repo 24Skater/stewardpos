@@ -159,6 +159,12 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
                 <dt>Expected in drawer</dt>
                 <dd className="tabular-nums">${expected.toFixed(2)}</dd>
               </div>
+              {(session.donationsTotal ?? 0) > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Donations taken</dt>
+                  <dd className="tabular-nums">${(session.donationsTotal ?? 0).toFixed(2)}</dd>
+                </div>
+              )}
             </dl>
 
             {blockMessage && (

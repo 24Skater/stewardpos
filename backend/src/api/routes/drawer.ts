@@ -95,7 +95,9 @@ router.get('/current', requirePermission('orders', 'read'), async (req: AuthRequ
 
     const expectedCash = await adapter.getExpectedDrawerCash(String(session.id));
 
-    res.json({ success: true, data: { ...session, expectedCash } });
+    const donationsTotal = await adapter.getDrawerDonations(String(session.id));
+
+    res.json({ success: true, data: { ...session, expectedCash, donationsTotal } });
   } catch (error) {
     next(error);
   }
@@ -247,7 +249,8 @@ router.post('/close', requirePermission('orders', 'write'), async (req: AuthRequ
       after: { drawerSession: closed },
     });
 
-    res.json({ success: true, data: closed });
+    // Donations are in the cash and card the drawer took; this shows them as their own total at close.
+    res.json({ success: true, data: { ...closed, donationsTotal: await adapter.getDrawerDonations(String(open.id)) } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ValidationError(error.issues[0].message));

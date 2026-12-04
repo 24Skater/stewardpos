@@ -250,7 +250,7 @@ describe('enqueueEvent', () => {
     expect(data).toMatchObject({
       orderId: 'o1', total: 20, source: 'shop', pickupCode: 'K7M2QX', paid: false, customer: { name: 'Ada' },
     });
-    expect(data.lines).toEqual([{ name: 'Tee', quantity: 1, modifiers: [{ name: 'Gift wrap' }], note: null, lineTotal: 20 }]);
+    expect(data.lines).toEqual([{ kind: 'item', name: 'Tee', quantity: 1, modifiers: [{ name: 'Gift wrap' }], note: null, lineTotal: 20 }]);
   });
 
   it('withOrderCreatedData defaults a register sale to source pos, paid, and no lines when items are absent', () => {
