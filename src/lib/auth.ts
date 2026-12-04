@@ -83,9 +83,10 @@ export async function getCurrentSession(): Promise<AuthSession | null> {
       return currentSession;
     }
   } catch (error) {
-    // Token invalid, clear it
-    authStore.clearToken();
     currentSession = null;
+    // fetch rejects with TypeError when there is no connection: the token may still be good,
+    // so keep it and let an offline till carry on (T-41). Anything else means it was refused.
+    if (!(error instanceof TypeError)) authStore.clearToken();
   }
 
   return null;
