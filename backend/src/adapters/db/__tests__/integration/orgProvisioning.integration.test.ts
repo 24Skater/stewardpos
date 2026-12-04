@@ -9,6 +9,10 @@ import { connect, tag, type Harness } from './harness';
 const sendEmail = vi.fn();
 vi.mock('../../../../services/email', () => ({ sendEmail }));
 
+// Wrong-password cases here share the sign-in limiter's per-address budget; the limiter itself is tested elsewhere.
+const savedLoginLimit = process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
+process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = '100';
+
 const { default: config } = await import('../../../../config');
 const { default: app } = await import('../../../../app');
 const { default: db } = await import('../../../../services/database');
@@ -59,6 +63,8 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+  if (savedLoginLimit === undefined) delete process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
+  else process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = savedLoginLimit;
   Object.assign(config.platform, original);
   await h.query('DELETE FROM products WHERE description = $1', [mark]);
   for (const table of ['audit_logs', 'user_invites', 'user_roles', 'users', 'roles', 'settings', 'products']) {
