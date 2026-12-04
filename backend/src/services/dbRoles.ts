@@ -93,4 +93,13 @@ export async function provisionRoles(pool: Pool, plan: RolePlan): Promise<void> 
     await upsertRole(pool, role);
     await grantTo(pool, plan.database, rows[0].owner, role.name);
   }
+  // grantTo covers every table, these included; take them back so only the system role reaches them.
+  for (const table of SYSTEM_ONLY_TABLES) {
+    if ((await pool.query('SELECT to_regclass($1) AS t', [`public.${table}`])).rows[0].t) {
+      await run(pool, 'REVOKE ALL ON TABLE %I FROM %I', table, plan.app.name);
+    }
+  }
 }
+
+/** Global tables with no org_id that hold credentials: system role only (T-62, migration 069). */
+export const SYSTEM_ONLY_TABLES = ['identities'];

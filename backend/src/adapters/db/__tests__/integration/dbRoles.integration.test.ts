@@ -182,6 +182,30 @@ describe('what the app role cannot do', () => {
   it('cannot create a role', async () => {
     await expect(app.query('CREATE ROLE t47_nope')).rejects.toThrow(/permission denied/);
   });
+
+  it('cannot read or write identities, with or without an org, and a migrate re-run keeps it so (T-62a)', async () => {
+    const tryAll = async () => {
+      await expect(app.query('SELECT id FROM identities')).rejects.toThrow(/permission denied/);
+      await expect(app.query('UPDATE identities SET session_version = 0')).rejects.toThrow(/permission denied/);
+      const client = await app.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SELECT set_config('app.org_id', '00000000-0000-0000-0000-000000000001', true)`);
+        await expect(client.query('SELECT id FROM identities')).rejects.toThrow(/permission denied/);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    };
+    await tryAll();
+    const migrator = new Migrator();
+    try {
+      await migrator.runMigrations();
+    } finally {
+      await migrator.close();
+    }
+    await tryAll();
+  }, 60_000);
 });
 
 describe('the startup self-check', () => {
@@ -263,6 +287,16 @@ describe('the startup self-check', () => {
       await expect(check()).rejects.toThrow(/sets it on: quick_keys\./);
     } finally {
       await restoreTenantPolicy('quick_keys');
+    }
+    await expect(check()).resolves.toBeUndefined();
+  });
+
+  it('refuses an app role that holds any privilege on identities (T-62a)', async () => {
+    await h.query(`GRANT SELECT ON identities TO ${appUser}`);
+    try {
+      await expect(check()).rejects.toThrow(/privileges on identities, which only the system role may reach/);
+    } finally {
+      await h.query(`REVOKE ALL ON identities FROM ${appUser}`);
     }
     await expect(check()).resolves.toBeUndefined();
   });
