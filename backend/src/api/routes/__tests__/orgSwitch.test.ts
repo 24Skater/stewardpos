@@ -22,7 +22,7 @@ const hostB = 'bravo-stewardpos.app.platform.test';
 const admin = [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }];
 const cashier = [{ id: 'r2', name: 'Cashier', systemRole: 'standard', permissions: {} }];
 
-type Row = { id: string; userId: string; identityId: string; hash: string; expiresAt: number; usedAt: number | null };
+type Row = { id: string; userId: string; identityId: string; sessionVersion: number; hash: string; expiresAt: number; usedAt: number | null };
 const handoffs: Row[] = [];
 
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
@@ -36,8 +36,9 @@ const query = vi.fn(async (text: string, values: unknown[] = []) => {
       id: `h${handoffs.length + 1}`,
       userId: String(values[0]),
       identityId: String(values[1]),
-      hash: String(values[2]),
-      expiresAt: Date.now() + Number(values[3]) * 1000,
+      sessionVersion: Number(values[2]),
+      hash: String(values[3]),
+      expiresAt: Date.now() + Number(values[4]) * 1000,
       usedAt: null,
     });
   }
@@ -45,7 +46,7 @@ const query = vi.fn(async (text: string, values: unknown[] = []) => {
     const row = handoffs.find((h) => h.id === values[0] && h.usedAt === null && h.expiresAt > Date.now());
     if (!row) return { rows: [] };
     row.usedAt = Date.now();
-    return { rows: [{ user_id: row.userId, identity_id: row.identityId }] };
+    return { rows: [{ user_id: row.userId, identity_id: row.identityId, session_version: row.sessionVersion }] };
   }
   return { rows: [] };
 });
@@ -213,9 +214,9 @@ describe('POST /api/auth/switch', () => {
 describe('POST /api/auth/handoff', () => {
   const issue = async () => tokenOf((await switchTo(ORG_B)).body.data.url);
 
-  it('signs in as the target org with the identity\'s current session version, once', async () => {
-    const code = await issue();
+  it('signs in as the target org at the identity\'s session version, once', async () => {
     sessionVersion = 3;
+    const code = tokenOf((await switchTo(ORG_B, asA(session({ sv: 3 })))).body.data.url);
 
     const response = await redeem(code);
 
@@ -223,6 +224,13 @@ describe('POST /api/auth/handoff', () => {
     expect(jwt.decode(response.body.data.token)).toMatchObject({ id: 'ub', orgId: ORG_B, sv: 3, email: 'volunteer@example.com' });
     expect(createAuditLog).toHaveBeenCalledWith(expect.objectContaining({ entityId: 'ub', after: { reason: 'handoff_login' } }));
     expect(JSON.stringify(createAuditLog.mock.calls)).not.toContain(ORG_A);
+    expect((await redeem(code)).status).toBe(400);
+  });
+
+  it('is void once a password change, reset or lockout moves the version after it was issued', async () => {
+    const code = await issue();
+    sessionVersion = 1;
+
     expect((await redeem(code)).status).toBe(400);
   });
 

@@ -5,6 +5,7 @@ CREATE TABLE session_handoffs (
   org_id TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000001',
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   identity_id TEXT NOT NULL,
+  session_version INTEGER NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
   expires_at INTEGER NOT NULL,
   used_at INTEGER

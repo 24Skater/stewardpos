@@ -55,7 +55,7 @@ router.post('/switch', authenticate, async (req: AuthRequest, res: Response, nex
   try {
     const identityId = requireSwitchableSession(req);
     const { orgId } = switchSchema.parse(req.body);
-    const url = orgId === req.orgId ? null : await createHandoff(identityId, orgId);
+    const url = orgId === req.orgId ? null : await createHandoff(identityId, orgId, req.user?.sessionVersion ?? 0);
     // Operator log only: tenants never see which other orgs a person serves (T-62 decision 4).
     logger.info(`[switch] identity ${identityId} from org ${req.orgId} to org ${orgId}: ${url ? 'issued' : 'refused'}`);
     if (!url) throw new NotFoundError('Organization');

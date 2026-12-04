@@ -8,6 +8,8 @@ CREATE TABLE session_handoffs (
   org_id UUID NOT NULL DEFAULT current_setting('app.org_id')::uuid REFERENCES organizations(id),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   identity_id UUID NOT NULL,
+  -- The identity's session version when the code was issued: a password change, reset or lockout since then voids it.
+  session_version INTEGER NOT NULL,
   token_hash CHAR(64) NOT NULL UNIQUE,
   expires_at TIMESTAMPTZ NOT NULL,
   used_at TIMESTAMPTZ

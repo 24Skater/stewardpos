@@ -37,7 +37,7 @@ async function signInAccount(userId: string, identityId: string, orgId: string):
  * (the code rides in the fragment, which no server or Referer ever sees). Null when the identity has no
  * active row there or the org would refuse the sign-in: the caller answers both as "no such org".
  */
-export async function createHandoff(identityId: string, targetOrgId: string): Promise<string | null> {
+export async function createHandoff(identityId: string, targetOrgId: string, sessionVersion: number): Promise<string | null> {
   const membership = (await listMembershipsForIdentity(db.getAdapter(), identityId)).find((m) => m.orgId === targetOrgId);
   if (!membership) return null;
 
@@ -53,8 +53,9 @@ export async function createHandoff(identityId: string, targetOrgId: string): Pr
         await client.query('DELETE FROM session_handoffs WHERE user_id = $1 AND (used_at IS NOT NULL OR expires_at < NOW())', [membership.userId]);
         // The database clock, so redemption's `expires_at > NOW()` compares like with like.
         await client.query(
-          'INSERT INTO session_handoffs (user_id, identity_id, token_hash, expires_at) VALUES ($1, $2, $3, NOW() + make_interval(secs => $4))',
-          [membership.userId, identityId, hashInviteToken(token), HANDOFF_TTL_SECONDS]
+          `INSERT INTO session_handoffs (user_id, identity_id, session_version, token_hash, expires_at)
+           VALUES ($1, $2, $3, $4, NOW() + make_interval(secs => $5))`,
+          [membership.userId, identityId, sessionVersion, hashInviteToken(token), HANDOFF_TTL_SECONDS]
         );
         await client.query('COMMIT');
       } catch (error) {
@@ -91,7 +92,7 @@ export async function redeemHandoff(orgId: string, handoffId: string): Promise<R
         await client.query('BEGIN');
         await client.query("SELECT set_config('app.org_id', $1, true)", [orgId]);
         const result = await client.query(
-          'UPDATE session_handoffs SET used_at = NOW() WHERE id = $1 AND used_at IS NULL AND expires_at > NOW() RETURNING user_id, identity_id',
+          'UPDATE session_handoffs SET used_at = NOW() WHERE id = $1 AND used_at IS NULL AND expires_at > NOW() RETURNING user_id, identity_id, session_version',
           [handoffId]
         );
         await client.query('COMMIT');
@@ -107,9 +108,9 @@ export async function redeemHandoff(orgId: string, handoffId: string): Promise<R
 
     const identityId = String(spent.identity_id);
     const account = await signInAccount(String(spent.user_id), identityId, orgId);
-    // The identity's current version, so a password change since the code was issued does not carry over.
+    // A password change, reset or lockout since the code was issued voids it, as it ends the issuing session.
     const state = await getIdentityAuthState(db.getAdapter(), identityId);
-    if (!account || !state) {
+    if (!account || !state || state.sessionVersion !== Number(spent.session_version)) {
       logger.warn('A hand-off was refused at redemption');
       return null;
     }
