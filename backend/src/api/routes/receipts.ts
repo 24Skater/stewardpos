@@ -66,6 +66,10 @@ function renderReceiptText(
   lines.push(`Tax       ${money(order.taxTotal)}`);
   lines.push(`Total     ${money(order.total)}`);
   if (order.paymentMethod) lines.push(`Paid by   ${order.paymentMethod}`);
+  // A confirmation or check number the cashier recorded against a shop-defined payment type.
+  for (const payment of (order.payments as Array<Record<string, unknown>> | undefined) ?? []) {
+    if (payment.method === 'custom' && payment.reference) lines.push(`${payment.tenderName ?? 'Payment'}: ${payment.reference}`);
+  }
   if (donation && donationNote) lines.push('', donationNote);
 
   /**

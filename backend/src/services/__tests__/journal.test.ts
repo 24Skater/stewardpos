@@ -189,6 +189,61 @@ describeSqlite('journal', () => {
     expect(line(day, 'tax_included', null)).toMatchObject({ side: 'debit', cents: 100 });
   });
 
+  describe('custom payment types', () => {
+    async function customSale(typeName: string, cents: number, when: string): Promise<{ typeId: string; orderId: string }> {
+      const typeId = (await h.adapter.listTenderTypes()).find((t) => t.name === typeName)?.id
+        ?? (await h.adapter.createTenderType({ name: typeName, enabled: true, referenceMode: 'none', referenceLabel: null })).id;
+      const orderId = sale({ when, lines: [['Books', cents]], pay: [] });
+      h.db
+        .prepare("INSERT INTO payments (id, order_id, method, amount_cents, created_at, tender_type_id, tender_name) VALUES (?, ?, 'custom', ?, ?, ?, ?)")
+        .run(id(), orderId, cents, at(when), typeId, typeName);
+      return { typeId, orderId };
+    }
+
+    it('posts each type as its own source, labelled with its name, and balances', async () => {
+      const venmo = await customSale('Venmo', 1000, '2026-01-15T15:00:00Z');
+      const cashApp = await customSale('Cash App', 400, '2026-01-15T16:00:00Z');
+      const day = await buildDailySummary('2026-01-15');
+
+      expect(line(day, 'tender', `custom:${venmo.typeId}`)).toMatchObject({ side: 'debit', cents: 1000, label: 'Tender: Venmo' });
+      expect(line(day, 'tender', `custom:${cashApp.typeId}`)).toMatchObject({ cents: 400, label: 'Tender: Cash App' });
+      expect(day.debitCents).toBe(day.creditCents);
+      expect(journalToCsv([day])).toContain('Tender: Venmo');
+    });
+
+    it('maps to the account other maps to until the type has its own', async () => {
+      const venmo = await customSale('Venmo', 1000, '2026-01-15T15:00:00Z');
+      await h.adapter.setAccountMapping('tender', 'other', '1900 Other receipts');
+      await h.adapter.setAccountMapping('tender', null, '1000 Default');
+      expect(line(await buildDailySummary('2026-01-15'), 'tender', `custom:${venmo.typeId}`)?.accountRef).toBe('1900 Other receipts');
+
+      await h.adapter.setAccountMapping('tender', `custom:${venmo.typeId}`, '1110 Venmo clearing');
+      expect(line(await buildDailySummary('2026-01-15'), 'tender', `custom:${venmo.typeId}`)?.accountRef).toBe('1110 Venmo clearing');
+    });
+
+    it('falls back to the kind default when other has no mapping', async () => {
+      const venmo = await customSale('Venmo', 1000, '2026-01-15T15:00:00Z');
+      await h.adapter.setAccountMapping('tender', null, '1000 Default');
+      expect(line(await buildDailySummary('2026-01-15'), 'tender', `custom:${venmo.typeId}`)?.accountRef).toBe('1000 Default');
+    });
+
+    it('sends a refund to the original payment back to the same type, and keeps the label after a rename', async () => {
+      const venmo = await customSale('Venmo', 1000, '2026-01-15T15:00:00Z');
+      refund(venmo.orderId, '2026-01-15T18:00:00Z', 400, [], 'original_payment');
+      await h.adapter.updateTenderType(venmo.typeId, { name: 'Venmo Business', enabled: false });
+      const day = await buildDailySummary('2026-01-15');
+
+      expect(line(day, 'tender', `custom:${venmo.typeId}`)).toMatchObject({ side: 'debit', cents: 600, label: 'Tender: Venmo Business' });
+      expect(day.debitCents).toBe(day.creditCents);
+    });
+
+    it('names a type it cannot find rather than showing its id', async () => {
+      const orderId = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 100]], pay: [] });
+      h.db.prepare("INSERT INTO payments (id, order_id, method, amount_cents, created_at) VALUES (?, ?, 'custom', 100, ?)").run(id(), orderId, at('2026-01-15T15:00:00Z'));
+      expect(line(await buildDailySummary('2026-01-15'), 'tender', 'custom:')?.label).toBe('Tender: custom payment type');
+    });
+  });
+
   it('leaves out unpaid and cancelled pickup orders, which took no money', async () => {
     const unpaid = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 1000]], pay: [] });
     const cancelled = sale({ when: '2026-01-15T15:30:00Z', lines: [['Books', 700]], pay: [['card', 700]] });

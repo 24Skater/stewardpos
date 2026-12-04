@@ -53,6 +53,17 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
+  TENDER_LABEL_SQL,
+  TENDER_TYPE_COLUMNS,
+  tenderTypeFromRow,
+  tenderTypePatchColumns,
+  type NewTenderType,
+  type TenderTotal,
+  type TenderType,
+  type TenderTypeDeletion,
+  type TenderTypePatch,
+} from './tenderTypes';
+import {
   assertAction,
   assertEditable,
   planReceive,
@@ -352,6 +363,8 @@ export function mapPaymentRow(row: DbRow): DbRow {
     reference: row.reference ?? null,
     createdAt: new Date(row.created_at as string).getTime(),
     registerId: row.register_id ?? null,
+    tenderTypeId: row.tender_type_id ?? null,
+    tenderName: row.tender_name ?? null,
   };
 }
 
@@ -1988,8 +2001,8 @@ export class PostgresAdapter {
         }
 
         const inserted = await client.query(
-          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id)
-           VALUES ($1, $2, $3, $4, $5)
+          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id, tender_type_id, tender_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING *`,
           [
             orderId,
@@ -1997,6 +2010,8 @@ export class PostgresAdapter {
             toCents(Number(payment.amount)),
             payment.reference ?? null,
             ctx.registerId ?? null,
+            payment.tenderTypeId ?? null,
+            payment.tenderName ?? null,
           ]
         );
         payments.push(mapPaymentRow(inserted.rows[0]));
@@ -3437,6 +3452,95 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error saving account mapping:', error);
       throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  // ===== Tender types (T-68) =====
+
+  async listTenderTypes(): Promise<TenderType[]> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types ORDER BY sort_order, lower(name)`);
+      return r.rows.map(tenderTypeFromRow);
+    } catch (error) {
+      logger.error('Error listing tender types:', error);
+      throw new DatabaseError('Failed to list tender types');
+    }
+  }
+
+  /** Row-level security hides another org's type, so it reads as missing here. */
+  async getTenderType(id: string): Promise<TenderType | null> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types WHERE id = $1`, [id]);
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading tender type:', error);
+      throw new DatabaseError('Failed to read tender type');
+    }
+  }
+
+  async createTenderType(input: NewTenderType): Promise<TenderType> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), $3, $4)
+         RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [input.name, input.enabled, input.referenceMode, input.referenceLabel]
+      );
+      return tenderTypeFromRow(r.rows[0]);
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error creating tender type:', error);
+      throw new DatabaseError('Failed to create tender type');
+    }
+  }
+
+  async updateTenderType(id: string, patch: TenderTypePatch): Promise<TenderType | null> {
+    const sets = tenderTypePatchColumns(patch);
+    if (sets.length === 0) return this.getTenderType(id);
+    try {
+      const r = await this.pool.query(
+        `UPDATE tender_types SET ${sets.map(([column], i) => `${column} = $${i + 2}`).join(', ')}
+         WHERE id = $1 RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [id, ...sets.map(([, value]) => value)]
+      );
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error updating tender type:', error);
+      throw new DatabaseError('Failed to update tender type');
+    }
+  }
+
+  async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
+    try {
+      const r = await this.pool.query(
+        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) RETURNING t.id',
+        [id]
+      );
+      if (r.rows.length > 0) return 'deleted';
+      return (await this.getTenderType(id)) ? 'in_use' : 'missing';
+    } catch (error) {
+      logger.error('Error deleting tender type:', error);
+      throw new DatabaseError('Failed to delete tender type');
+    }
+  }
+
+  /** What a drawer session's register took since it opened, by tender; a custom tender by the name it was rung under. */
+  async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT ${TENDER_LABEL_SQL} AS name, COUNT(*) AS count, SUM(p.amount_cents) AS cents
+         FROM cash_drawer_sessions s
+         JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                        AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+         WHERE s.id = $1
+         GROUP BY 1 ORDER BY 3 DESC, 1`,
+        [sessionId]
+      );
+      return r.rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
+    } catch (error) {
+      logger.error('Error reading drawer tender totals:', error);
+      throw new DatabaseError('Failed to read drawer tender totals');
     }
   }
 
@@ -6944,7 +7048,7 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
          FROM (
-           SELECT LOWER(p.method) as method, p.amount_cents as amount
+           SELECT ${TENDER_LABEL_SQL} as method, p.amount_cents as amount
            FROM payments p
            JOIN orders o ON o.id = p.order_id
            WHERE o.created_at >= to_timestamp($1 / 1000.0)

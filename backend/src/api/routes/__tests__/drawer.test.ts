@@ -9,6 +9,7 @@ const openDrawerSession = vi.fn();
 const closeDrawerSession = vi.fn();
 const getExpectedDrawerCash = vi.fn();
 const getDrawerDonations = vi.fn();
+const getDrawerTenderTotals = vi.fn();
 const getDrawerSessions = vi.fn();
 const getRegisterById = vi.fn();
 const getRegisters = vi.fn();
@@ -26,6 +27,7 @@ vi.mock('../../../services/database', () => ({
       closeDrawerSession,
       getExpectedDrawerCash,
       getDrawerDonations,
+      getDrawerTenderTotals,
       getDrawerSessions,
       getRegisterById,
       getRegisters,
@@ -96,6 +98,7 @@ beforeEach(() => {
   getOpenDrawerSession.mockResolvedValue({ ...OPEN_SESSION });
   getExpectedDrawerCash.mockResolvedValue(250.5);
   getDrawerDonations.mockResolvedValue(0);
+  getDrawerTenderTotals.mockResolvedValue([]);
   getDrawerSessions.mockResolvedValue([]);
   createAuditLog.mockResolvedValue({});
   // No X-Register-Id sent in most tests, so resolution falls back to the
@@ -129,6 +132,15 @@ describe('GET /api/drawer/current', () => {
 
     expect(response.body.data.donationsTotal).toBe(12);
     expect(getDrawerDonations).toHaveBeenCalledWith('ds-1');
+  });
+
+  it('lists what each tender took, a custom payment type by its name', async () => {
+    getDrawerTenderTotals.mockResolvedValue([{ name: 'Venmo', count: 2, amountCents: 3000 }]);
+
+    const response = await request(app).get('/api/drawer/current').set('Authorization', `Bearer ${token()}`);
+
+    expect(getDrawerTenderTotals).toHaveBeenCalledWith('ds-1');
+    expect(response.body.data.tenders).toEqual([{ name: 'Venmo', count: 2, amountCents: 3000 }]);
   });
 
   it('answers null when no drawer is open, rather than erroring', async () => {
@@ -344,16 +356,19 @@ describe('POST /api/drawer/close', () => {
     expect(response.body.data.variance).toBe(-2.5);
   });
 
-  it('reports donations taken on the closed session as their own total', async () => {
+  it('reports donations and the tender breakdown on the closed session', async () => {
     getDrawerDonations.mockResolvedValue(7.5);
     closeDrawerSession.mockResolvedValue({ ...OPEN_SESSION, status: 'closed', variance: 0 });
+    getDrawerTenderTotals.mockResolvedValue([{ name: 'Check', count: 1, amountCents: 1200 }]);
 
     const response = await request(app)
       .post('/api/drawer/close')
       .set('Authorization', `Bearer ${token()}`)
       .send({ countedCash: 250.5 });
 
+    expect(response.status).toBe(200);
     expect(response.body.data.donationsTotal).toBe(7.5);
+    expect(response.body.data.tenders).toEqual([{ name: 'Check', count: 1, amountCents: 1200 }]);
   });
 
   it('404s when nothing is open on the resolved register', async () => {

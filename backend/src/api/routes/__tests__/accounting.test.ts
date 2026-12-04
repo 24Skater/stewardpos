@@ -10,11 +10,12 @@ const deleteAccountMapping = vi.fn();
 const getJournalFacts = vi.fn();
 const createAuditLog = vi.fn();
 const getSettings = vi.fn();
+const listTenderTypes = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
-      getUserByEmail, listAccountMappings, setAccountMapping, deleteAccountMapping, getJournalFacts, createAuditLog, getSettings,
+      getUserByEmail, listAccountMappings, setAccountMapping, deleteAccountMapping, getJournalFacts, createAuditLog, getSettings, listTenderTypes,
     }),
   },
 }));
@@ -43,6 +44,7 @@ beforeEach(() => {
   ]);
   createAuditLog.mockResolvedValue({});
   getSettings.mockResolvedValue({ timezone: 'UTC' });
+  listTenderTypes.mockResolvedValue([]);
 });
 
 describe('accounting routes', () => {

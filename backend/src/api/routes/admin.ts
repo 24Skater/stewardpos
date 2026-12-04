@@ -828,18 +828,23 @@ router.get('/settings', requirePermission('settings', 'read'), async (_req: Auth
   try {
     const adapter = db.getAdapter();
     const settings = await adapter.getSettings();
+    // The payment types the register offers ride along so they are cached for offline use with the rest.
+    const tenderTypes = (await adapter.listTenderTypes()).filter((type) => type.enabled);
 
     res.json({
       success: true,
-      data: settings
-        ? withoutSecrets(settings as Record<string, unknown>)
-        : {
-            taxRateDefault: 0,
-            storeName: 'StewardPOS',
-            storeEmail: '',
-            storePhone: '',
-            timezone: 'UTC',
-          },
+      data: {
+        ...(settings
+          ? withoutSecrets(settings as Record<string, unknown>)
+          : {
+              taxRateDefault: 0,
+              storeName: 'StewardPOS',
+              storeEmail: '',
+              storePhone: '',
+              timezone: 'UTC',
+            }),
+        tenderTypes,
+      },
     });
   } catch (error) {
     next(error);

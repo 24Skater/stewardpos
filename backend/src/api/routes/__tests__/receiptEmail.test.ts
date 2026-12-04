@@ -130,6 +130,25 @@ describe('POST /api/receipts/:id/resend', () => {
     expect(sendEmail.mock.calls[0][0].text).not.toContain('Discount');
   });
 
+  it('shows the reference recorded against a custom payment type', async () => {
+    getOrderById.mockResolvedValue({
+      ...ORDER,
+      payments: [
+        { method: 'custom', tenderName: 'Check', reference: '1042' },
+        { method: 'custom', tenderName: 'Venmo', reference: null },
+        { method: 'cash', reference: 'ignored' },
+        { method: 'custom', reference: 'R-9' },
+      ],
+    });
+    await resend();
+
+    const { text } = sendEmail.mock.calls[0][0];
+    expect(text).toContain('Check: 1042');
+    expect(text).toContain('Payment: R-9');
+    expect(text).not.toContain('Venmo');
+    expect(text).not.toContain('ignored');
+  });
+
   it('reports a log-only send honestly rather than claiming delivery', async () => {
     // `console` is the default adapter. Calling a log entry a delivery is the
     // bug this replaces.
