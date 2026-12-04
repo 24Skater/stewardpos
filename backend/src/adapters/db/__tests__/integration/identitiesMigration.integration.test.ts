@@ -58,7 +58,7 @@ describe('migration 069 identities', () => {
   it('stops on emails that differ only by case, naming them, and changes nothing', async () => {
     await db.query(`INSERT INTO users (org_id, email, password_hash, name) VALUES ($1, 'A@x.test', 'h', 'A2')`, [ORG_B]);
     try {
-      await expect(apply([files[index069]])).rejects.toThrow(/differ only by case: A@x\.test, a@x\.test/);
+      await expect(apply([files[index069]])).rejects.toThrow(/differ only by case: (A@x\.test, a@x\.test|a@x\.test, A@x\.test)\./); // order follows the collation
       expect((await db.query(`SELECT to_regclass('public.identities') AS t`)).rows[0].t).toBeNull();
     } finally {
       await db.query(`DELETE FROM users WHERE email = 'A@x.test'`);
