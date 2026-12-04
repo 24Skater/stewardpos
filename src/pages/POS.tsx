@@ -33,6 +33,7 @@ import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
 import { useIdleLock } from "@/hooks/useIdleLock";
 import LockScreen from "@/components/register/LockScreen";
 import ActingAsBanner from "@/components/register/ActingAsBanner";
+import ConnectionIndicator from "@/components/register/ConnectionIndicator";
 import OverridePrompt, { type OverrideGrant } from "@/components/register/OverridePrompt";
 import { getDeviceToken, getSelectedRegisterId, subscribeToSelectedRegisterId } from "@/lib/register-device";
 import { ApiClientError } from "@/lib/api-client";
@@ -1463,6 +1464,7 @@ export default function POS() {
                 </Button>
               </div>
             )}
+            <ConnectionIndicator />
             <RegisterSwitcher />
             {displayOn && (
               <Button variant="outline" onClick={() => window.open('/display', '_blank')} className="border-border" size="sm">

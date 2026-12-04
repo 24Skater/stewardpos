@@ -3,6 +3,7 @@ import { authStore } from './auth-store';
 import type { SessionResponse } from './api/types';
 import { PERMISSION_RESOURCES, type RolePermissions } from './permissions';
 import { logger } from './logger';
+import { clearOnLogout } from './offline/identity';
 
 export interface AuthSession {
   user: {
@@ -93,6 +94,7 @@ export async function getCurrentSession(): Promise<AuthSession | null> {
 export function logout(): void {
   authStore.clearToken();
   currentSession = null;
+  void clearOnLogout();
   // Optionally call backend logout endpoint
   apiClient.post('/api/auth/logout').catch(() => {
     // Ignore errors on logout
