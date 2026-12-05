@@ -147,6 +147,17 @@ describe('generateSalesSummaryReport', () => {
     ).toBe('2026-08-01');
   });
 
+  it('names the period in the store zone, so a Los Angeles day is one day not two', () => {
+    const from = Date.parse('2026-08-01T07:00:00.000Z');
+    const to = Date.parse('2026-08-02T06:59:59.999Z');
+
+    expect(describeExportRange({ ...PAYLOAD.summary, from, to }, 'America/Los_Angeles')).toBe('2026-08-01');
+    expect(describeExportRange({ ...PAYLOAD.summary, from, to })).toBe('2026-08-01 to 2026-08-02');
+    expect(
+      measure(generateSalesSummaryReport({ ...PAYLOAD, timeZone: 'America/Los_Angeles', summary: { ...PAYLOAD.summary, from, to } }).totals, 'Period')
+    ).toBe('2026-08-01');
+  });
+
   it('keeps the daily rows summing to the net on the summary sheet', () => {
     const report = generateSalesSummaryReport(PAYLOAD);
 

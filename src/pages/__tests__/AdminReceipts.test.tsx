@@ -148,12 +148,14 @@ async function openReceipt() {
 }
 
 describe('AdminReceipts listing', () => {
-  it('asks the search endpoint for the default one-month window, since the plain list ignores filters', async () => {
+  it('asks the search endpoint for the default one-month window as a store day, since the plain list ignores filters', async () => {
     await renderLoaded();
 
     const query = api.search.mock.calls[0][0];
     expect(query).toMatchObject({ limit: 25, offset: 0, paymentMethod: undefined });
-    expect(query.endDate - query.startDate).toBeGreaterThanOrEqual(28 * 86_400_000);
+    // Calendar days for the server to resolve in the store's zone, and no end so the search runs to now.
+    expect(query.startDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(query.endDate).toBeUndefined();
     expect(api.list).not.toHaveBeenCalled();
   }, TIMEOUT);
 

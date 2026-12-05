@@ -21,6 +21,7 @@ vi.mock('@/hooks/queries', () => ({
   useMarginReport: () => idle,
   useCampaignReport: (range: unknown) => useCampaignReport(range),
   useSettings: () => ({ data: { features: {} } }),
+  useStoreTimezone: () => 'UTC',
   useRegisters: () => ({ data: [] }),
   useLocations: () => ({ data: [] }),
 }));

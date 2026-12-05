@@ -170,8 +170,8 @@ export const queryKeys = {
       locationId?: string;
       userId?: string;
       openOnly?: boolean;
-      from?: number;
-      to?: number;
+      from?: number | string;
+      to?: number | string;
       limit?: number;
       offset?: number;
     }) =>

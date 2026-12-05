@@ -19,7 +19,8 @@ import Barcode from '@/components/Barcode';
 import { printReceipt } from '@/lib/print-receipt';
 import { adminApi, receiptsApi, returnsApi, type ReturnReasonCode } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
-import { format, subDays, subMonths } from 'date-fns';
+import { format, parseISO, subDays, subMonths } from 'date-fns';
+import { toDateInput } from '@/lib/report-range';
 import { exportToCSV, exportToExcel, exportOrdersToPDF } from '@/lib/export-utils';
 import type { OrderItem as ExportOrderItem } from '@/lib/export-utils';
 import { getErrorMessage } from '@/lib/errors';
@@ -83,6 +84,7 @@ interface ReturnableItem {
 
 interface ReceiptSettings {
   storeName?: string;
+  timezone?: string;
   storePhone?: string;
   storeAddress?: string;
   storeCity?: string;
@@ -102,8 +104,17 @@ export default function AdminReceipts() {
   const [settings, setSettings] = useState<ReceiptSettings>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [startDate, setStartDate] = useState<Date | undefined>(subMonths(new Date(), 1));
-  const [endDate, setEndDate] = useState<Date | undefined>(new Date());
+  // No default end: the search runs to now, so no browser-local "today" decides which day a sale falls on.
+  const [endDate, setEndDate] = useState<Date | undefined>(undefined);
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
+  const timeZone = settings.timezone || 'UTC';
+  // The presets end on the store's today, not the browser's.
+  const showPreset = (startOf: (today: Date) => Date) => {
+    const today = parseISO(toDateInput(Date.now(), timeZone));
+    setStartDate(startOf(today));
+    setEndDate(today);
+    setPage(0);
+  };
   const [sourceFilter, setSourceFilter] = useState('');
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptOrder | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -158,8 +169,9 @@ export default function AdminReceipts() {
           limit,
           offset,
           query: searchQuery || undefined,
-          startDate: startDate?.getTime(),
-          endDate: endDate?.getTime(),
+          // The calendar day picked, resolved by the server in the store's time zone.
+          startDate: startDate ? format(startDate, 'yyyy-MM-dd') : undefined,
+          endDate: endDate ? format(endDate, 'yyyy-MM-dd') : undefined,
           paymentMethod: paymentFilter === 'all' ? undefined : paymentFilter,
           source: sourceFilter.trim() || undefined,
         })) as unknown as ReceiptOrder[];
@@ -467,13 +479,13 @@ export default function AdminReceipts() {
             </div>
 
             <div className="flex gap-2 mt-4">
-              <Button variant="ghost" size="sm" onClick={() => { setStartDate(subDays(new Date(), 7)); setEndDate(new Date()); setPage(0); }}>
+              <Button variant="ghost" size="sm" onClick={() => showPreset((today) => subDays(today, 7))}>
                 Last 7 Days
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => { setStartDate(subDays(new Date(), 30)); setEndDate(new Date()); setPage(0); }}>
+              <Button variant="ghost" size="sm" onClick={() => showPreset((today) => subDays(today, 30))}>
                 Last 30 Days
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => { setStartDate(subMonths(new Date(), 3)); setEndDate(new Date()); setPage(0); }}>
+              <Button variant="ghost" size="sm" onClick={() => showPreset((today) => subMonths(today, 3))}>
                 Last 3 Months
               </Button>
               <Button variant="ghost" size="sm" onClick={() => { setStartDate(undefined); setEndDate(undefined); setPage(0); }}>

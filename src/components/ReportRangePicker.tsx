@@ -8,6 +8,8 @@ interface ReportRangePickerProps {
   period: ReportPeriod;
   range: ReportRangeQuery;
   onChange: (period: ReportPeriod, range: ReportRangeQuery) => void;
+  /** The store's IANA zone; presets are days in it. */
+  timeZone?: string;
 }
 
 const PRESETS: Exclude<ReportPeriod, 'custom'>[] = ['today', '7days', '30days'];
@@ -23,7 +25,7 @@ const PRESETS: Exclude<ReportPeriod, 'custom'>[] = ['today', '7days', '30days'];
  * screen-reader-accessible without any work, they carry the platform's own
  * locale handling, and the value is already the `YYYY-MM-DD` the API takes.
  */
-export default function ReportRangePicker({ period, range, onChange }: ReportRangePickerProps) {
+export default function ReportRangePicker({ period, range, onChange, timeZone }: ReportRangePickerProps) {
   const setCustom = (patch: Partial<ReportRangeQuery>) => {
     const next = { ...range, ...patch };
     // Typing a start after the end would ask the server for a backwards range
@@ -48,7 +50,7 @@ export default function ReportRangePicker({ period, range, onChange }: ReportRan
             key={preset}
             variant={period === preset ? 'default' : 'outline'}
             aria-pressed={period === preset}
-            onClick={() => onChange(preset, periodRange(preset))}
+            onClick={() => onChange(preset, periodRange(preset, Date.now(), timeZone))}
           >
             {PERIOD_LABELS[preset]}
           </Button>

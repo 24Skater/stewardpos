@@ -36,6 +36,10 @@ Pick a date range (at most 366 days) and choose Download CSV: columns are Date, 
 
 Use the Format picker to download a file that imports into QuickBooks Online, QuickBooks Desktop (IIF) or Xero instead; see [accounting-exports.md](accounting-exports.md) for the import steps.
 
+## Days and time zones
+
+Reports, exports and the books all count a day the same way: a calendar day in the store time zone (Settings > time zone, an IANA name such as America/Los_Angeles). A 22:00 sale in Los Angeles counts on that local day in Sales by day, the report totals, the CSV exports and the journal, not on the next UTC day. "Today", "Last 7 Days" and "Last 30 Days" are store days, and a day is 23 or 25 hours long on the days the clocks change. If the time zone is blank or not a real zone, the store counts in UTC. The hourly report keeps using each register's location time zone. Stores with locations in different zones still use the one store zone for daily figures.
+
 ## Not covered yet
 
 Gift cards voided or expired, reloads taken outside a sale, and cash drawer over/short are not in the journal.

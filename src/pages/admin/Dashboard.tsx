@@ -6,7 +6,8 @@ import type { Customer } from '@/lib/api';
 import { DollarSign, ShoppingCart, Package, AlertTriangle, Briefcase, FileText, Users, Tag, Store } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import { periodRange, toDateInput } from '@/lib/report-range';
+import { useSettings } from '@/hooks/queries';
+import { periodRange, shiftDay, startOfStoreDay } from '@/lib/report-range';
 
 interface Quote {
   id: string;
@@ -34,17 +35,21 @@ export default function Dashboard() {
   const [salesData, setSalesData] = useState<{ date: string; sales: number; orders: number; services: number }[]>([]);
   const [recentQuotes, setRecentQuotes] = useState<Quote[]>([]);
 
+  // "Today" and the week are days in the store's zone, so wait for settings before asking the server.
+  const { data: settings, isLoading: settingsLoading } = useSettings();
+  const timeZone = settings?.timezone || 'UTC';
+
   useEffect(() => {
-    loadStats();
-  }, []);
+    if (!settingsLoading) loadStats();
+  }, [settingsLoading, timeZone]);
 
   const loadStats = async () => {
     try {
       // Today's takings and the weekly series come from the reporting API,
       // summed by the database. This screen used to download every order the
       // shop had ever taken to work out two tiles and a chart.
-      const week = periodRange('7days');
-      const today = periodRange('today');
+      const week = periodRange('7days', Date.now(), timeZone);
+      const today = periodRange('today', Date.now(), timeZone);
 
       const [
         todaySummary,
@@ -79,7 +84,7 @@ export default function Dashboard() {
 
       // The same instant the sales tiles were asked about, so "today" means one
       // thing on this screen rather than two.
-      const todayTimestamp = Date.parse(`${today.from}T00:00:00.000Z`);
+      const todayTimestamp = startOfStoreDay(today.from as string, timeZone);
 
       // Low stock, counted by product rather than by variant, so a shirt that is
       // low in three sizes reads as one thing to reorder.
@@ -125,19 +130,20 @@ export default function Dashboard() {
 
       const chartData = [];
       for (let i = 6; i >= 0; i--) {
-        const dayStart = Date.parse(`${toDateInput(Date.now() - i * 86400000)}T00:00:00.000Z`);
-        const key = toDateInput(dayStart);
+        const key = shiftDay(today.from as string, -i);
+        const dayStart = startOfStoreDay(key, timeZone);
+        const dayEnd = startOfStoreDay(shiftDay(key, 1), timeZone);
         const day = salesForDay.get(key);
 
         const dayQuotes = quotes.filter(
           (q) =>
             q.createdAt >= dayStart &&
-            q.createdAt < dayStart + 86400000 &&
+            q.createdAt < dayEnd &&
             q.status === 'completed'
         );
 
         chartData.push({
-          date: new Date(dayStart).toLocaleDateString('en-US', {
+          date: new Date(`${key}T00:00:00Z`).toLocaleDateString('en-US', {
             month: 'short',
             day: 'numeric',
             timeZone: 'UTC',

@@ -29,10 +29,11 @@ import {
   useMarginReport,
   useCampaignReport,
   useSettings,
+  useStoreTimezone,
   useRegisters,
   useLocations,
 } from '@/hooks/queries';
-import { describeRange, periodRange, type ReportPeriod } from '@/lib/report-range';
+import { describeRange, endOfStoreDay, periodRange, startOfStoreDay, type ReportPeriod } from '@/lib/report-range';
 import { getErrorMessage } from '@/lib/errors';
 
 interface Quote {
@@ -46,8 +47,14 @@ interface Quote {
 }
 
 export default function AdminReports() {
+  const timeZone = useStoreTimezone();
   const [period, setPeriod] = useState<ReportPeriod>('today');
-  const [range, setRange] = useState(() => periodRange('today'));
+  // Only a hand-picked range is stored; a preset is worked out from the store's zone, so it is right once settings load.
+  const [customRange, setCustomRange] = useState<ReportRangeQuery>({});
+  const range = useMemo(
+    () => (period === 'custom' ? customRange : periodRange(period, Date.now(), timeZone)),
+    [period, customRange, timeZone]
+  );
 
   /**
    * The register/location narrowing every report on this screen shares.
@@ -123,10 +130,10 @@ export default function AdminReports() {
    * half-migrated.
    */
   const rangeBounds = useMemo(() => {
-    const from = range.from ? Date.parse(`${range.from}T00:00:00.000Z`) : 0;
-    const to = range.to ? Date.parse(`${range.to}T23:59:59.999Z`) : Date.now();
+    const from = range.from ? startOfStoreDay(range.from, timeZone) : 0;
+    const to = range.to ? endOfStoreDay(range.to, timeZone) : Date.now();
     return { from, to };
-  }, [range.from, range.to]);
+  }, [range.from, range.to, timeZone]);
 
   useEffect(() => {
     const loadServices = async () => {
@@ -198,10 +205,11 @@ export default function AdminReports() {
           </div>
           <ReportRangePicker
             period={period}
+            timeZone={timeZone}
             range={range}
             onChange={(nextPeriod, nextRange) => {
               setPeriod(nextPeriod);
-              setRange(nextRange);
+              setCustomRange(nextRange);
             }}
           />
         </div>

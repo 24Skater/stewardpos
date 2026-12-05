@@ -218,21 +218,22 @@ describe('AdminExports date window', () => {
     expect(toasts.at(-1)).toMatchObject({ title: 'Export completed successfully' });
   }, TIMEOUT);
 
-  it('includes a sale from the evening of the end date, west of UTC', async () => {
-    const previousTz = process.env.TZ;
-    process.env.TZ = 'America/New_York';
-    try {
-      api.orders.mockResolvedValue([order('o-evening', new Date(2026, 0, 20, 20).getTime(), 9, { items: [item('Jam', 1, 9)] })]);
-      await renderLoaded();
-      setRange('2026-01-20', '2026-01-20');
+  it('counts the evening of the end date in the store zone, west of UTC', async () => {
+    // 20:00 on 20 January in New York is 01:00 on the 21st in UTC; 01:00 on the 21st there is the next store day.
+    api.settings.mockResolvedValue({ storeName: 'Corner Store', timezone: 'America/New_York' });
+    api.orders.mockResolvedValue([
+      order('o-evening', Date.parse('2026-01-21T01:00:00.000Z'), 9, { items: [item('Jam', 1, 9)] }),
+      order('o-next-day', Date.parse('2026-01-21T06:00:00.000Z'), 9, { items: [item('Bread', 1, 9)] }),
+    ]);
+    await renderLoaded();
+    await waitFor(() => expect(api.settings).toHaveBeenCalled());
+    setRange('2026-01-20', '2026-01-20');
 
-      await exportAs('Export sales item as CSV');
+    await exportAs('Export sales item as CSV');
 
-      expect(files[0]?.text ?? '').toContain('Jam');
-    } finally {
-      if (previousTz === undefined) delete process.env.TZ;
-      else process.env.TZ = previousTz;
-    }
+    const text = files[0]?.text ?? '';
+    expect(text).toContain('Jam');
+    expect(text).not.toContain('Bread');
   }, TIMEOUT);
 
   it('fills in this month and clears back to everything', async () => {

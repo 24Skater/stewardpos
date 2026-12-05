@@ -66,15 +66,6 @@ function formatDuration(row: RegisterShift): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
 
-/** A date input holds a local calendar day; the API takes epoch milliseconds. */
-function startOfDay(value: string): number | undefined {
-  return value ? new Date(`${value}T00:00:00`).getTime() : undefined;
-}
-
-function endOfDay(value: string): number | undefined {
-  return value ? new Date(`${value}T23:59:59.999`).getTime() : undefined;
-}
-
 export default function AdminShifts() {
   const [registerId, setRegisterId] = useState(ANY);
   const [userId, setUserId] = useState(ANY);
@@ -97,8 +88,9 @@ export default function AdminShifts() {
     // `undefined` rather than `false`, so "all shifts" leaves the parameter
     // off the URL entirely instead of sending a filter that means nothing.
     openOnly: openOnly || undefined,
-    from: startOfDay(from),
-    to: endOfDay(to),
+    // A store day (YYYY-MM-DD); the server resolves it in the store's time zone.
+    from: from || undefined,
+    to: to || undefined,
   });
 
   // `getList` returns the paginated envelope, not a bare array.

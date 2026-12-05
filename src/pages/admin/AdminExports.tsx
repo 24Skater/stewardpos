@@ -21,7 +21,6 @@ import {
   Store,
   ShieldAlert
 } from 'lucide-react';
-import { endOfDay, parseISO, startOfDay } from 'date-fns';
 import AdminLayout from '@/components/AdminLayout';
 import {
   customersApi,
@@ -37,7 +36,8 @@ import {
   exportSalesSummaryToExcel,
   exportSalesSummaryToPDF,
 } from '@/lib/export-sales-summary';
-import { useSettings } from '@/hooks/queries';
+import { useSettings, useStoreTimezone } from '@/hooks/queries';
+import { endOfStoreDay, startOfStoreDay, toDateInput } from '@/lib/report-range';
 import { 
   exportToCSV,
   exportToExcel,
@@ -215,6 +215,8 @@ export default function AdminExports() {
   // Store identity for the PDF header: an exported report that does not say
   // which shop it came from is not much use once it leaves the building.
   const { data: settings } = useSettings();
+  // Every day on this screen, and in the files it writes, is a day in the store's time zone.
+  const timeZone = useStoreTimezone();
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedCustomer, setSelectedCustomer] = useState<string>('');
@@ -263,11 +265,11 @@ export default function AdminExports() {
   const filterByDateRange = <T extends { createdAt: number }>(items: T[]) => {
     let filtered = items;
     if (startDate) {
-      const start = startOfDay(parseISO(startDate)).getTime();
+      const start = startOfStoreDay(startDate, timeZone);
       filtered = filtered.filter(item => item.createdAt >= start);
     }
     if (endDate) {
-      const end = endOfDay(parseISO(endDate)).getTime();
+      const end = endOfStoreDay(endDate, timeZone);
       filtered = filtered.filter(item => item.createdAt <= end);
     }
     return filtered;
@@ -316,6 +318,7 @@ export default function AdminExports() {
             ]);
 
           const payload = {
+            timeZone,
             summary,
             byDay,
             topProducts,
@@ -346,9 +349,9 @@ export default function AdminExports() {
           const range = { from: startDate || undefined, to: endDate || undefined };
           const { registers } = await reportsApi.salesByRegister(range);
           if (format === 'excel') {
-            await wrote(exportRegisterReportToExcel(registers, range));
+            await wrote(exportRegisterReportToExcel(registers, { ...range, timeZone }));
           } else {
-            await wrote(exportRegisterReportToCSV(registers, range));
+            await wrote(exportRegisterReportToCSV(registers, { ...range, timeZone }));
           }
           break;
         }
@@ -357,9 +360,9 @@ export default function AdminExports() {
           const range = { from: startDate || undefined, to: endDate || undefined };
           const cashiers = await reportsApi.salesByCashier(range);
           if (format === 'excel') {
-            await wrote(exportCashierReportToExcel(cashiers, range));
+            await wrote(exportCashierReportToExcel(cashiers, { ...range, timeZone }));
           } else {
-            await wrote(exportCashierReportToCSV(cashiers, range));
+            await wrote(exportCashierReportToCSV(cashiers, { ...range, timeZone }));
           }
           break;
         }
@@ -368,9 +371,9 @@ export default function AdminExports() {
           const range = { from: startDate || undefined, to: endDate || undefined };
           const variance = await reportsApi.drawerVarianceByRegister(range);
           if (format === 'excel') {
-            await wrote(exportDrawerVarianceReportToExcel(variance, range));
+            await wrote(exportDrawerVarianceReportToExcel(variance, { ...range, timeZone }));
           } else {
-            await wrote(exportDrawerVarianceReportToCSV(variance, range));
+            await wrote(exportDrawerVarianceReportToCSV(variance, { ...range, timeZone }));
           }
           break;
         }
@@ -379,9 +382,9 @@ export default function AdminExports() {
           const range = { from: startDate || undefined, to: endDate || undefined };
           const noSales = await reportsApi.noSaleCounts(range);
           if (format === 'excel') {
-            await wrote(exportNoSaleReportToExcel(noSales, range));
+            await wrote(exportNoSaleReportToExcel(noSales, { ...range, timeZone }));
           } else {
-            await wrote(exportNoSaleReportToCSV(noSales, range));
+            await wrote(exportNoSaleReportToCSV(noSales, { ...range, timeZone }));
           }
           break;
         }
@@ -451,7 +454,7 @@ export default function AdminExports() {
         }
         
         case 'customer-list': {
-          const data = generateCustomerListReport(customers);
+          const data = generateCustomerListReport(customers, timeZone);
           if (format === 'pdf') {
             await exportCustomerListToPDF(data);
           } else if (format === 'excel') {
@@ -476,7 +479,7 @@ export default function AdminExports() {
           const customerOrders = orders.filter(o => (!!customer.email && o.customerEmail === customer.email) || (!!customer.phone && o.customerPhone === customer.phone));
           const customerQuotes = quotes.filter(q => q.customerId === customer.id);
           const { customer: customerInfo, transactions } = generateCustomerOrderHistoryReport(
-            customer, customerOrders, customerQuotes
+            customer, customerOrders, customerQuotes, timeZone
           );
           
           if (format === 'excel') {
@@ -495,7 +498,7 @@ export default function AdminExports() {
           customers.forEach(customer => {
             const customerOrders = orders.filter(o => (!!customer.email && o.customerEmail === customer.email) || (!!customer.phone && o.customerPhone === customer.phone));
             const customerQuotes = quotes.filter(q => q.customerId === customer.id);
-            const { transactions } = generateCustomerOrderHistoryReport(customer, customerOrders, customerQuotes);
+            const { transactions } = generateCustomerOrderHistoryReport(customer, customerOrders, customerQuotes, timeZone);
             transactions.forEach(t => allHistories.push({ ...t, 'Customer': customer.name }));
           });
           
@@ -553,7 +556,7 @@ export default function AdminExports() {
         
         case 'returns-all': {
           const filteredReturns = filterByDateRange(returns);
-          const data = generateReturnsReport(filteredReturns);
+          const data = generateReturnsReport(filteredReturns, timeZone);
           if (format === 'pdf') {
             await exportReturnsToPDF(filteredReturns);
           } else if (format === 'excel') {
@@ -672,14 +675,14 @@ export default function AdminExports() {
               </div>
               <div className="col-span-2 flex items-end gap-2">
                 <Button variant="outline" size="sm" onClick={() => {
-                  const today = new Date();
-                  setStartDate(new Date(today.getFullYear(), today.getMonth(), 1).toISOString().split('T')[0]);
-                  setEndDate(today.toISOString().split('T')[0]);
+                  const today = toDateInput(Date.now(), timeZone);
+                  setStartDate(`${today.slice(0, 8)}01`);
+                  setEndDate(today);
                 }}>This Month</Button>
                 <Button variant="outline" size="sm" onClick={() => {
-                  const today = new Date();
-                  setStartDate(new Date(today.getFullYear(), 0, 1).toISOString().split('T')[0]);
-                  setEndDate(today.toISOString().split('T')[0]);
+                  const today = toDateInput(Date.now(), timeZone);
+                  setStartDate(`${today.slice(0, 4)}-01-01`);
+                  setEndDate(today);
                 }}>This Year</Button>
                 <Button variant="ghost" size="sm" onClick={() => { setStartDate(''); setEndDate(''); }}>Clear</Button>
               </div>

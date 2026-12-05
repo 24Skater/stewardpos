@@ -5,6 +5,7 @@
  * themselves. Re-exports the two writers so existing callers keep one import.
  */
 import type { ExportRow, Settings, AutoTableDoc } from './export-core';
+import { toDateInput } from './report-range';
 import {
   cellNum,
   cellStr,
@@ -268,7 +269,7 @@ export function generateTrendingReport(orders: Order[], quotes: Quote[], days: n
 
 // ========== CUSTOMER REPORTS ==========
 
-export function generateCustomerListReport(customers: Customer[]) {
+export function generateCustomerListReport(customers: Customer[], timeZone?: string) {
   return customers.map(c => ({
     'Name': c.name,
     'Organization': c.org || '',
@@ -279,19 +280,20 @@ export function generateCustomerListReport(customers: Customer[]) {
     'State': c.state || '',
     'ZIP': c.zip || '',
     'Country': c.country || '',
-    'Created': new Date(c.createdAt).toLocaleDateString(),
+    'Created': toDateInput(c.createdAt, timeZone),
   }));
 }
 
 export function generateCustomerOrderHistoryReport(
   customer: Customer, 
   orders: Order[], 
-  quotes: Quote[]
+  quotes: Quote[],
+  timeZone?: string
 ) {
   const orderData = orders.map(o => ({
     'Type': 'POS Sale',
     'ID': o.id,
-    'Date': new Date(o.createdAt).toLocaleDateString(),
+    'Date': toDateInput(o.createdAt, timeZone),
     'Items': o.items?.length || 0,
     'Total': o.total,
     'Status': 'Completed',
@@ -301,7 +303,7 @@ export function generateCustomerOrderHistoryReport(
   const quoteData = quotes.map(q => ({
     'Type': 'Service Quote',
     'ID': q.id,
-    'Date': new Date(q.createdAt).toLocaleDateString(),
+    'Date': toDateInput(q.createdAt, timeZone),
     'Items': q.items?.length || 0,
     'Total': q.total,
     'Status': q.status,
@@ -627,10 +629,10 @@ export interface ReturnItem {
   restocked: boolean;
 }
 
-export function generateReturnsReport(returns: Return[]) {
+export function generateReturnsReport(returns: Return[], timeZone?: string) {
   return returns.map(r => ({
     'Return #': r.returnNumber,
-    'Date': new Date(r.createdAt).toLocaleDateString(),
+    'Date': toDateInput(r.createdAt, timeZone),
     'Type': r.returnType,
     'Customer': r.customerName || r.customerEmail || 'Guest',
     'Status': r.status,
