@@ -5,14 +5,13 @@
  * themselves. Re-exports the two writers so existing callers keep one import.
  */
 import type { ExportRow, Settings, AutoTableDoc } from './export-core';
+import { shiftDay, startOfStoreDay, toDateInput } from './report-range';
 import {
   cellNum,
   cellStr,
   createPDFHeader,
   exportToCSV,
   exportToExcel,
-  getMonthName,
-  getWeekLabel,
   loadPdfKit,
 } from './export-core';
 
@@ -112,49 +111,57 @@ interface ProductVariant {
 
 // ========== SALES REPORTS ==========
 
-export function generateSalesMoMReport(orders: Order[]) {
+/** "January 2026" for a `YYYY-MM-DD` store day; the label is read in UTC so the browser zone cannot move it. */
+const monthLabel = (day: string): string =>
+  new Date(`${day.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', timeZone: 'UTC' });
+
+/** The Sunday on or before a `YYYY-MM-DD` store day (weeks start on Sunday, as before). */
+const weekStart = (day: string): string => shiftDay(day, -new Date(`${day}T00:00:00Z`).getUTCDay());
+
+const weekLabel = (start: string): string =>
+  `Week of ${new Date(`${start}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+
+/** Months, weeks and days below are those of the store's time zone, so an export matches the on-screen report. */
+export function generateSalesMoMReport(orders: Order[], timeZone?: string) {
   const monthlyData = new Map<string, { revenue: number; orders: number; items: number }>();
-  
+
   orders.forEach(order => {
-    const month = getMonthName(new Date(order.createdAt));
+    const month = toDateInput(order.createdAt, timeZone).slice(0, 7);
     const existing = monthlyData.get(month) || { revenue: 0, orders: 0, items: 0 };
     existing.revenue += order.total;
     existing.orders += 1;
     existing.items += order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
     monthlyData.set(month, existing);
   });
-  
+
   return Array.from(monthlyData.entries())
+    .sort(([a], [b]) => (a < b ? 1 : -1))
     .map(([month, data]) => ({
-      'Month': month,
+      'Month': monthLabel(`${month}-01`),
       'Total Revenue': data.revenue,
       'Order Count': data.orders,
       'Items Sold': data.items,
       'Avg Order Value': data.orders > 0 ? data.revenue / data.orders : 0,
-    }))
-    .sort((a, b) => new Date(b.Month).getTime() - new Date(a.Month).getTime());
+    }));
 }
 
-export function generateSalesWoWReport(orders: Order[]) {
+export function generateSalesWoWReport(orders: Order[], timeZone?: string) {
   // Keyed by week-start date (includes the year) so the same week in different years stays apart.
-  const weeklyData = new Map<string, { week: string; revenue: number; orders: number; items: number; startDate: Date }>();
+  const weeklyData = new Map<string, { revenue: number; orders: number; items: number }>();
 
   orders.forEach(order => {
-    const date = new Date(order.createdAt);
-    const startOfWeek = new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
-    const key = String(startOfWeek.getTime());
-
-    const existing = weeklyData.get(key) || { week: getWeekLabel(date), revenue: 0, orders: 0, items: 0, startDate: startOfWeek };
+    const key = weekStart(toDateInput(order.createdAt, timeZone));
+    const existing = weeklyData.get(key) || { revenue: 0, orders: 0, items: 0 };
     existing.revenue += order.total;
     existing.orders += 1;
     existing.items += order.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
     weeklyData.set(key, existing);
   });
 
-  return Array.from(weeklyData.values())
-    .sort((a, b) => b.startDate.getTime() - a.startDate.getTime())
-    .map(data => ({
-      'Week': data.week,
+  return Array.from(weeklyData.entries())
+    .sort(([a], [b]) => (a < b ? 1 : -1))
+    .map(([start, data]) => ({
+      'Week': weekLabel(start),
       'Total Revenue': data.revenue,
       'Order Count': data.orders,
       'Items Sold': data.items,
@@ -212,10 +219,19 @@ export function generateSalesByItemReport(orders: Order[]) {
     .sort((a, b) => b['Total Revenue'] - a['Total Revenue']);
 }
 
-export function generateTrendingReport(orders: Order[], quotes: Quote[], days: number = 30) {
-  const cutoffDate = Date.now() - days * 24 * 60 * 60 * 1000;
+export function generateTrendingReport(
+  orders: Order[],
+  quotes: Quote[],
+  days: number = 30,
+  timeZone?: string,
+  now: number = Date.now()
+) {
+  // The last `days` store days including today, against the `days` store days before them.
+  const today = toDateInput(now, timeZone);
+  const cutoffDate = startOfStoreDay(shiftDay(today, -(days - 1)), timeZone);
+  const previousStart = startOfStoreDay(shiftDay(today, -(2 * days - 1)), timeZone);
   const recentOrders = orders.filter(o => o.createdAt >= cutoffDate);
-  const olderOrders = orders.filter(o => o.createdAt < cutoffDate && o.createdAt >= cutoffDate - days * 24 * 60 * 60 * 1000);
+  const olderOrders = orders.filter(o => o.createdAt < cutoffDate && o.createdAt >= previousStart);
   
   // Product trends
   const recentItemSales = new Map<string, number>();
@@ -268,7 +284,7 @@ export function generateTrendingReport(orders: Order[], quotes: Quote[], days: n
 
 // ========== CUSTOMER REPORTS ==========
 
-export function generateCustomerListReport(customers: Customer[]) {
+export function generateCustomerListReport(customers: Customer[], timeZone?: string) {
   return customers.map(c => ({
     'Name': c.name,
     'Organization': c.org || '',
@@ -279,19 +295,20 @@ export function generateCustomerListReport(customers: Customer[]) {
     'State': c.state || '',
     'ZIP': c.zip || '',
     'Country': c.country || '',
-    'Created': new Date(c.createdAt).toLocaleDateString(),
+    'Created': toDateInput(c.createdAt, timeZone),
   }));
 }
 
 export function generateCustomerOrderHistoryReport(
   customer: Customer, 
   orders: Order[], 
-  quotes: Quote[]
+  quotes: Quote[],
+  timeZone?: string
 ) {
   const orderData = orders.map(o => ({
     'Type': 'POS Sale',
     'ID': o.id,
-    'Date': new Date(o.createdAt).toLocaleDateString(),
+    'Date': toDateInput(o.createdAt, timeZone),
     'Items': o.items?.length || 0,
     'Total': o.total,
     'Status': 'Completed',
@@ -301,7 +318,7 @@ export function generateCustomerOrderHistoryReport(
   const quoteData = quotes.map(q => ({
     'Type': 'Service Quote',
     'ID': q.id,
-    'Date': new Date(q.createdAt).toLocaleDateString(),
+    'Date': toDateInput(q.createdAt, timeZone),
     'Items': q.items?.length || 0,
     'Total': q.total,
     'Status': q.status,
@@ -627,10 +644,10 @@ export interface ReturnItem {
   restocked: boolean;
 }
 
-export function generateReturnsReport(returns: Return[]) {
+export function generateReturnsReport(returns: Return[], timeZone?: string) {
   return returns.map(r => ({
     'Return #': r.returnNumber,
-    'Date': new Date(r.createdAt).toLocaleDateString(),
+    'Date': toDateInput(r.createdAt, timeZone),
     'Type': r.returnType,
     'Customer': r.customerName || r.customerEmail || 'Guest',
     'Status': r.status,
@@ -671,11 +688,11 @@ export function generateReturnsByCustomerReport(returns: Return[], customers: Cu
     .sort((a, b) => b['Total Returns'] - a['Total Returns']);
 }
 
-export function generateReturnsMonthlyReport(returns: Return[]) {
+export function generateReturnsMonthlyReport(returns: Return[], timeZone?: string) {
   const monthlyData = new Map<string, { count: number; refunded: number; pending: number }>();
   
   returns.forEach(ret => {
-    const month = getMonthName(new Date(ret.createdAt));
+    const month = toDateInput(ret.createdAt, timeZone).slice(0, 7);
     const existing = monthlyData.get(month) || { count: 0, refunded: 0, pending: 0 };
     existing.count += 1;
     if (ret.status === 'completed') {
@@ -687,13 +704,13 @@ export function generateReturnsMonthlyReport(returns: Return[]) {
   });
   
   return Array.from(monthlyData.entries())
+    .sort(([a], [b]) => (a < b ? 1 : -1))
     .map(([month, data]) => ({
-      'Month': month,
+      'Month': monthLabel(`${month}-01`),
       'Total Returns': data.count,
       'Refunded Amount': data.refunded,
       'Pending Amount': data.pending,
-    }))
-    .sort((a, b) => new Date(b.Month).getTime() - new Date(a.Month).getTime());
+    }));
 }
 
 export function generateReturnsByReasonReport(returns: Return[]) {

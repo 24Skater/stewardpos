@@ -92,7 +92,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = salesSummarySchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
       res.json({ success: true, data: await reports.getSalesSummary(range, { ...filter, campaignId: campaign?.id }) });
@@ -108,7 +108,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = campaignReportSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
       res.json({ success: true, data: { ...range, campaigns: await getCampaignFigures(range, campaign?.id) } });
     } catch (error) {
@@ -123,7 +123,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = campaignReportSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
       const csv = campaignFiguresToCsv(await getCampaignFigures(range, campaign?.id), cell);
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -141,7 +141,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getSalesByDay(range, filter) });
     } catch (error) {
@@ -156,7 +156,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getTaxByRate(range, filter) });
     } catch (error) {
@@ -183,7 +183,7 @@ router.get(
   requirePermission('reports', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const range = reports.parseRange(rangeSchema.parse(req.query));
+      const range = await reports.parseRange(rangeSchema.parse(req.query));
       res.json({ success: true, data: await reports.getGiftCardLiability(range) });
     } catch (error) {
       next(badRequest(error));
@@ -197,7 +197,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = topProductsSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const limit = reports.parseTopProductsLimit(query.limit);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getTopProducts(range, limit, filter) });
@@ -212,7 +212,7 @@ router.get(
   requirePermission('reports', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const range = reports.parseRange(rangeSchema.parse(req.query));
+      const range = await reports.parseRange(rangeSchema.parse(req.query));
       res.json({ success: true, data: await reports.getMarginByProduct(range) });
     } catch (error) {
       next(badRequest(error));
@@ -226,7 +226,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getPaymentMix(range, filter) });
     } catch (error) {
@@ -241,7 +241,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getReturnsSummary(range, filter) });
     } catch (error) {
@@ -263,7 +263,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       const [registers, capabilitySplit] = await Promise.all([
         reports.getSalesByRegister(range, filter),
@@ -282,7 +282,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getSalesByCashier(range, filter) });
     } catch (error) {
@@ -297,7 +297,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getSalesByLocation(range, filter) });
     } catch (error) {
@@ -312,7 +312,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getDrawerVarianceByRegister(range, filter) });
     } catch (error) {
@@ -327,7 +327,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = rangeSchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
       res.json({ success: true, data: await reports.getNoSaleCounts(range, filter) });
     } catch (error) {
@@ -342,7 +342,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = registerHourlySchema.parse(req.query);
-      const range = reports.parseRange(query);
+      const range = await reports.parseRange(query);
       res.json({ success: true, data: await reports.getRegisterHourly(range, query.registerId) });
     } catch (error) {
       next(badRequest(error));

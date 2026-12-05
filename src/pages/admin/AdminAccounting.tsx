@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { format, subDays } from 'date-fns';
 import { AlertTriangle, Download } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +10,8 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AdminLayout from '@/components/AdminLayout';
 import { accountingApi } from '@/lib/api';
+import { useSettings, useStoreTimezone } from '@/hooks/queries';
+import { shiftDay, toDateInput } from '@/lib/report-range';
 import type { AccountMapping, JournalFormat, JournalSourceKind } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 import QuickBooksPanel from '@/components/accounting/QuickBooksPanel';
@@ -36,7 +37,6 @@ const FORMATS: Array<{ format: JournalFormat; label: string; extension: string }
 ];
 const SELECT_CLASS = 'h-10 w-full rounded-md border border-input bg-background px-3 text-sm';
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
-const today = () => format(new Date(), 'yyyy-MM-dd');
 const kindLabel = (kind: string) => KINDS.find((k) => k.kind === kind)?.label ?? kind;
 const sourceLabel = (kind: string, id: string | null) => (id ? `${kindLabel(kind)}: ${id}` : `${kindLabel(kind)} (all others)`);
 
@@ -115,8 +115,14 @@ function AddMapping({ onError, initial }: { onError: (message: string) => void; 
 }
 
 export default function AdminAccounting() {
-  const [from, setFrom] = useState(() => format(subDays(new Date(), 6), 'yyyy-MM-dd'));
-  const [to, setTo] = useState(today);
+  // The week to the store's today (the zone the journal is cut in), until the user picks days.
+  const { isLoading: settingsLoading } = useSettings();
+  const timeZone = useStoreTimezone();
+  const storeToday = toDateInput(Date.now(), timeZone);
+  const [pickedFrom, setFrom] = useState('');
+  const [pickedTo, setTo] = useState('');
+  const from = pickedFrom || shiftDay(storeToday, -6);
+  const to = pickedTo || storeToday;
   const [fileFormat, setFileFormat] = useState<JournalFormat>('csv');
   const [byCampaign, setByCampaign] = useState(false);
   const [error, setError] = useState('');
@@ -178,7 +184,7 @@ export default function AdminAccounting() {
                 <input id="journal-campaigns" type="checkbox" checked={byCampaign} onChange={(e) => setByCampaign(e.target.checked)} />
                 <Label htmlFor="journal-campaigns">Split by campaign (adds a Campaign column, QuickBooks class or Xero tracking)</Label>
               </div>
-              <Button onClick={() => download.mutate()} disabled={!from || !to || download.isPending}>
+              <Button onClick={() => download.mutate()} disabled={settingsLoading || !from || !to || download.isPending}>
                 <Download className="mr-2 h-4 w-4" /> Download
               </Button>
             </div>

@@ -23,6 +23,7 @@ const getSalesByLocation = vi.fn();
 const getDrawerVarianceByRegister = vi.fn();
 const getNoSaleCounts = vi.fn();
 const getRegisterHourly = vi.fn();
+const getSettings = vi.fn();
 
 vi.mock('../database', () => ({
   default: {
@@ -39,6 +40,7 @@ vi.mock('../database', () => ({
       getDrawerVarianceByRegister,
       getNoSaleCounts,
       getRegisterHourly,
+      getSettings,
     }),
   },
 }));
@@ -53,41 +55,112 @@ beforeEach(() => {
   getSalesTotals.mockResolvedValue(NO_SALES);
   getReturnsTotals.mockResolvedValue(NO_RETURNS);
   getReturnsByReason.mockResolvedValue([]);
+  getSettings.mockResolvedValue(null);
 });
 
 describe('parseRange', () => {
   const NOW = Date.parse('2026-08-16T09:30:00.000Z');
 
-  it('reads a plain date as the whole of that day', () => {
+  it('reads a plain date as the whole of that day, in UTC when the store has no zone', async () => {
     // The half a user means by "1 to 1 August" is a day of trading, not the
     // single instant of midnight, which would contain nothing.
-    const range = reports.parseRange({ from: '2026-08-01', to: '2026-08-01' }, NOW);
+    const range = await reports.parseRange({ from: '2026-08-01', to: '2026-08-01' }, NOW);
 
     expect(range.from).toBe(Date.parse('2026-08-01T00:00:00.000Z'));
     expect(range.to).toBe(Date.parse('2026-08-01T23:59:59.999Z'));
   });
 
-  it('accepts epoch milliseconds, which is what the rest of the API hands out', () => {
-    const range = reports.parseRange({ from: '1000', to: '2000' }, NOW);
+  it('reads a plain date as a day in the store zone', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+
+    const range = await reports.parseRange({ from: '2026-08-01', to: '2026-08-01' }, NOW);
+
+    expect(range.from).toBe(Date.parse('2026-08-01T07:00:00.000Z'));
+    expect(range.to).toBe(Date.parse('2026-08-02T06:59:59.999Z'));
+  });
+
+  it('falls back to UTC for an invalid zone', async () => {
+    getSettings.mockResolvedValue({ timezone: 'Not/AZone' });
+
+    const range = await reports.parseRange({ from: '2026-08-01', to: '2026-08-01' }, NOW);
+
+    expect(range.from).toBe(Date.parse('2026-08-01T00:00:00.000Z'));
+  });
+
+  it('accepts epoch milliseconds, which is what the rest of the API hands out', async () => {
+    const range = await reports.parseRange({ from: '1000', to: '2000' }, NOW);
 
     expect(range).toEqual({ from: 1000, to: 2000 });
   });
 
-  it('defaults to the last thirty days ending now', () => {
-    const range = reports.parseRange({}, NOW);
+  it('defaults to the last thirty days ending now', async () => {
+    const range = await reports.parseRange({}, NOW);
 
     expect(range.to).toBe(NOW);
     expect(range.from).toBe(NOW - 30 * 24 * 60 * 60 * 1000);
   });
 
-  it('refuses a range that ends before it starts', () => {
-    expect(() => reports.parseRange({ from: '2026-08-16', to: '2026-08-01' }, NOW)).toThrow(
+  it('refuses a range that ends before it starts', async () => {
+    await expect(reports.parseRange({ from: '2026-08-16', to: '2026-08-01' }, NOW)).rejects.toThrow(
       ValidationError
     );
   });
 
-  it('refuses a value that is neither a date nor a number', () => {
-    expect(() => reports.parseRange({ from: 'last tuesday' }, NOW)).toThrow(ValidationError);
+  it('refuses a value that is neither a date nor a number', async () => {
+    await expect(reports.parseRange({ from: 'last tuesday' }, NOW)).rejects.toThrow(ValidationError);
+  });
+
+  it('takes a day and epoch milliseconds in either order', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+    const dayStart = Date.parse('2026-12-05T08:00:00.000Z');
+    const dayEnd = Date.parse('2026-12-06T07:59:59.999Z');
+
+    expect(await reports.parseRange({ from: '2026-12-05', to: String(dayEnd) }, NOW)).toEqual({ from: dayStart, to: dayEnd });
+    expect(await reports.parseRange({ from: String(dayStart), to: '2026-12-05' }, NOW)).toEqual({ from: dayStart, to: dayEnd });
+  });
+
+  it('includes a 23:30 store-time sale on the "to" day and nothing after midnight', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+    const sale = Date.parse('2026-12-06T07:30:00.000Z'); // 23:30 on 5 December in Los Angeles
+    const after = Date.parse('2026-12-06T08:00:00.000Z'); // 00:00 on 6 December
+
+    const range = await reports.parseRange({ from: '2026-12-01', to: '2026-12-05' }, NOW);
+
+    expect(sale >= range.from && sale <= range.to).toBe(true);
+    expect(after > range.to).toBe(true);
+  });
+
+  it('allows 366 days, even across a 25-hour day, and refuses more with a clear message', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+
+    await expect(reports.parseRange({ from: '2026-01-01', to: '2026-12-31' }, NOW)).resolves.toBeDefined();
+    await expect(reports.parseRange({ from: '2025-11-02', to: '2026-11-02' }, NOW)).resolves.toBeDefined();
+    await expect(reports.parseRange({ from: '2025-01-01', to: '2026-01-02' }, NOW)).rejects.toThrow(
+      'A report covers at most 366 days'
+    );
+  });
+
+  it('applies the cap to epoch milliseconds and to an open start', async () => {
+    const day = 24 * 60 * 60 * 1000;
+
+    await expect(reports.parseRange({ from: '0', to: String(400 * day) }, NOW)).rejects.toThrow(ValidationError);
+    await expect(reports.parseRange({ from: '2024-01-01' }, NOW)).rejects.toThrow('at most 366 days');
+  });
+
+  it('refuses a date that does not exist', async () => {
+    await expect(reports.parseRange({ from: '2026-02-31' }, NOW)).rejects.toThrow(ValidationError);
+  });
+});
+
+describe('parseInstantParam', () => {
+  it('leaves an absent or blank value undefined and resolves a day in the store zone', async () => {
+    getSettings.mockResolvedValue({ timezone: 'Pacific/Tongatapu' });
+
+    expect(await reports.parseInstantParam(undefined, 'from', false)).toBeUndefined();
+    expect(await reports.parseInstantParam('', 'from', false)).toBeUndefined();
+    expect(await reports.parseInstantParam('2026-08-01', 'from', false)).toBe(Date.parse('2026-07-31T11:00:00.000Z'));
+    expect(await reports.parseInstantParam('2026-08-01', 'to', true)).toBe(Date.parse('2026-08-01T10:59:59.999Z'));
+    expect(await reports.parseInstantParam('1700000000000', 'to', true)).toBe(1700000000000);
   });
 });
 

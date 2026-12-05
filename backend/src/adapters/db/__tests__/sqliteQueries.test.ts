@@ -339,7 +339,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
     });
   });
 
-  it('buckets by day through strftime', async () => {
+  it('buckets by UTC day when the store has no time zone', async () => {
     const days = await adapter.getSalesByDay(RANGE);
 
     expect(days).toEqual([

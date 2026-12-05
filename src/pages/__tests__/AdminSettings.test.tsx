@@ -415,3 +415,31 @@ describe('AdminSettings — custom tip limit', () => {
     expect(sentPayload().config.tipCustomCap).toEqual({ type: 'percent', bps: 50000 });
   });
 });
+
+describe('AdminSettings - time zone', () => {
+  it('warns that reports use UTC when the saved zone is not recognised', async () => {
+    adminApi.settings.get.mockResolvedValue({ ...STORED, timezone: 'Mars/Olympus' });
+    renderPage();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Mars\/Olympus.*not recognised.*UTC/);
+  });
+
+  it('shows no warning for a real zone', async () => {
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+
+    expect(screen.queryByText(/not recognised/)).not.toBeInTheDocument();
+  });
+
+  it('shows the server error when a save is refused for an unknown zone', async () => {
+    adminApi.settings.update.mockRejectedValue(new Error('Unknown time zone'));
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+
+    save();
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'Error saving settings', description: 'Unknown time zone' }))
+    );
+  });
+});

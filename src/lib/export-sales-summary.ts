@@ -9,6 +9,7 @@
  */
 import type { ExportRow, Settings, AutoTableDoc } from './export-core';
 import { cellNum, cellStr, createPDFHeader, exportToCSV, exportToExcel, loadPdfKit } from './export-core';
+import { toDateInput } from './report-range';
 
 /**
  * The sales summary, as sheets, built from the reporting API payload.
@@ -42,6 +43,8 @@ export interface SalesSummaryCashier {
 }
 
 export interface SalesSummaryExport {
+  /** The store's IANA zone; the days in the file are days in it. UTC when absent. */
+  timeZone?: string;
   summary: {
     from: number;
     to: number;
@@ -69,14 +72,14 @@ export interface SalesSummaryExport {
   byCashier?: SalesSummaryCashier[];
 }
 
-/** `YYYY-MM-DD` in UTC, matching how the server buckets a day. */
-function isoDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+/** `YYYY-MM-DD` in the store's time zone, the day the server counted the sales on. */
+function isoDay(ms: number, timeZone?: string): string {
+  return toDateInput(ms, timeZone);
 }
 
-export function describeExportRange(summary: SalesSummaryExport['summary']): string {
-  const from = isoDay(summary.from);
-  const to = isoDay(summary.to);
+export function describeExportRange(summary: SalesSummaryExport['summary'], timeZone?: string): string {
+  const from = isoDay(summary.from, timeZone);
+  const to = isoDay(summary.to, timeZone);
   return from === to ? from : `${from} to ${to}`;
 }
 
@@ -95,7 +98,7 @@ export function generateSalesSummaryReport(data: SalesSummaryExport): {
     // A label/value shape rather than one wide row: this sheet is read by a
     // person reconciling a period, not summed by a machine.
     totals: [
-      { Measure: 'Period', Value: describeExportRange(summary) },
+      { Measure: 'Period', Value: describeExportRange(summary, data.timeZone) },
       { Measure: 'Orders', Value: summary.orderCount },
       { Measure: 'Gross sales', Value: summary.gross },
       { Measure: 'Discounts', Value: summary.discounts },
@@ -171,7 +174,7 @@ export async function exportSalesSummaryToPDF(data: SalesSummaryExport, settings
     'Sales Summary',
     // The period, not the print date: what makes this document reconcilable is
     // knowing which days it covers.
-    `${describeExportRange(data.summary)}  ·  generated ${new Date().toLocaleDateString()}`,
+    `${describeExportRange(data.summary, data.timeZone)}  ·  generated ${toDateInput(Date.now(), data.timeZone)}`,
     settings
   );
 
@@ -267,20 +270,20 @@ export async function exportSalesSummaryToPDF(data: SalesSummaryExport, settings
     });
   }
 
-  doc.save(`sales-summary-${isoDay(data.summary.from)}-to-${isoDay(data.summary.to)}.pdf`);
+  doc.save(`sales-summary-${isoDay(data.summary.from, data.timeZone)}-to-${isoDay(data.summary.to, data.timeZone)}.pdf`);
 }
 
 /** The flat rows a single-file CSV carries: the totals sheet. */
 export function exportSalesSummaryToCSV(data: SalesSummaryExport): boolean {
   return exportToCSV(
     generateSalesSummaryReport(data).totals,
-    `sales-summary-${isoDay(data.summary.from)}-to-${isoDay(data.summary.to)}.csv`
+    `sales-summary-${isoDay(data.summary.from, data.timeZone)}-to-${isoDay(data.summary.to, data.timeZone)}.csv`
   );
 }
 
 export async function exportSalesSummaryToExcel(data: SalesSummaryExport): Promise<boolean> {
   return exportToExcel(
     salesSummarySheets(data),
-    `sales-summary-${isoDay(data.summary.from)}-to-${isoDay(data.summary.to)}.xlsx`
+    `sales-summary-${isoDay(data.summary.from, data.timeZone)}-to-${isoDay(data.summary.to, data.timeZone)}.xlsx`
   );
 }

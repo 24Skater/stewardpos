@@ -132,8 +132,8 @@ export interface AuditQuery {
   entity?: string;
   action?: string;
   /** Epoch milliseconds; both ends inclusive, as the reporting endpoints read them. */
-  from?: number;
-  to?: number;
+  from?: number | string;
+  to?: number | string;
 }
 
 /**

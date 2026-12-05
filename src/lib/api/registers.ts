@@ -318,8 +318,8 @@ export interface RegisterShiftQuery {
   /** Only shifts nobody has signed out of — "who is on the floor". */
   openOnly?: boolean;
   /** Epoch ms, both ends inclusive, compared against `startedAt`. */
-  from?: number;
-  to?: number;
+  from?: number | string;
+  to?: number | string;
 }
 
 /**

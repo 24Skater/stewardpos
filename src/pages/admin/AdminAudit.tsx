@@ -96,8 +96,9 @@ export default function AdminAudit() {
       const query: AuditQuery = { limit: PAGE_SIZE, offset };
       if (entity !== ANY) query.entity = entity;
       if (action !== ANY) query.action = action;
-      if (from) query.from = Date.parse(`${from}T00:00:00.000Z`);
-      if (to) query.to = Date.parse(`${to}T23:59:59.999Z`);
+      // Store days (YYYY-MM-DD), resolved by the server in the store's time zone.
+      if (from) query.from = from;
+      if (to) query.to = to;
 
       const { data, meta } = await adminApi.audit(query);
       setLogs(data);

@@ -273,7 +273,7 @@ import {
 } from './types';
 import { toCents } from '../../services/pricing';
 import { withOrderCreatedData } from '../../services/outbox';
-import { bucketOrdersByLocalHour } from './timezoneBucketing';
+import { bucketOrdersByLocalDay, bucketOrdersByLocalHour } from './timezoneBucketing';
 import type {
   AuditLogQuery,
   DrawerVarianceByRegister,
@@ -6750,14 +6750,9 @@ export class SQLiteAdapter {
   //  - `orders.created_at` is an INTEGER of epoch milliseconds here and a
   //    TIMESTAMP there, so the range predicate compares the parameter directly
   //    instead of going through `to_timestamp`.
-  //  - Day bucketing needs `strftime(..., 'unixepoch')`, which yields a UTC
-  //    date. That matches the Postgres side, where `to_char` renders a
-  //    `TIMESTAMP` written by `CURRENT_TIMESTAMP` in the database server's
-  //    timezone — UTC in every image this project ships. Both therefore bucket
-  //    by UTC days, so a store several hours behind it will see an evening sale
-  //    counted against the following day. Changing that is a store-timezone
-  //    setting, not a dialect fix, and it has to change in both adapters at once
-  //    or the two databases will disagree about which day a sale belongs to.
+  //  - Day bucketing is done in Node by `bucketOrdersByLocalDay`, in the store's
+  //    time zone (settings.timezone, UTC when unset), the way hourly bucketing is,
+  //    so both adapters agree; the SQL only fetches the rows.
   //
   // `FILTER (WHERE ...)` is avoided in favour of `SUM(CASE ...)`, as elsewhere
   // in this adapter.
@@ -6868,23 +6863,23 @@ export class SQLiteAdapter {
       const rows = this.db
         .prepare(
           `SELECT
-             strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') as date,
-             COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
-             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
+             created_at as created_at,
+             subtotal_cents - gift_card_sold_cents - donation_cents as gross,
+             total_cents - tip_cents - gift_card_sold_cents - donation_cents as net
            FROM orders
-           WHERE created_at >= ? AND created_at <= ?${clause}
-           GROUP BY 1
-           ORDER BY 1`
+           WHERE created_at >= ? AND created_at <= ?${clause}`
         )
         .all(range.from, range.to, ...filterParams) as DbRow[];
+      const timezone = ((await this.getSettings()) as { timezone?: string } | null)?.timezone;
 
-      return rows.map((row) => ({
-        date: String(row.date),
-        orderCount: Number(row.order_count ?? 0),
-        gross: centsToDollars(row.gross ?? 0),
-        net: centsToDollars(row.net ?? 0),
-      }));
+      return bucketOrdersByLocalDay(
+        rows.map((row) => ({
+          createdAt: Number(row.created_at),
+          grossCents: Number(row.gross ?? 0),
+          netCents: Number(row.net ?? 0),
+        })),
+        timezone
+      );
     } catch (error) {
       logger.error('Error getting sales by day:', error);
       throw new DatabaseError('Failed to get sales by day');

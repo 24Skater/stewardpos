@@ -1,3 +1,4 @@
+import { parseInstantParam } from '../../services/reports';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
@@ -556,9 +557,9 @@ const shiftLogQuerySchema = z.object({
   registerId: z.string().trim().min(1).optional(),
   locationId: z.string().trim().min(1).optional(),
   userId: z.string().trim().min(1).optional(),
-  /** Epoch milliseconds, both ends inclusive, compared against `startedAt`. */
-  from: z.coerce.number().int().optional(),
-  to: z.coerce.number().int().optional(),
+  /** A `YYYY-MM-DD` store day or epoch milliseconds, both ends inclusive, compared against `startedAt`. */
+  from: z.string().optional(),
+  to: z.string().optional(),
   // `.default(false)` rather than optional: the page always sends one or the
   // other, and a tri-state here would make "all shifts" and "not specified"
   // two spellings of the same query.
@@ -587,7 +588,12 @@ router.get(
   requirePermission('registers', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const query = shiftLogQuerySchema.parse(req.query);
+      const parsed = shiftLogQuerySchema.parse(req.query);
+      const query = {
+        ...parsed,
+        from: await parseInstantParam(parsed.from, 'from', false),
+        to: await parseInstantParam(parsed.to, 'to', true),
+      };
       const orgId = currentOrgId();
 
       if (query.from !== undefined && query.to !== undefined && query.from > query.to) {

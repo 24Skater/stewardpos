@@ -1,3 +1,4 @@
+import { parseInstantParam } from '../../services/reports';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
@@ -218,8 +219,8 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
 
     const orders = await adapter.searchOrders({
       query: params.query,
-      startDate: params.startDate ? parseInt(params.startDate) : undefined,
-      endDate: params.endDate ? parseInt(params.endDate) : undefined,
+      startDate: await parseInstantParam(params.startDate, 'startDate', false),
+      endDate: await parseInstantParam(params.endDate, 'endDate', true),
       customerEmail: params.customerEmail,
       minAmount: params.minAmount ? parseFloat(params.minAmount) : undefined,
       maxAmount: params.maxAmount ? parseFloat(params.maxAmount) : undefined,
