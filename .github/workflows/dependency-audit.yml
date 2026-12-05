@@ -1,0 +1,85 @@
+name: Weekly dependency audit
+
+# The full audit, dev dependencies included, on a schedule. The CI job named
+# "Dependency audit" gates only production dependencies and only on PRs that
+# touch dependency files; this run catches advisories published since, and the
+# dev-tool ones CI does not gate. A failure opens (or updates) an issue rather
+# than turning any PR red.
+
+on:
+  schedule:
+    - cron: '0 13 * * 1' # Monday 13:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  audit:
+    name: Full dependency audit
+    runs-on: ubuntu-latest
+    env:
+      ISSUE_TITLE: Weekly dependency audit found issues
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+      - run: pnpm install --frozen-lockfile
+
+      - name: Audit frontend
+        id: frontend
+        continue-on-error: true
+        shell: bash
+        run: pnpm audit --audit-level=moderate 2>&1 | tee "$RUNNER_TEMP/frontend-audit.txt"; exit "${PIPESTATUS[0]}"
+
+      - name: Install backend
+        working-directory: ./backend
+        run: npm ci --ignore-scripts
+
+      - name: Audit backend
+        id: backend
+        continue-on-error: true
+        working-directory: ./backend
+        shell: bash
+        run: npm audit --audit-level=moderate 2>&1 | tee "$RUNNER_TEMP/backend-audit.txt"; exit "${PIPESTATUS[0]}"
+
+      - name: Report findings as an issue
+        if: steps.frontend.outcome == 'failure' || steps.backend.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          {
+            echo "The scheduled audit failed: ${RUN_URL}"
+            echo
+            echo "### Frontend (pnpm audit)"
+            echo '```'
+            head -c 20000 "$RUNNER_TEMP/frontend-audit.txt" 2>/dev/null || echo "(no output)"
+            echo '```'
+            echo
+            echo "### Backend (npm audit)"
+            echo '```'
+            head -c 20000 "$RUNNER_TEMP/backend-audit.txt" 2>/dev/null || echo "(no output)"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          # GitHub caps an issue or comment body at 65536 characters.
+          head -c 60000 "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/body-trimmed.md"
+
+          existing=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" \
+            --json number,title --jq "[.[] | select(.title == \"$ISSUE_TITLE\")][0].number // empty")
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$RUNNER_TEMP/body-trimmed.md"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body-trimmed.md"
+          fi
+
+      - name: Fail the run when an audit failed
+        if: steps.frontend.outcome == 'failure' || steps.backend.outcome == 'failure'
+        run: exit 1
