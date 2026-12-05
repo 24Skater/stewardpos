@@ -105,7 +105,7 @@ beforeEach(() => {
 
 async function openPayment() {
   renderRegister();
-  fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
   fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
   return screen.findByRole('dialog');
 }

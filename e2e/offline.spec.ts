@@ -40,7 +40,8 @@ async function apiContext() {
 
 async function waitForTile(page: Page) {
   // By name, like payment-checkout.spec.ts: Apple Juice is seeded in stock with no options.
-  const tile = page.getByRole('button', { name: /^Apple Juice, \$/ });
+  // The tile is named by its visible text: name, category, price.
+  const tile = page.getByRole('button', { name: /^Apple Juice\b.*\$\d/ });
   await expect(tile, `no Apple Juice tile. ${await where(page)}`).toBeVisible({ timeout: 15_000 });
   return tile;
 }

@@ -137,7 +137,7 @@ function renderRegister() {
   );
 }
 
-const tile = (name: string) => screen.findByRole('button', { name: new RegExp(`^${name},`) });
+const tile = (name: string) => screen.findByRole('button', { name: new RegExp(`^${name}\\b`) });
 
 async function addOatLatte(note?: string) {
   fireEvent.click(await tile('Latte'));
@@ -214,7 +214,7 @@ describe('modifiers on the register', () => {
     renderRegister();
     fireEvent.click(await tile('Scone'));
 
-    expect(await screen.findByRole('button', { name: /^Scone,/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /^Scone\b/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Remove Scone/ })).not.toBeInTheDocument();
   });
 });

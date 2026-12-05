@@ -19,13 +19,14 @@ export default function ProductCard({ product, onClick }: ProductCardProps) {
   // <button>, because the tile contains block-level layout that is invalid
   // inside a button element. Out-of-stock tiles are not focusable, matching the
   // click behaviour, and are marked disabled for a screen reader.
+  // No aria-label: the tile is named by its visible text (name, category, price, "Out of Stock"), so voice
+  // control users can say what they see (WCAG 2.5.3). The image repeats the name, so it is decorative.
   return (
     <Card
       className="group overflow-hidden bg-card hover:shadow-lg transition-all duration-300 cursor-pointer border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--sp-gold))] focus-visible:ring-offset-2"
       role="button"
       tabIndex={inStock ? 0 : -1}
       aria-disabled={!inStock}
-      aria-label={`${product.name}, $${product.basePrice.toFixed(2)}${inStock ? '' : ', out of stock'}`}
       onClick={() => inStock && onClick?.()}
       onKeyDown={(event) => {
         if (!inStock) return;
@@ -41,7 +42,7 @@ export default function ProductCard({ product, onClick }: ProductCardProps) {
         {product.image ? (
           <img 
             src={product.image} 
-            alt={product.name}
+            alt=""
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
           />
         ) : (

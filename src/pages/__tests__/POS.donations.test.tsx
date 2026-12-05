@@ -112,7 +112,7 @@ beforeEach(() => {
   mutateAsync.mockResolvedValue({ id: 'order-1', subtotal: 9.35, discountTotal: 0, taxTotal: 0, total: 9.35, items: [] });
 });
 
-const addLatte = async () => fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+const addLatte = async () => fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
 const openDonation = async () => fireEvent.click(await screen.findByRole('button', { name: /^(Add )?donation$/i }));
 
 describe('donations on the register', () => {
@@ -138,7 +138,7 @@ describe('donations on the register', () => {
     await openDonation();
     fireEvent.click(screen.getByRole('button', { name: '$5.00' }));
     await screen.findByRole('button', { name: 'Remove the $5.00 donation from the order' });
-    expect(screen.queryByRole('button', { name: /^Latte,/ })).toBeTruthy(); // the grid is still there; the cart has no latte
+    expect(screen.queryByRole('button', { name: /^Latte\b/ })).toBeTruthy(); // the grid is still there; the cart has no latte
     expect(screen.queryByText('Latte', { selector: 'h4' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /checkout/i }));

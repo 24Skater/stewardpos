@@ -97,7 +97,7 @@ beforeEach(() => {
 });
 
 async function pickCustomer() {
-  fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
   fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
   const dialog = await screen.findByRole('dialog');
   fireEvent.mouseDown(within(dialog).getByRole('tab', { name: /customer/i }));

@@ -83,7 +83,7 @@ function renderRegister() {
 }
 
 async function ringShirt() {
-  fireEvent.click(await screen.findByRole('button', { name: /^Blue Shirt,/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Blue Shirt\b/ }));
   fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
   return screen.findByRole('dialog');
 }
