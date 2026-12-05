@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import type { ComponentType, ReactNode } from 'react';
@@ -159,6 +159,9 @@ vi.mock('@/lib/api', () => ({
       return LOCATIONS[0];
     }),
   },
+  campaignsApi: {
+    list: vi.fn(async () => [{ campaign: { id: 'c1', name: 'Bake Sale' }, orderCount: 0 }]),
+  },
 }));
 
 /** A signed-in administrator — `hasPermission` short-circuits true for `systemRole: 'admin'`. */
@@ -314,6 +317,29 @@ describe('AdminRegisters', () => {
         'r1',
         expect.objectContaining({ allowOpenPrice: true })
       )
+    );
+  }, TIMEOUT);
+
+  it('sets the default campaign of a register', async () => {
+    const { registersApi } = await import('@/lib/api');
+    const { default: Page } = await import('../admin/AdminRegisters');
+    renderPage(Page);
+    vi.mocked(registersApi.update).mockClear();
+
+    await screen.findByRole('heading', { level: 2, name: 'Main Location' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Register' }));
+    await screen.findByLabelText(/^name \*/i);
+    expect(screen.queryByLabelText('Default campaign')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit MAIN-01' }));
+    const picker = await screen.findByLabelText('Default campaign');
+    await waitFor(() => expect(within(picker).getByRole('option', { name: 'Bake Sale' })).toBeInTheDocument());
+    expect(picker).toHaveValue('');
+    fireEvent.change(picker, { target: { value: 'c1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() =>
+      expect(vi.mocked(registersApi.update)).toHaveBeenCalledWith('r1', expect.objectContaining({ defaultCampaignId: 'c1' }))
     );
   }, TIMEOUT);
 

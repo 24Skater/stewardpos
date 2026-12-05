@@ -43,6 +43,7 @@ import {
   useRevokeRegister,
   useUpdateRegister,
 } from '@/hooks/queries/useRegisters';
+import { useCampaigns } from '@/hooks/queries/useCampaigns';
 import { authApi } from '@/lib/api';
 import { authStore, writeAssumedSession } from '@/lib/auth-store';
 import { hasPermission } from '@/lib/auth';
@@ -127,6 +128,8 @@ interface RegisterFormState {
   canOpenDrawerNoSale: boolean;
   requireSignIn: boolean;
   allowOpenPrice: boolean;
+  /** A campaign id; '' for none. */
+  defaultCampaignId: string;
   idleLockSeconds: number;
 }
 
@@ -142,6 +145,7 @@ function emptyRegisterForm(locationId = ''): RegisterFormState {
     canOpenDrawerNoSale: false,
     requireSignIn: false,
     allowOpenPrice: false,
+    defaultCampaignId: '',
     idleLockSeconds: 300,
   };
 }
@@ -220,6 +224,7 @@ export default function AdminRegisters() {
   const [assumingId, setAssumingId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<RegisterStatus | 'all'>('all');
   const locationsQuery = useLocations();
+  const campaignsQuery = useCampaigns();
   const registersQuery = useRegisters(statusFilter === 'all' ? undefined : { status: statusFilter });
 
   const createLocation = useCreateLocation();
@@ -294,6 +299,7 @@ export default function AdminRegisters() {
       canOpenDrawerNoSale: register.canOpenDrawerNoSale,
       requireSignIn: register.requireSignIn,
       allowOpenPrice: register.allowOpenPrice ?? false,
+      defaultCampaignId: register.defaultCampaignId ?? '',
       idleLockSeconds: register.idleLockSeconds,
     });
     setRegisterDialogOpen(true);
@@ -357,6 +363,9 @@ export default function AdminRegisters() {
             ...body,
             ...(registerForm.allowOpenPrice !== (editingRegister.allowOpenPrice ?? false)
               ? { allowOpenPrice: registerForm.allowOpenPrice }
+              : {}),
+            ...(registerForm.defaultCampaignId !== (editingRegister.defaultCampaignId ?? '')
+              ? { defaultCampaignId: registerForm.defaultCampaignId || null }
               : {}),
           },
         });
@@ -1005,6 +1014,27 @@ export default function AdminRegisters() {
                     onCheckedChange={(v) => setRegisterForm({ ...registerForm, requireSignIn: v })}
                   />
                 </div>
+                {editingRegister && (
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="default-campaign">Default campaign</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Tags every sale rung here while the campaign is active and within its dates. The cashier can change or clear it when paying.
+                      </p>
+                    </div>
+                    <select
+                      id="default-campaign"
+                      className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                      value={registerForm.defaultCampaignId}
+                      onChange={(e) => setRegisterForm({ ...registerForm, defaultCampaignId: e.target.value })}
+                    >
+                      <option value="">None</option>
+                      {(campaignsQuery.data ?? []).map((row) => (
+                        <option key={row.campaign.id} value={row.campaign.id}>{row.campaign.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 {editingRegister && (
                   <div className="flex items-center justify-between">
                     <div className="space-y-0.5">

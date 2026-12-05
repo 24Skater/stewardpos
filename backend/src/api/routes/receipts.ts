@@ -7,6 +7,7 @@ import { sendEmail } from '../../services/email';
 import { renderTemplate } from '../../services/templates';
 import db from '../../services/database';
 import logger from '../../utils/logger';
+import { requireCampaign } from '../../services/campaigns';
 
 const router = Router();
 
@@ -131,6 +132,8 @@ const searchReceiptsSchema = z.object({
   paymentMethod: z.string().optional(),
   /** 'instore', or the external source an order came from (a web shop, a delivery app). */
   source: z.string().trim().min(1).max(40).optional(),
+  /** Only sales tagged with this campaign (T-70). */
+  campaignId: z.string().max(64).optional(),
   limit: z.string().optional(),
   offset: z.string().optional(),
 });
@@ -211,6 +214,7 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
   try {
     const params = searchReceiptsSchema.parse(req.query);
     const adapter = db.getAdapter();
+    const campaign = params.campaignId ? await requireCampaign(params.campaignId) : undefined;
 
     const orders = await adapter.searchOrders({
       query: params.query,
@@ -221,6 +225,7 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
       maxAmount: params.maxAmount ? parseFloat(params.maxAmount) : undefined,
       paymentMethod: params.paymentMethod,
       source: params.source?.toLowerCase(),
+      campaignId: campaign?.id,
       limit: params.limit ? parseInt(params.limit) : 50,
       offset: params.offset ? parseInt(params.offset) : 0,
     });

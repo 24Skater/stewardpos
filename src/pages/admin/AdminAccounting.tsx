@@ -118,13 +118,16 @@ export default function AdminAccounting() {
   const [from, setFrom] = useState(() => format(subDays(new Date(), 6), 'yyyy-MM-dd'));
   const [to, setTo] = useState(today);
   const [fileFormat, setFileFormat] = useState<JournalFormat>('csv');
+  const [byCampaign, setByCampaign] = useState(false);
   const [error, setError] = useState('');
   const mappings = useQuery({ queryKey: ['accounting', 'mappings'], queryFn: () => accountingApi.mappings() });
   const summary = useQuery({ queryKey: ['accounting', 'summary', from, to], queryFn: () => accountingApi.summary({ from, to }), enabled: !!from && !!to });
 
   const download = useMutation({
     mutationFn: async () => {
-      const blob = await (fileFormat === 'csv' ? accountingApi.journalCsv({ from, to }) : accountingApi.journalFile(fileFormat, { from, to }));
+      // Asked for only when ticked, so the default file is the one every importer already knows.
+      const split: [boolean] | [] = byCampaign ? [true] : [];
+      const blob = await (fileFormat === 'csv' ? accountingApi.journalCsv({ from, to }, ...split) : accountingApi.journalFile(fileFormat, { from, to }, ...split));
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -170,6 +173,10 @@ export default function AdminAccounting() {
                     <option key={f.format} value={f.format}>{f.label}</option>
                   ))}
                 </select>
+              </div>
+              <div className="flex items-center gap-2 pb-2">
+                <input id="journal-campaigns" type="checkbox" checked={byCampaign} onChange={(e) => setByCampaign(e.target.checked)} />
+                <Label htmlFor="journal-campaigns">Split by campaign (adds a Campaign column, QuickBooks class or Xero tracking)</Label>
               </div>
               <Button onClick={() => download.mutate()} disabled={!from || !to || download.isPending}>
                 <Download className="mr-2 h-4 w-4" /> Download

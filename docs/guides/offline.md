@@ -30,6 +30,7 @@ is shown as usual and nothing is queued.
 | Store credit, membership credit, loyalty points | Refused: they need a live balance. |
 | Selling a gift card | Refused. |
 | A donation line | Allowed; priced again on sync under the settings then in force. See [donations.md](./donations.md). |
+| A campaign | The one chosen at the register travels with the sale. A campaign deactivated while the sale waited is still accepted for it; an unknown or another organization's campaign is refused. See [campaigns.md](./campaigns.md). |
 
 Products with option groups can be added offline only if their options were loaded
 online earlier on this till (the product detail is saved the first time it is

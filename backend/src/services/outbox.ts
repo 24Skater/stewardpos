@@ -69,6 +69,8 @@ export interface OrderCreatedData {
   paid: boolean;
   customer: { name: string | null };
   card: OrderCreatedCard | null;
+  /** The campaign (fundraiser) the sale is tagged with, or null. */
+  campaign: { id: string; name: string } | null;
   lines: OrderCreatedLine[];
 }
 
@@ -119,6 +121,7 @@ interface CreatedOrderLike {
   paid?: unknown;
   customerName?: unknown;
   payments?: unknown;
+  campaign?: { id: string; name: string } | null;
   items?: { kind?: unknown; nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
 }
 
@@ -142,6 +145,7 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
     pickupCode: (created.pickupCode as string | null | undefined) ?? null,
     paid: created.paid !== false,
     customer: { name: (created.customerName as string | null | undefined) ?? null },
+    campaign: created.campaign ?? null,
     lines: (created.items ?? []).map((item) => ({
       kind: item.kind === 'donation' ? ('donation' as const) : ('item' as const),
       name: String(item.nameSnapshot ?? ''),

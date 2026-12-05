@@ -96,6 +96,23 @@ describe('AdminAccounting', () => {
     expect(accountingApi.journalCsv).toHaveBeenCalledWith({ from: '2026-01-01', to: '2026-01-31' });
   });
 
+  it('asks for the campaign column only when the box is ticked', async () => {
+    accountingApi.journalCsv.mockResolvedValue(new Blob(['x']));
+    accountingApi.journalFile.mockResolvedValue(new Blob(['x']));
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:x'), revokeObjectURL: revoke });
+    renderPage();
+    await screen.findByText('2026-01-15');
+    fireEvent.click(screen.getByLabelText(/Split by campaign/));
+
+    fireEvent.click(screen.getByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(accountingApi.journalCsv).toHaveBeenCalledWith(expect.objectContaining({ from: expect.any(String) }), true));
+
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'xero' } });
+    fireEvent.click(screen.getByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(accountingApi.journalFile).toHaveBeenCalledWith('xero', expect.objectContaining({ to: expect.any(String) }), true));
+  });
+
   it('downloads the format picked, such as the QuickBooks Desktop IIF file', async () => {
     accountingApi.journalFile.mockResolvedValue(new Blob(['x']));
     const revoke = vi.fn();

@@ -27,6 +27,7 @@ import {
   type GiftCardSales,
 } from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
+import { resolveSaleCampaign, retagOrder } from '../../services/campaigns';
 import { donationRequestSchema, type DonationRequest } from '../../services/donations';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
@@ -222,6 +223,8 @@ const createOrderSchema = z.object({
   shownTotalCents: z.number().int().min(0).optional(),
   /** The org the till believed it was in; a queued sale replayed into another org is refused. */
   orgId: z.string().optional(),
+  /** The campaign chosen at the register; null clears it, absent takes the register's default. A queued sale sends it explicitly. */
+  campaignId: z.string().max(64).nullable().optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 /**
@@ -401,6 +404,20 @@ async function recordDiscountUsage(
     }
   }
 }
+
+/**
+ * PATCH /api/orders/:id/campaign
+ * An admin moves a sale to another campaign, or clears it, after the fact; audited with the old and new campaign.
+ */
+router.patch('/:id/campaign', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { campaignId } = z.object({ campaignId: z.string().max(64).nullable() }).parse(req.body);
+    await retagOrder(req, req.params.id, campaignId);
+    res.json({ success: true, data: { orderId: req.params.id, campaignId } });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
+  }
+});
 
 /**
  * POST /api/orders
@@ -589,11 +606,19 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     // Repriced minus shown; recorded only when they differ.
     const priceDiffCents = shownTotalCents === undefined ? 0 : toCents(priced.total) - shownTotalCents;
 
+    // Resolved here, before the sale is written; the adapter checks it again inside the transaction.
+    const campaignId = await resolveSaleCampaign({
+      requested: orderData.campaignId,
+      registerDefaultId: register.defaultCampaignId,
+      offlineCreatedAt: orderData.offlineCreatedAt,
+    });
+
     let order;
     try {
       order = await adapter.createOrder({
       ...orderData,
       ...priced,
+      campaignId,
       ...cash,
       paymentMethod: tender.summaryMethod,
       payments,

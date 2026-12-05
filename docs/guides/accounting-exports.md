@@ -24,6 +24,10 @@ A tab-separated IIF file with one `GENERAL JOURNAL` transaction per day, debits 
 2. Choose File > Utilities > Import > IIF Files and pick the downloaded `.iif` file.
 3. Open Lists > Chart of Accounts to confirm the accounts exist (IIF does not create missing accounts the way you want), then review the journal entries under Company > Make General Journal Entries.
 
+## Campaigns
+
+Tick **Split by campaign** (or add `campaigns=1` to the download URL) to add the fundraiser to each line: a `Campaign` column in the general CSV, `Name,Currency,Location,Class` in the QuickBooks Online file (the campaign is the Class), a `CLASS` column in the IIF file, and `TrackingName1,TrackingOption1` in the Xero file (tracking category `Campaign`). Create the classes or tracking options first. Without the option the files are unchanged. See [campaigns.md](./campaigns.md).
+
 ## Xero (`xero`)
 
 Columns: `*Narration,*Date,Description,*AccountCode,*Amount`. The narration is "Daily takings" plus the date; dates are `DD/MM/YYYY`; debits are positive and credits negative, as Xero expects.

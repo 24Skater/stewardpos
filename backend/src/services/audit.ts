@@ -26,6 +26,7 @@ export type AuditEntity =
   | 'accounting_connection'
   | 'subscription'
   | 'vendor'
+  | 'campaign'
   | 'purchase_order'
   | 'discount'
   | 'loyalty_program'

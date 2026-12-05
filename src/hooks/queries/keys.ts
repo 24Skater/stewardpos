@@ -62,6 +62,13 @@ export const queryKeys = {
   vendors: {
     all: ['vendors'] as const,
   },
+  campaigns: {
+    root: ['campaigns'] as const,
+    all: ['campaigns', 'all'] as const,
+    open: ['campaigns', 'open'] as const,
+    report: (query: { from?: string; to?: string; campaignId?: string }) =>
+      ['campaigns', 'report', query.from ?? '', query.to ?? '', query.campaignId ?? ''] as const,
+  },
   giftCards: {
     all: ['giftCards'] as const,
     list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,

@@ -132,6 +132,15 @@ import {
   type LoyaltyProgramInput,
 } from './loyaltyLedger';
 import { DONATION_LINE_ID, lineKind } from './donations';
+import {
+  campaignFromRow,
+  totalsFromRows,
+  CAMPAIGN_NAME_TAKEN,
+  UNKNOWN_CAMPAIGN,
+  type Campaign,
+  type CampaignTotals,
+  type NewCampaign,
+} from './campaigns';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
   DeliveryMark,
@@ -346,6 +355,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     tipCents: Number(order.tip_cents ?? 0),
     giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
     donationCents: Number(order.donation_cents ?? 0),
+    campaignId: order.campaign_id ?? null,
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -501,6 +511,7 @@ function mapRegister(row: DbRow): DbRow {
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
     allowOpenPrice: Boolean(row.allow_open_price),
+    defaultCampaignId: row.default_campaign_id ?? null,
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -1814,12 +1825,13 @@ export class SQLiteAdapter {
   async createOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
     // Built lazily (inside the caller's try) so a closed connection surfaces as DatabaseError.
     const transaction = () => this.db.transaction(() => {
+      const campaign = order.campaignId ? this.campaignTag(String(order.campaignId)) : null;
       // Insert order
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents, campaign_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1857,7 +1869,8 @@ export class SQLiteAdapter {
           order.idempotencyKey ?? null,
           order.offlineCreatedAt ?? null,
           order.offlinePriceDiffCents ?? null,
-          Number(order.donationCents || 0)
+          Number(order.donationCents || 0),
+          order.campaignId ?? null
         );
 
       const createdOrder = this.db
@@ -1977,6 +1990,7 @@ export class SQLiteAdapter {
         payments,
         giftCardsRedeemed,
         giftCardsIssued,
+        campaign,
       };
       this.insertOutboxEvent('order.created', withOrderCreatedData(created));
       return created;
@@ -3221,7 +3235,7 @@ export class SQLiteAdapter {
         within: (col) => `${col} >= @from AND ${col} < @to`,
       });
       return (this.db.prepare(sql).all({ from: fromMs, to: toMs }) as DbRow[]).map((row) => ({
-        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents),
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents), campaign: String(row.campaign ?? ''),
       }));
     } catch (error) {
       logger.error('Error reading journal facts:', error);
@@ -3762,6 +3776,139 @@ export class SQLiteAdapter {
           crypto.randomUUID(), PO_ORG_ID, poId, position + 1, line.productId, variantId, line.qtyOrdered,
           line.unitCostCents, line.externalSource ?? null, line.externalId ?? null
         );
+    }
+  }
+
+  // ===== Campaigns (T-70) =====
+  // Same contract as the Postgres adapter. This database holds one org, so there is no cross-org case.
+
+  /** `{ id, name }` of a campaign, or the unknown-campaign error. */
+  private campaignTag(id: string): { id: string; name: string } {
+    const r = this.db.prepare('SELECT id, name FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+    if (!r) throw new ValidationError(UNKNOWN_CAMPAIGN);
+    return { id: String(r.id), name: String(r.name) };
+  }
+
+  async createCampaign(input: NewCampaign): Promise<Campaign> {
+    return this.giftCardTransaction('create campaign', () => {
+      try {
+        const r = this.db
+          .prepare(
+            `INSERT INTO campaigns (id, name, starts_on, ends_on, goal_cents, active, external_source, external_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+          )
+          .get(
+            crypto.randomUUID(), input.name, input.startsOn ?? null, input.endsOn ?? null, input.goalCents ?? null,
+            (input.active ?? true) ? 1 : 0, input.externalSource ?? null, input.externalId ?? null, Date.now()
+          ) as DbRow;
+        return campaignFromRow(r);
+      } catch (error) {
+        if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async updateCampaign(id: string, patch: Partial<NewCampaign>): Promise<Campaign | null> {
+    return this.giftCardTransaction('update campaign', () => {
+      const current = this.db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+      if (!current) return null;
+      const m = { ...campaignFromRow(current), ...patch };
+      try {
+        const r = this.db
+          .prepare(
+            `UPDATE campaigns SET name = ?, starts_on = ?, ends_on = ?, goal_cents = ?, active = ?, external_source = ?, external_id = ?
+             WHERE id = ? RETURNING *`
+          )
+          .get(m.name, m.startsOn ?? null, m.endsOn ?? null, m.goalCents ?? null, m.active ? 1 : 0, m.externalSource ?? null, m.externalId ?? null, id) as DbRow;
+        return campaignFromRow(r);
+      } catch (error) {
+        if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async getCampaign(id: string): Promise<Campaign | null> {
+    try {
+      const r = this.db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+      return r ? campaignFromRow(r) : null;
+    } catch (error) {
+      logger.error('Error reading campaign:', error);
+      throw new DatabaseError('Failed to read campaign');
+    }
+  }
+
+  async listCampaigns(): Promise<Campaign[]> {
+    try {
+      const rows = this.db.prepare('SELECT * FROM campaigns ORDER BY active DESC, lower(name), id').all() as DbRow[];
+      return rows.map(campaignFromRow);
+    } catch (error) {
+      logger.error('Error listing campaigns:', error);
+      throw new DatabaseError('Failed to list campaigns');
+    }
+  }
+
+  /** 'has_sales' when any order carries the campaign: such a campaign can only be deactivated. */
+  async deleteCampaign(id: string): Promise<'deleted' | 'not_found' | 'has_sales'> {
+    return this.giftCardTransaction('delete campaign', () => {
+      if (!this.db.prepare('SELECT 1 FROM campaigns WHERE id = ?').get(id)) return 'not_found';
+      if (this.db.prepare('SELECT 1 FROM orders WHERE campaign_id = ? LIMIT 1').get(id)) return 'has_sales';
+      this.db.prepare('DELETE FROM campaigns WHERE id = ?').run(id);
+      return 'deleted';
+    });
+  }
+
+  /** Sets the campaign of an order after the sale; returns the old and new tag, or null when there is no such order. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<{ before: string | null; after: string | null } | null> {
+    return this.giftCardTransaction('retag order', () => {
+      if (campaignId) this.campaignTag(campaignId);
+      const old = this.db.prepare('SELECT campaign_id FROM orders WHERE id = ?').get(orderId) as DbRow | undefined;
+      if (!old) return null;
+      this.db.prepare('UPDATE orders SET campaign_id = ? WHERE id = ?').run(campaignId, orderId);
+      return { before: old.campaign_id ?? null, after: campaignId };
+    });
+  }
+
+  /** Per-campaign cents for orders placed in `range` and refunds raised in it; no range means all time. */
+  async getCampaignTotals(range: ReportRange | null, campaignId?: string): Promise<CampaignTotals[]> {
+    try {
+      const where = (col: string, idCol: string, params: unknown[]): string => {
+        const parts: string[] = [`${idCol} IS NOT NULL`];
+        if (range) {
+          parts.push(`${col} >= ?`, `${col} <= ?`);
+          params.push(range.from, range.to);
+        }
+        if (campaignId) {
+          parts.push(`${idCol} = ?`);
+          params.push(campaignId);
+        }
+        return parts.join(' AND ');
+      };
+      const orderParams: unknown[] = [];
+      const orders = this.db
+        .prepare(
+          `SELECT campaign_id, COUNT(*) AS order_count,
+                  COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) AS gross,
+                  COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) AS net,
+                  COALESCE(SUM(donation_cents), 0) AS donations
+             FROM orders WHERE ${where('created_at', 'campaign_id', orderParams)} GROUP BY campaign_id`
+        )
+        .all(...orderParams) as DbRow[];
+      const refundParams: unknown[] = [];
+      const refunds = this.db
+        .prepare(
+          `SELECT o.campaign_id, COALESCE(SUM(r.total_cents), 0) AS refunded,
+                  COALESCE(SUM((SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri
+                                 WHERE ri.return_id = r.id AND ri.product_id = '${DONATION_LINE_ID}')), 0) AS donation_refunded
+             FROM returns r JOIN orders o ON o.id = r.original_order_id
+            WHERE r.status = 'completed' AND ${where('r.created_at', 'o.campaign_id', refundParams)} GROUP BY o.campaign_id`
+        )
+        .all(...refundParams) as DbRow[];
+      return totalsFromRows(orders, refunds);
+    } catch (error) {
+      logger.error('Error getting campaign totals:', error);
+      throw new DatabaseError('Failed to get campaign totals');
     }
   }
 
@@ -5959,6 +6106,11 @@ export class SQLiteAdapter {
         params.push(filters.source);
       }
 
+      if (filters.campaignId) {
+        query += ' AND o.campaign_id = ?';
+        params.push(filters.campaignId);
+      }
+
       query += ' ORDER BY o.created_at DESC';
 
       if (filters.limit) {
@@ -6629,7 +6781,8 @@ export class SQLiteAdapter {
   private registerFilterSQL(
     filter: RegisterFilter | undefined,
     registerCol: string,
-    cashierCol?: string
+    cashierCol?: string,
+    orderIdCol?: string
   ): { clause: string; params: unknown[] } {
     const parts: string[] = [];
     const params: unknown[] = [];
@@ -6650,6 +6803,11 @@ export class SQLiteAdapter {
       parts.push(`${cashierCol} IN (${filter.cashierUserIds.map(() => '?').join(',')})`);
       params.push(...filter.cashierUserIds);
     }
+    // A refund follows the campaign of the sale it came from.
+    if (orderIdCol && filter?.campaignId) {
+      parts.push(`${orderIdCol} IN (SELECT id FROM orders WHERE campaign_id = ?)`);
+      params.push(filter.campaignId);
+    }
 
     return { clause: parts.length ? ` AND ${parts.join(' AND ')}` : '', params };
   }
@@ -6659,7 +6817,8 @@ export class SQLiteAdapter {
       const { clause, params: filterParams } = this.registerFilterSQL(
         filter,
         'register_id',
-        'cashier_user_id'
+        'cashier_user_id',
+        'id'
       );
       const row = this.db
         .prepare(
@@ -6878,7 +7037,8 @@ export class SQLiteAdapter {
       const { clause, params: filterParams } = this.registerFilterSQL(
         filter,
         'register_id',
-        'cashier_user_id'
+        'cashier_user_id',
+        'original_order_id'
       );
       const row = this.db
         .prepare(
@@ -8262,6 +8422,7 @@ export class SQLiteAdapter {
 
       // Nullable columns: an explicit null clears them.
       if (has('placement')) assign('placement', payload.placement ?? null);
+      if (has('default_campaign_id')) assign('default_campaign_id', payload.default_campaign_id ?? null);
       if (has('terminal_provider')) assign('terminal_provider', payload.terminal_provider ?? null);
       if (has('terminal_device_id')) {
         assign('terminal_device_id', payload.terminal_device_id ?? null);

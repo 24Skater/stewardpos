@@ -28,6 +28,8 @@ router.use('/qbo', qboRouter);
 
 const dateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Dates are YYYY-MM-DD');
 const rangeSchema = z.object({ from: dateOnly, to: dateOnly });
+/** `?campaigns=1` adds the campaign column (QuickBooks class, Xero tracking category) to a journal file. */
+const exportRangeSchema = rangeSchema.extend({ campaigns: z.literal('1').optional().transform((v) => v === '1') });
 const mappingSchema = z.object({
   sourceKind: z.enum(JOURNAL_SOURCE_KINDS as [string, ...string[]]),
   sourceId: z.string().trim().min(1).max(255).nullable(),
@@ -74,8 +76,8 @@ router.get('/summary', requirePermission('reports', 'read'), handle(async (req, 
 }));
 
 router.get('/journal.csv', requirePermission('reports', 'read'), handle(async (req, res) => {
-  const { from, to } = parse(rangeSchema, req.query);
-  const csv = journalToCsv(await buildJournal(from, to));
+  const { from, to, campaigns } = parse(exportRangeSchema, req.query);
+  const csv = journalToCsv(await buildJournal(from, to, campaigns), campaigns);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="journal-${from}-to-${to}.csv"`);
   res.send(csv);
@@ -85,8 +87,8 @@ router.get('/journal.:format', requirePermission('reports', 'read'), handle(asyn
   const format = String(req.params.format);
   if (!Object.hasOwn(JOURNAL_FORMATS, format)) throw new NotFoundError('Journal format');
   const spec = JOURNAL_FORMATS[format as JournalFormat];
-  const { from, to } = parse(rangeSchema, req.query);
-  const body = spec.serialize(await buildJournal(from, to));
+  const { from, to, campaigns } = parse(exportRangeSchema, req.query);
+  const body = spec.serialize(await buildJournal(from, to, campaigns), campaigns);
   res.setHeader('Content-Type', spec.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="journal-${format}-${from}-to-${to}.${spec.extension}"`);
   res.send(body);
