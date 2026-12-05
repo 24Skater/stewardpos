@@ -32,6 +32,7 @@ export default function AdminWebhooks() {
   const [createOpen, setCreateOpen] = useState(false);
   const [formUrl, setFormUrl] = useState('');
   const [formEvents, setFormEvents] = useState<string[]>([EVENT_TYPES[0]]);
+  const [formContact, setFormContact] = useState(true);
   // Held only until the dialog is dismissed; the server cannot show it again.
   const [revealed, setRevealed] = useState<WebhookSubscriptionWithSecret | null>(null);
   const { toast } = useToast();
@@ -75,8 +76,11 @@ export default function AdminWebhooks() {
       return;
     }
     try {
-      setRevealed(await webhooksApi.create({ url: formUrl.trim(), events: formEvents }));
+      const created = await webhooksApi.create({ url: formUrl.trim(), events: formEvents, includeCustomerContact: formContact });
+      setRevealed(created);
+      if (created.warning) toast({ title: 'Warning', description: created.warning });
       setCreateOpen(false);
+      setFormContact(true);
       setFormUrl('');
       setFormEvents([EVENT_TYPES[0]]);
       await loadSubs();
@@ -108,6 +112,16 @@ export default function AdminWebhooks() {
   const handleToggle = async (sub: WebhookSubscription) => {
     try {
       await webhooksApi.update(sub.id, { active: !sub.active });
+      await loadSubs();
+    } catch (error: unknown) {
+      fail(error, 'Failed to update webhook');
+    }
+  };
+
+  const handleToggleContact = async (sub: WebhookSubscription) => {
+    try {
+      const updated = await webhooksApi.update(sub.id, { includeCustomerContact: !sub.includeCustomerContact });
+      if (updated.warning) toast({ title: 'Warning', description: updated.warning });
       await loadSubs();
     } catch (error: unknown) {
       fail(error, 'Failed to update webhook');
@@ -173,6 +187,7 @@ export default function AdminWebhooks() {
                     <TableRow>
                       <TableHead>URL</TableHead>
                       <TableHead>Events</TableHead>
+                      <TableHead>Customer contact</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Actions</TableHead>
                     </TableRow>
@@ -180,7 +195,7 @@ export default function AdminWebhooks() {
                   <TableBody>
                     {subs.length === 0 ? (
                       <TableRow>
-                        <TableCell colSpan={4} className="text-center py-8 text-muted-foreground">
+                        <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">
                           No webhooks yet.
                         </TableCell>
                       </TableRow>
@@ -189,6 +204,16 @@ export default function AdminWebhooks() {
                         <TableRow key={sub.id} className={sub.active ? '' : 'opacity-50'}>
                           <TableCell className="font-mono text-sm break-all">{sub.url}</TableCell>
                           <TableCell>{sub.events.join(', ')}</TableCell>
+                          <TableCell>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Customer contact data for ${sub.url}`}
+                              onClick={() => handleToggleContact(sub)}
+                            >
+                              {sub.includeCustomerContact ? 'Email and phone sent' : 'Not sent'}
+                            </Button>
+                          </TableCell>
                           <TableCell>
                             <Badge variant={sub.active ? 'default' : 'secondary'}>
                               {sub.active ? 'Active' : 'Disabled'}
@@ -304,6 +329,16 @@ export default function AdminWebhooks() {
                   onChange={(e) => setFormUrl(e.target.value)}
                   placeholder="https://example.com/hooks/steward"
                 />
+              </div>
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="webhook-contact"
+                  checked={formContact}
+                  onCheckedChange={(checked) => setFormContact(checked === true)}
+                />
+                <Label htmlFor="webhook-contact" className="cursor-pointer">
+                  Include customer email and phone (use https)
+                </Label>
               </div>
               <div className="space-y-2">
                 <Label>Events</Label>

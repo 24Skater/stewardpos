@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import config from '../config';
 import { appPoolConfig, withPool } from './dbPools';
-import { assertPowerless } from './dbRoles';
+import { assertPowerless, SYSTEM_ONLY_TABLES } from './dbRoles';
 
 /**
  * Startup check, before the port opens: the role this server connects as must be powerless.
@@ -31,6 +31,17 @@ export async function assertAppRoleIsSafe(): Promise<void> {
       await assertPowerless(pool, [me.name]);
     } catch (error) {
       throw fail(error instanceof Error ? error.message : 'it is a member of another role or owns objects');
+    }
+
+    const { rows: reachable } = await pool.query<{ name: string }>(
+      `SELECT t AS name FROM unnest($1::text[]) t
+        WHERE to_regclass('public.' || t) IS NOT NULL
+          AND (has_table_privilege('public.' || t, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+               OR has_any_column_privilege('public.' || t, 'SELECT, INSERT, UPDATE, REFERENCES'))`,
+      [SYSTEM_ONLY_TABLES]
+    );
+    if (reachable.length > 0) {
+      throw fail(`it holds privileges on ${reachable.map((r) => r.name).join(', ')}, which only the system role may reach; run the migrator`);
     }
 
     const unprotected = await tablesWithoutTenantIsolation(pool);

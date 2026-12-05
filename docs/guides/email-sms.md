@@ -2,7 +2,8 @@
 
 ## Email
 
-Choose the email provider under **Admin > Settings > Email**: Off, SMTP or Resend.
+Choose the email provider under **Admin > Settings > Email**: Off, SMTP, SendGrid, Mailgun, Postmark or Resend
+(hosted shops also see Platform add-on; see [Hosted shops](#hosted-shops-platform-add-on-or-your-own-provider)).
 Credentials are stored encrypted (they need `CREDENTIALS_KEY`, as for payments) and are never
 shown again; leave a field blank to keep the stored value.
 
@@ -14,6 +15,35 @@ shown again; leave a field blank to keep the stored value.
 
 Only `sent` means a provider accepted the message. `logged` means it was written to the server
 log because no provider is configured; it was not delivered.
+
+### Setup per provider
+
+| Provider | Fields | Where to get them |
+|---|---|---|
+| SMTP | host, port, username, password, From | Your mail host's SMTP settings. |
+| SendGrid | API key, From | SendGrid > Settings > API Keys (Mail Send permission). The From address must be a verified sender. |
+| Mailgun | API key, sending domain, region (blank, or `eu`), From | Mailgun > Sending > Domains, and the account API key. The From address must be on the verified domain. |
+| Postmark | server token, From | Postmark > your server > API Tokens. The From address must be a confirmed sender signature. |
+| Resend | API key, From | Resend > API Keys. The From domain must be verified. |
+
+SendGrid, Mailgun and Postmark are plain HTTPS calls; no SDK is installed.
+
+### Hosted shops: platform add-on or your own provider
+
+On a hosted install each organization chooses, separately for email and for SMS, one of:
+
+- **Platform add-on** (monthly fee, billed in the console). Mail goes out through the platform's transport
+  with the platform's fixed From address, your shop name as the display name and your store email as
+  Reply-To. The console tells the app which add-ons you have (`addons: ['email','sms']` on the entitlement);
+  Settings shows "Included in your plan" or "Add it in your account". Without the add-on, sending is
+  unavailable. Each organization is capped per UTC day (`PLATFORM_EMAIL_DAILY_CAP`, default 200;
+  `PLATFORM_SMS_DAILY_CAP`, default 100); past the cap a send is `failed` with a clear message.
+- **Your own provider.** Enter your credentials (a From address is required). Mail never touches the platform.
+- **Not set up.** Sending is unavailable and is never routed through the platform. Invoice, quote,
+  purchase order and receipt sends show "Email is not set up for this organization".
+
+Only the platform's own mail (provisioning, passwords) uses the platform transport regardless of these choices.
+Standalone installs are unchanged, including the environment fallback.
 
 ### Delivery log
 
@@ -42,6 +72,9 @@ sends nothing and is recorded in the delivery log as `suppressed`. Variables are
 Only `receipt` is sent today (receipt resend); the others are defined for the features that use them.
 
 ## SMS
+
+Hosted shops choose between the platform add-on, their own Twilio account, or not set up (the HTTP gateway is standalone only);
+see the hosted section above. Platform SMS needs `PLATFORM_TWILIO_ACCOUNT_SID`, `PLATFORM_TWILIO_AUTH_TOKEN` and `PLATFORM_TWILIO_FROM` on the server.
 
 Choose the provider under **Admin > Settings > SMS**: Off, Twilio, or an HTTP gateway (any service
 that accepts `{"to", "body"}` as JSON with a bearer token). Credentials are stored encrypted, like email.

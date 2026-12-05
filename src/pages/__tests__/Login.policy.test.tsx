@@ -91,4 +91,17 @@ describe('Login', () => {
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
+
+  it('shows the server message for an account that is not active', async () => {
+    login.mockRejectedValue(
+      new ApiClientError(403, 'This account is not active. Ask an administrator to reactivate it.')
+    );
+    renderLogin();
+
+    await submit();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This account is not active. Ask an administrator to reactivate it.'
+    );
+  });
 });

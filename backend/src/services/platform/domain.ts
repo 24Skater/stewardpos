@@ -29,6 +29,13 @@ export function isValidSlug(slug: string): boolean {
   return SLUG.test(slug);
 }
 
+/** The inverse of `extractTenantSlug`: the https origin of an org's own host. Hosted only. */
+export function tenantOrigin(slug: string): string {
+  const root = rootDomain();
+  if (!root) throw new Error('A tenant URL needs PLATFORM_ROOT_DOMAIN');
+  return `https://${slug}-${APP_LABEL}.app.${root}`;
+}
+
 /**
  * The organization slug in a Host header, or null.
  *

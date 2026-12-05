@@ -126,6 +126,19 @@ describe('CashDrawerDialog closing an open drawer', () => {
     expect(within(summary).getByText('$250.00')).toBeInTheDocument();
   });
 
+  it('shows donations taken as their own line, and nothing when there were none', async () => {
+    current.mockResolvedValue({ ...OPEN_SESSION, donationsTotal: 12.5 });
+    const { unmount } = render(<QueryClientProvider client={new QueryClient()}><CashDrawerDialog open onOpenChange={vi.fn()} /></QueryClientProvider>);
+    expect(await screen.findByText('Donations taken')).toBeInTheDocument();
+    expect(screen.getByText('$12.50')).toBeInTheDocument();
+    unmount();
+
+    current.mockResolvedValue({ ...OPEN_SESSION, donationsTotal: 0 });
+    renderDrawer();
+    await screen.findByText('Expected in drawer');
+    expect(screen.queryByText('Donations taken')).not.toBeInTheDocument();
+  });
+
   it('names an unknown opener rather than leaving it blank', async () => {
     current.mockResolvedValue({ ...OPEN_SESSION, openedByName: null });
     renderDrawer();

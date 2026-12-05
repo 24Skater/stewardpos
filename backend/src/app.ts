@@ -24,6 +24,7 @@ import quotesRoutes from './api/routes/quotes';
 import invoicesRoutes from './api/routes/invoices';
 import timeClockRoutes from './api/routes/timeClock';
 import purchaseOrdersRoutes, { vendorsRouter } from './api/routes/purchaseOrders';
+import campaignsRoutes from './api/routes/campaigns';
 import returnsRoutes from './api/routes/returns';
 import storeCreditsRoutes from './api/routes/storeCredits';
 import giftCardsRoutes from './api/routes/giftCards';
@@ -31,12 +32,14 @@ import drawerRoutes from './api/routes/drawer';
 import receiptsRoutes from './api/routes/receipts';
 import discountsRoutes from './api/routes/discounts';
 import reportsRoutes from './api/routes/reports';
+import portfolioRoutes from './api/routes/portfolio';
 import uploadRoutes from './api/routes/upload';
 import apiKeysRoutes from './api/routes/apikeys';
 import webhookSubscriptionRoutes from './api/routes/webhookSubscriptions';
 import taxRoutes from './api/routes/tax';
 import modifierRoutes from './api/routes/modifiers';
 import quickKeysRoutes from './api/routes/quickKeys';
+import tenderTypesRoutes from './api/routes/tenderTypes';
 import adminRoutes from './api/routes/admin';
 import healthRoutes from './api/routes/health';
 import setupRoutes from './api/routes/setup';
@@ -144,7 +147,7 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use(['/api/auth/login', '/api/auth/password'], loginLimiter);
+app.use(['/api/auth/login', '/api/auth/password', '/api/auth/invite/accept', '/api/auth/handoff'], loginLimiter);
 
 /**
  * Brute-force protection for device pairing.
@@ -251,6 +254,7 @@ app.use('/api/invoices', invoicesRoutes);
 app.use('/api/time-clock', timeClockRoutes);
 app.use('/api/vendors', vendorsRouter);
 app.use('/api/purchase-orders', purchaseOrdersRoutes);
+app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/returns', returnsRoutes);
 app.use('/api/store-credits', storeCreditsRoutes);
 app.use('/api/gift-cards', giftCardsRoutes);
@@ -259,6 +263,7 @@ app.use('/api/drawer', drawerRoutes);
 app.use('/api/receipts', receiptsRoutes);
 app.use('/api/discounts', discountsRoutes);
 app.use('/api/reports', reportsRoutes);
+app.use('/api/portfolio', portfolioRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/admin/reconciliation', reconciliationRoutes);
 app.use('/api/admin/api-keys', apiKeysRoutes);
@@ -272,6 +277,7 @@ app.use('/api/registers', registerDisplaysRoutes);
 app.use('/api/registers', registersRoutes);
 app.use('/api/display', displayRoutes);
 app.use('/api/quick-keys', quickKeysRoutes);
+app.use('/api/tender-types', tenderTypesRoutes);
 
 // 404 handler
 app.use('*', (_req, res) => {

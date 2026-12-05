@@ -23,6 +23,22 @@ describeSqlite('webhook subscription admin on SQLite', () => {
     expect(await h.adapter.rotateWebhookSecret('missing', 'x', 0)).toBeNull();
   });
 
+  it('keeps customer contact data on by default and lets a subscription turn it off', async () => {
+    const sub = await h.adapter.createWebhookSubscription('https://a.example.test/h', 'enc1', ['order.created']);
+    expect(sub.includeCustomerContact).toBe(true);
+    await h.adapter.enqueueOutboxEvent('order.created', { id: 'o1' });
+    const [row] = await h.adapter.listWebhookDeliveries(undefined, 10);
+    expect(await h.adapter.getDeliveryContactScope(row.id)).toBe(true);
+
+    const off = await h.adapter.updateWebhookSubscription(sub.id, { includeCustomerContact: false });
+    expect(off?.includeCustomerContact).toBe(false);
+    expect(await h.adapter.getDeliveryContactScope(row.id)).toBe(false);
+    expect(await h.adapter.getDeliveryContactScope('missing')).toBe(false);
+
+    const second = await h.adapter.createWebhookSubscription('https://b.example.test/h', 'enc2', ['order.created'], false);
+    expect(second.includeCustomerContact).toBe(false);
+  });
+
   it('lists deliveries by status and requeues one', async () => {
     await h.adapter.createWebhookSubscription('https://a.example.test/h', 'enc1', ['customer.created']);
     await h.adapter.enqueueOutboxEvent('customer.created', { id: 'c1' });

@@ -35,6 +35,7 @@ import {
 } from '../../services/registerEnrolment';
 import { startShift, endShift, getOpenShift } from '../../services/registerShifts';
 import { requestOverride, type OverrideAction } from '../../services/registerOverrides';
+import { requireCampaign } from '../../services/campaigns';
 
 /**
  * Register API routes.
@@ -455,6 +456,8 @@ const updateSchema = z.object({
   terminalProvider: z.string().max(30).optional().nullable(),
   terminalDeviceId: z.string().max(255).optional().nullable(),
   displayCode: z.string().trim().min(1).max(50).optional(),
+  /** Tags every sale rung here while the campaign is open (T-70); null clears it. */
+  defaultCampaignId: z.string().max(64).nullable().optional(),
 });
 
 const listQuerySchema = z.object({
@@ -722,6 +725,10 @@ router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRe
     if (has('terminalProvider')) payload.terminal_provider = body.terminalProvider;
     if (has('terminalDeviceId')) payload.terminal_device_id = body.terminalDeviceId;
     if (has('displayCode')) payload.display_code = body.displayCode?.toUpperCase();
+    if (has('defaultCampaignId')) {
+      if (body.defaultCampaignId) await requireCampaign(body.defaultCampaignId);
+      payload.default_campaign_id = body.defaultCampaignId;
+    }
 
     const result = await db.getAdapter().updateRegister(req.params.id, payload);
 

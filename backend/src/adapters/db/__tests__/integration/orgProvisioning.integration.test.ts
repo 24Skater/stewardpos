@@ -9,6 +9,14 @@ import { connect, tag, type Harness } from './harness';
 const sendEmail = vi.fn();
 vi.mock('../../../../services/email', () => ({ sendEmail }));
 
+// Wrong-password cases here share the sign-in limiter's per-address budget; the limiter itself is tested elsewhere.
+// Hoisted: the harness import above loads config before any code in this file would run.
+const savedLoginLimit = vi.hoisted(() => {
+  const saved = process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
+  process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = '100';
+  return saved;
+});
+
 const { default: config } = await import('../../../../config');
 const { default: app } = await import('../../../../app');
 const { default: db } = await import('../../../../services/database');
@@ -24,6 +32,7 @@ let ownerBPass = '';
 const NEW_PASS = 'A-chosen-passphrase-42';
 const ORG_A = '00000000-0000-4000-8000-0000000052a1';
 const ORG_B = '00000000-0000-4000-8000-0000000052b2';
+const ORG_C = '00000000-0000-4000-8000-0000000052c3';
 const slugA = `a${mark}`;
 const slugB = `b${mark}`;
 const hostOf = (slug: string) => `${slug}-stewardpos.app.${ROOT}`;
@@ -36,11 +45,13 @@ const provision = (body: Record<string, unknown>, auth = `Bearer ${TOKEN}`) =>
 const login = (slug: string, email: string, password: string) =>
   request(app).post('/api/auth/login').set('Host', hostOf(slug)).send({ email, password });
 
-/** The temporary password the provisioning email to this address carried. */
-const passwordFor = (email: string): string => {
-  const call = sendEmail.mock.calls.find((c) => c[0].to === email);
-  return /Temporary password: (\S+)/.exec(String(call?.[0].text))![1];
+/** The invite token the provisioning email to this address carried (the last one sent). */
+const tokenFor = (email: string): string => {
+  const call = sendEmail.mock.calls.filter((c) => c[0].to === email).at(-1);
+  return /#token=([0-9a-f]{64})/.exec(String(call?.[0].text))![1];
 };
+const accept = (slug: string, token: string, password: string) =>
+  request(app).post('/api/auth/invite/accept').set('Host', hostOf(slug)).send({ token, password });
 
 beforeAll(async () => {
   h = await connect();
@@ -56,12 +67,15 @@ afterEach(() => {
 });
 
 afterAll(async () => {
+  if (savedLoginLimit === undefined) delete process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS;
+  else process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = savedLoginLimit;
   Object.assign(config.platform, original);
   await h.query('DELETE FROM products WHERE description = $1', [mark]);
-  for (const table of ['audit_logs', 'user_roles', 'users', 'roles', 'settings', 'products']) {
-    await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [[ORG_A, ORG_B]]);
+  for (const table of ['audit_logs', 'tender_types', 'user_invites', 'user_roles', 'users', 'roles', 'settings', 'products']) {
+    await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [[ORG_A, ORG_B, ORG_C]]);
   }
-  await h.query('DELETE FROM organizations WHERE id = ANY($1)', [[ORG_A, ORG_B]]);
+  await h.query('DELETE FROM identities WHERE email ILIKE $1', [`%${mark}%`]);
+  await h.query('DELETE FROM organizations WHERE id = ANY($1)', [[ORG_A, ORG_B, ORG_C]]);
   await closeSystemPool();
   await Promise.all([h.close(), db.close()]);
 });
@@ -78,29 +92,28 @@ describe('provisioning a second org', () => {
   it('creates the org, roles, settings and a working administrator', async () => {
     const res = await provision({ orgId: ORG_A, slug: slugA, organizationName: `Grace ${mark}`, ownerEmail: owner });
     expect(res.status).toBe(201);
-    expect(res.body).toEqual({ state: 'ready', orgId: ORG_A, created: true });
+    expect(res.body).toMatchObject({ state: 'ready', orgId: ORG_A, created: true });
 
     const roles = await h.query('SELECT system_role FROM roles WHERE org_id = $1', [ORG_A]);
     expect(roles.rows.map((r) => r.system_role).sort()).toEqual(['admin', 'reporter', 'standard', 'supervisor']);
     const settings = await h.query('SELECT store_name FROM settings WHERE org_id = $1', [ORG_A]);
     expect(settings.rows).toEqual([{ store_name: `Grace ${mark}` }]);
 
-    // The emailed password is temporary: it signs in, but nothing else works until it is replaced.
-    const signedIn = await login(slugA, owner, passwordFor(owner));
-    expect(signedIn.status).toBe(200);
-    expect(signedIn.body.data.mustChangePassword).toBe(true);
-    const token = signedIn.body.data.token as string;
-    const asTemp = (method: 'get' | 'post', path: string) =>
-      request(app)[method](path).set('Host', hostOf(slugA)).set('Authorization', `Bearer ${token}`);
+    // No password was mailed: the owner sets one from the one-time link, then signs in.
+    expect(res.body.inviteUrl).toBe(`https://${hostOf(slugA)}/accept-invite#token=${tokenFor(owner)}`);
+    expect(sendEmail.mock.calls.at(-1)![0].text).not.toMatch(/password:/i);
+    const token = tokenFor(owner);
+    expect((await accept(slugB, token, NEW_PASS)).status).toBe(401); // not this org's host
+    expect((await accept(slugA, token, 'short')).status).toBe(400); // policy, and the token is not spent
+    expect((await accept(slugA, token, NEW_PASS)).status).toBe(200);
+    expect((await accept(slugA, token, NEW_PASS)).status).toBe(400); // once only
 
-    const blocked = await asTemp('get', '/api/products');
-    expect(blocked.status).toBe(403);
-    expect(blocked.body.code).toBe('PASSWORD_CHANGE_REQUIRED');
-    const wrong = await asTemp('post', '/api/auth/password').send({ currentPassword: 'nope', newPassword: NEW_PASS });
-    expect(wrong.status).toBe(401);
-    const changed = await asTemp('post', '/api/auth/password').send({ currentPassword: passwordFor(owner), newPassword: NEW_PASS });
-    expect(changed.status).toBe(200);
-    expect((await asTemp('get', '/api/products')).status).toBe(200);
+    const signedIn = await login(slugA, owner, NEW_PASS);
+    expect(signedIn.status).toBe(200);
+    expect(signedIn.body.data.mustChangePassword).toBe(false);
+    const session = signedIn.body.data.token as string;
+    const asA = (path: string) => request(app).get(path).set('Host', hostOf(slugA)).set('Authorization', `Bearer ${session}`);
+    expect((await asA('/api/products')).status).toBe(200);
 
     const again = await login(slugA, owner, NEW_PASS);
     expect(again.body.data.mustChangePassword).toBe(false);
@@ -139,34 +152,54 @@ describe('provisioning a second org', () => {
     expect((await h.query('SELECT 1 FROM organizations WHERE id = $1', [ORG_B])).rows).toHaveLength(0);
   });
 
-  it('answers 502 when the owner email cannot be sent, and a retry mails a fresh password', async () => {
+  it('answers 201 with the link when the owner email cannot be sent, and a replay replaces the token', async () => {
     const ownerB = `b-${mark}@example.com`;
     sendEmail.mockResolvedValueOnce({ status: 'logged', detail: 'console adapter' });
     const res = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
-    expect(res.status).toBe(502);
-    const lost = passwordFor(ownerB);
+    expect(res.status).toBe(201);
+    expect(res.body.inviteUrl).toContain(hostOf(slugB));
+    const lost = tokenFor(ownerB);
 
     const retry = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
     expect(retry.status).toBe(200);
-    const fresh = sendEmail.mock.calls.filter((c) => c[0].to === ownerB).at(-1)![0].text as string;
-    const freshPassword = /Temporary password: (\S+)/.exec(fresh)![1];
-    expect(freshPassword).not.toBe(lost);
-    ownerBPass = freshPassword;
-    expect((await login(slugB, ownerB, lost)).status).toBe(401);
-    expect((await login(slugB, ownerB, freshPassword)).status).toBe(200);
+    const fresh = tokenFor(ownerB);
+    expect(fresh).not.toBe(lost);
+    expect((await accept(slugB, lost, NEW_PASS)).status).toBe(400);
+    ownerBPass = 'B-chosen-passphrase-42';
+    expect((await accept(slugB, fresh, ownerBPass)).status).toBe(200);
+    expect((await login(slugB, ownerB, ownerBPass)).status).toBe(200);
 
-    // A replay whose mail cannot be sent must not invalidate the password already mailed.
-    sendEmail.mockResolvedValueOnce({ status: 'logged', detail: 'console adapter' });
-    const failed = await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB });
-    expect(failed.status).toBe(502);
-    expect((await login(slugB, ownerB, freshPassword)).status).toBe(200);
+    // Once accepted, a replay issues nothing: the owner is never reset.
+    const sent = sendEmail.mock.calls.length;
+    expect((await provision({ orgId: ORG_B, slug: slugB, organizationName: 'B', ownerEmail: ownerB })).body.inviteUrl).toBeUndefined();
+    expect(sendEmail.mock.calls).toHaveLength(sent);
   });
 
-  it('refuses an owner address already used by another org', async () => {
-    const res = await provision({ orgId: '00000000-0000-4000-8000-0000000052c3', slug: `c${mark}`, organizationName: 'C', ownerEmail: owner });
-    expect(res.status).toBe(409);
-    expect(res.body.error).toBe('owner_email_taken');
-    expect((await h.query('SELECT 1 FROM organizations WHERE slug = $1', [`c${mark}`])).rows).toHaveLength(0);
+  it('sends an invite, not a 409, for an owner address another org already uses, and links it on the existing password (T-62c)', async () => {
+    const res = await provision({ orgId: ORG_C, slug: `c${mark}`, organizationName: 'C', ownerEmail: owner });
+    expect(res.status).toBe(201);
+    expect(res.body.inviteUrl).toContain(hostOf(`c${mark}`));
+    const token = tokenFor(owner);
+
+    // Not linked yet: the address is a stranger in C until its holder proves it, so C's host refuses it.
+    expect((await login(`c${mark}`, owner, NEW_PASS)).status).toBe(401);
+    // A wrong password does not link, and counts against the identity.
+    expect((await accept(`c${mark}`, token, 'not-the-right-passphrase-1')).status).toBe(400);
+    expect((await h.query('SELECT identity_id FROM users WHERE org_id = $1', [ORG_C])).rows).toEqual([{ identity_id: null }]);
+    expect((await h.query('SELECT password_failed_count FROM identities WHERE lower(email) = lower($1)', [owner])).rows).toEqual([{ password_failed_count: 1 }]);
+
+    const identityState = async () =>
+      (await h.query('SELECT password_hash, session_version FROM identities WHERE lower(email) = lower($1)', [owner])).rows[0];
+    const before = await identityState();
+    expect((await accept(`c${mark}`, token, NEW_PASS)).status).toBe(200);
+    expect(await identityState()).toEqual(before); // the existing password was not replaced, and no session was ended
+
+    expect((await login(`c${mark}`, owner, NEW_PASS)).status).toBe(200);
+    expect((await login(slugA, owner, NEW_PASS)).status).toBe(200);
+    // One identity, a users row in each org.
+    expect((await h.query('SELECT count(*)::int AS n FROM users WHERE lower(email) = lower($1)', [owner])).rows[0].n).toBe(2);
+    expect((await h.query('SELECT count(*)::int AS n FROM identities WHERE lower(email) = lower($1)', [owner])).rows[0].n).toBe(1);
+    expect((await accept(`c${mark}`, token, NEW_PASS)).status).toBe(400); // once only
   });
 });
 

@@ -10,10 +10,13 @@ export { qs } from './qs';
 export * from './types';
 
 export { adminApi } from './admin';
+export { campaignsApi } from './campaigns';
+export type { Campaign, CampaignFigures, CampaignInput, CampaignReport, CampaignReportQuery, OpenCampaigns } from './campaigns';
 export { apiKeysApi } from './apiKeys';
 export { authApi } from './auth';
 export { componentsApi } from './components';
 export { customersApi } from './customers';
+export type { CustomerMembership } from './customers';
 export { discountsApi } from './discounts';
 export { drawerApi } from './drawer';
 export { timeClockApi } from './timeClock';
@@ -74,6 +77,36 @@ export type {
   FromQuoteRequest,
   InvoicePaymentRequest,
 } from './invoices';
+export { tenderTypesApi } from './tenderTypes';
+export type { ReferenceMode, TenderType, TenderTypeInput } from './tenderTypes';
+export { accountingApi } from './accounting';
+export type {
+  AccountMapping,
+  AccountMappingInput,
+  DailySummary,
+  JournalLine,
+  JournalRange,
+  JournalFormat,
+  JournalSourceKind,
+  QboCredentialsInput,
+  QboEnvironment,
+  QboStatus,
+  UnmappedSource,
+} from './accounting';
+export { membershipsApi } from './memberships';
+export type {
+  EnrolRequest,
+  MembershipPaymentMethod,
+  MembershipPaymentRequest,
+  MembershipPlan,
+  MembershipPlanInput,
+  PlanBenefits,
+  PlanInterval,
+  Subscription,
+  SubscriptionAction,
+  SubscriptionQuery,
+  SubscriptionStatus,
+} from './memberships';
 export { quickKeysApi } from './quickKeys';
 export type { QuickKey } from './quickKeys';
 export { receiptsApi } from './receipts';
@@ -112,8 +145,9 @@ export type {
   MessageTemplate,
   TemplateChannel,
   TemplatePreview,
+  MailStatus,
 } from './admin';
-export type { AssumedTillSession, TillSession } from './auth';
+export type { AssumedTillSession, TillSession, PortfolioCard, PortfolioFigures } from './auth';
 export type {
   ApiAuthentication,
   ApiDocs,

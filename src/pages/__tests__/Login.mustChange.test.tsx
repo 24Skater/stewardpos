@@ -35,7 +35,7 @@ beforeEach(() => {
 describe('Login with a temporary password', () => {
   it('asks for a new password, then changes it using the one just typed', async () => {
     login.mockResolvedValue({ token: 't', expiresIn: '1h', mustChangePassword: true, user: {} });
-    changePassword.mockResolvedValue(undefined);
+    changePassword.mockResolvedValue({ token: 'renewed-token', expiresIn: '24h' });
     renderLogin();
 
     fireEvent.change(await screen.findByLabelText(/email/i), { target: { value: 'pastor@example.org' } });

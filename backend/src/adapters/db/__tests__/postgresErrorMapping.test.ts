@@ -42,14 +42,22 @@ const NOT_QUERIES = new Set([
   // Runs on the caller's client inside the caller's transaction; its failure path is
   // exercised through redeemGiftCard / createGiftCard, which wrap them.
   'redeemGiftCardTx',
+  'recordBenefitUseTx',
+  'spendMembershipCreditTx',
+  'creditRefundRoom',
   'issueGiftCardTx',
   // Same: invoice helpers that read through the caller's client; covered via the public invoice methods.
   'readInvoice',
   'loadInvoiceDetail',
+  'createInvoiceOn',
+  // Reads through the caller's client; covered via the public subscription methods.
+  'readSubscription',
   // Reads through the caller's client or pool; covered via the public time clock methods.
   'readTimeEntries',
   // Runs on the caller's client; covered via createOrder and payPickupOrder.
   'applyPaymentsTx',
+  // Reads through the caller's client; covered via createOrder and setOrderCampaign.
+  'campaignTag',
 ]);
 
 const ID = '00000000-0000-0000-0000-000000000001';

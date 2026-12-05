@@ -53,8 +53,21 @@ export const queryKeys = {
     detail: (id: string) => ['purchaseOrders', 'detail', id] as const,
     suggested: ['purchaseOrders', 'suggested'] as const,
   },
+  memberships: {
+    all: ['memberships'] as const,
+    plans: ['memberships', 'plans'] as const,
+    customer: (customerId: string) => ['memberships', 'customer', customerId] as const,
+    subscriptions: (customerId: string, status: string) => ['memberships', 'subscriptions', customerId, status] as const,
+  },
   vendors: {
     all: ['vendors'] as const,
+  },
+  campaigns: {
+    root: ['campaigns'] as const,
+    all: ['campaigns', 'all'] as const,
+    open: ['campaigns', 'open'] as const,
+    report: (query: { from?: string; to?: string; campaignId?: string }) =>
+      ['campaigns', 'report', query.from ?? '', query.to ?? '', query.campaignId ?? ''] as const,
   },
   giftCards: {
     all: ['giftCards'] as const,
@@ -71,6 +84,9 @@ export const queryKeys = {
   },
   settings: {
     all: ['settings'] as const,
+  },
+  tenderTypes: {
+    all: ['tender-types'] as const,
   },
   timeClock: {
     all: ['timeClock'] as const,

@@ -53,7 +53,12 @@ const reset = vi.fn();
 const runMigrations = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ db: fakeDb }), reset },
+  default: { getAdapter: () => ({ db: fakeDb, getUserByEmail: async () => ({ id: 'u1' }) }), reset },
+}));
+// The administrator is linked to a sign-in identity after creation (T-62b).
+vi.mock('../../../services/systemDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/systemDb')>()),
+  ensureIdentityForUser: async () => 'identity-1',
 }));
 vi.mock('../../../services/migrator', () => ({
   Migrator: class {

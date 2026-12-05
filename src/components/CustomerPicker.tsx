@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { customersApi } from "@/lib/api";
-import type { Customer } from "@/lib/api";
+import type { Customer, CustomerMembership } from "@/lib/api";
 import { getErrorMessage } from "@/lib/errors";
 import { formatPhone, phoneDigits, PHONE_DIGITS } from "@/lib/phone";
 import PhoneInput from "@/components/PhoneInput";
@@ -14,10 +15,12 @@ const MAX_RESULTS = 8;
 interface CustomerPickerProps {
   selected: Customer | null;
   onSelect: (customer: Customer | null) => void;
+  /** The picked customer's active plan, shown as a badge. */
+  membership?: CustomerMembership | null;
 }
 
 /** Attach a sale to an existing customer, or add a new one without leaving the till. */
-export default function CustomerPicker({ selected, onSelect }: CustomerPickerProps) {
+export default function CustomerPicker({ selected, onSelect, membership }: CustomerPickerProps) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -80,6 +83,12 @@ export default function CustomerPicker({ selected, onSelect }: CustomerPickerPro
       <div className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/40 p-3">
         <div className="min-w-0">
           <p className="font-medium text-foreground">{selected.name}</p>
+          {membership && (
+            <Badge variant="secondary" className="mt-1">
+              {membership.planName} member
+              {membership.creditCents > 0 && ` - $${(membership.creditCents / 100).toFixed(2)} credit`}
+            </Badge>
+          )}
           {selected.email && <p className="truncate text-sm text-muted-foreground">{selected.email}</p>}
           {selected.phone && <p className="text-sm text-muted-foreground">{formatPhone(selected.phone)}</p>}
         </div>

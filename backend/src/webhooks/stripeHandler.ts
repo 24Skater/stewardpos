@@ -3,6 +3,7 @@ import type { IncomingHttpHeaders } from 'http';
 import db from '../services/database';
 import logger from '../utils/logger';
 import { recordChargeOutcome } from '../services/paymentOutcome';
+import { RENEWAL_METADATA_KIND, recordRenewalPayment } from '../services/membershipCards';
 import { readTerminalCredentials } from '../services/terminalGateway';
 import type { ChargeStatus } from '../terminal/TerminalPort';
 import type { InboundEvent, InboundHandler, InboundSettings } from './registry';
@@ -15,6 +16,7 @@ const HANDLED_EVENTS = new Set([
   'payment_intent.payment_failed',
   'payment_intent.canceled',
   'refund.failed',
+  'invoice.payment_failed',
 ]);
 
 /**
@@ -85,6 +87,18 @@ function outcomeOf(event: Stripe.Event): { status: ChargeStatus; failureReason?:
   }
 }
 
+/**
+ * A renewal charge the synchronous path missed (a crash between charge and record, or a pending payment
+ * that settled later). Recording is idempotent, so the job and this event cannot both book it.
+ */
+async function handleMembershipRenewal(event: Stripe.Event): Promise<boolean> {
+  if (event.type !== 'payment_intent.succeeded') return false;
+  const intent = event.data.object as unknown as { id: string; amount_received?: number; metadata?: Record<string, string> };
+  if (intent.metadata?.kind !== RENEWAL_METADATA_KIND || !intent.metadata.invoiceId) return false;
+  await recordRenewalPayment(intent.metadata.invoiceId, intent.id, intent.amount_received ?? 0);
+  return true;
+}
+
 export const stripeHandler: InboundHandler = {
   provider: 'stripe',
 
@@ -113,9 +127,16 @@ export const stripeHandler: InboundHandler = {
   async handle(inbound: InboundEvent): Promise<void> {
     const event = inbound.payload as Stripe.Event;
     const chargeId = inbound.chargeId;
-    if (!HANDLED_EVENTS.has(event.type) || !chargeId) return;
+    if (!HANDLED_EVENTS.has(event.type)) return;
+    if (event.type === 'invoice.payment_failed') {
+      // Renewals are PaymentIntents, so this is a Stripe-side invoice we did not raise: note it, change nothing.
+      logger.warn(`Stripe reported invoice.payment_failed (${event.id}); membership dunning runs from our own invoices`);
+      return;
+    }
+    if (!chargeId) return;
 
     const adapter = db.getAdapter();
+    if (await handleMembershipRenewal(event)) return;
     if (event.type === 'refund.failed') {
       // A refund can fail asynchronously long after Stripe accepted it, which
       // is the one case where our records say a customer was repaid and they

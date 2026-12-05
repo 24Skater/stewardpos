@@ -80,7 +80,7 @@ afterEach(() => {
 
 afterAll(async () => {
   Object.assign(config.platform, original);
-  for (const table of ['audit_logs', 'customer_displays', 'register_credentials', 'api_keys', 'registers', 'locations', 'settings', 'roles']) {
+  for (const table of ['audit_logs', 'tender_types', 'customer_displays', 'register_credentials', 'api_keys', 'registers', 'locations', 'settings', 'roles']) {
     await h.query(`DELETE FROM ${table} WHERE org_id = $1`, [ORG]);
   }
   await h.query('DELETE FROM organizations WHERE id = $1', [ORG]);

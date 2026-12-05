@@ -41,6 +41,7 @@ vi.mock('@/hooks/queries', () => ({
   useProducts: () => ({ data: PRODUCTS, isPending: false, isError: false, error: null, refetch: vi.fn() }),
   useSettings: () => settingsQuery,
   useCreateOrder: () => ({ mutateAsync, isPending: false }),
+  useOpenCampaigns: () => ({ data: undefined }),
   useRegisters: () => ({ data: [], isLoading: false, isError: false }),
   useRegister: () => ({ data: undefined }),
   useCurrentShift: () => ({ data: undefined, isPending: false }),

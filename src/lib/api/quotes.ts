@@ -2,7 +2,7 @@ import { apiClient } from '../api-client';
 import type { Quote, QuoteStatus } from './types';
 
 /** `emailStatus` says whether the email actually went out; the status becomes `sent` only when it did. */
-export type WithEmailStatus<T> = T & { emailStatus: string };
+export type WithEmailStatus<T> = T & { emailStatus: string; emailDetail?: string };
 
 /**
  * A quote line as the API accepts it: what is sold and how many. Prices, tax and totals are always

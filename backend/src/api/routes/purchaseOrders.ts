@@ -143,7 +143,7 @@ router.get('/:id/pdf', read, async (req: AuthRequest, res: Response, next: NextF
 
 router.post('/:id/email', write, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    res.json({ success: true, data: { emailStatus: await documentSend.emailPurchaseOrder(req, parse(idSchema, req.params.id)) } });
+    res.json({ success: true, data: await documentSend.emailPurchaseOrder(req, parse(idSchema, req.params.id)) });
   } catch (error) {
     next(error);
   }

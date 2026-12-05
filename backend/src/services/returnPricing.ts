@@ -2,6 +2,7 @@ import { ValidationError } from '../utils/errors';
 import { toCents, toDollars, type LineTaxDetail } from './pricing';
 import type { OrderTaxLineInput } from '../adapters/db/types';
 import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../adapters/db/donations';
 
 /**
  * Server-side repricing for a return.
@@ -159,6 +160,7 @@ export function repriceReturn(
 
   const items: PricedReturnLine[] = [];
   let subtotalCents = 0;
+  let donationReturnCents = 0;
   // Stored per-line tax exists only if every line carries it (a sale writes all or none).
   const hasLineTax = orderLines.every((l) => l.taxCents !== null && l.taxCents !== undefined);
   const refundByRate = new Map<string, OrderTaxLineInput>();
@@ -199,6 +201,7 @@ export function repriceReturn(
     const unitCents = toCents(sold.unitPrice);
     const lineCents = unitCents * line.returnQuantity;
     subtotalCents += lineCents;
+    if (sold.productId === DONATION_LINE_ID) donationReturnCents += lineCents;
 
     if (hasLineTax) {
       const before = running.get(sold.id) ?? 0;
@@ -255,7 +258,13 @@ export function repriceReturn(
   const taxToPayCents = isInclusive ? 0 : taxCents;
 
   // Tip follows the same telescoping rule on cumulative returned value.
-  const tipCents = refundedTipCents(order, orderLines, used, subtotalCents);
+  // A donation is outside the tip's base (tips are on the sale, not the gift), so it takes no tip share back.
+  const tipCents = refundedTipCents(
+    order,
+    orderLines.filter((l) => l.productId !== DONATION_LINE_ID),
+    used,
+    subtotalCents - donationReturnCents
+  );
 
   const feeCents = Math.min(
     Math.max(toCents(options.restockingFee ?? 0), 0),

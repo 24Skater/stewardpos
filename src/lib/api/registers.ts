@@ -39,6 +39,8 @@ export interface Register {
   canRefund: boolean;
   /** Yard sale mode: this till may ring open-price items at a keyed amount. */
   allowOpenPrice?: boolean;
+  /** Tags every sale rung here while that campaign is open (T-70). */
+  defaultCampaignId?: string | null;
   canOpenDrawerNoSale: boolean;
   requireSignIn: boolean;
   idleLockSeconds: number;
@@ -109,6 +111,8 @@ export interface CreateRegisterRequest {
 export type UpdateRegisterRequest = Partial<Omit<CreateRegisterRequest, 'locationId'>> & {
   /** Needs the `registers` write permission; the change is audited. */
   allowOpenPrice?: boolean;
+  /** A campaign id, or null to clear. */
+  defaultCampaignId?: string | null;
 };
 
 export interface CreateLocationRequest {

@@ -159,6 +159,8 @@ export interface SalesSummary extends ReportRange {
   net: number;
   /** Tips collected; never part of `net`. */
   tips: number;
+  /** Donations taken less donations refunded; never part of `net`. */
+  donations: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   /** `net - refunds`: what the shop actually kept. */
@@ -187,7 +189,8 @@ export async function getSalesSummary(
   ]);
 
   const netCents = toCents(totals.net);
-  const refundCents = toCents(returns.refunded);
+  // A refunded donation never reduced net sales, so it does not come off them either.
+  const refundCents = toCents(returns.refunded) - toCents(returns.donationRefunded);
 
   return {
     ...range,
@@ -197,6 +200,7 @@ export async function getSalesSummary(
     tax: totals.tax,
     net: totals.net,
     tips: totals.tips,
+    donations: toDollars(toCents(totals.donations) - toCents(returns.donationRefunded)),
     refunds: returns.refunded,
     netAfterRefunds: toDollars(netCents - refundCents),
     // Rounded to the cent rather than left as a repeating fraction: it is

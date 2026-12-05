@@ -381,6 +381,6 @@ describe('role changes', () => {
 
     const response = await send({ method: 'get', path: '/api/admin/users', adapterMethod: 'getAllUsers' });
 
-    expect(response.body.data).toEqual([{ id: 'u2' }]);
+    expect(response.body.data).toEqual([{ id: 'u2', invitePending: false }]);
   });
 });

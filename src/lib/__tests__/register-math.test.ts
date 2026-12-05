@@ -3,6 +3,7 @@ import type { CartItem, Order, OrderItem, StoreCredit } from '@/lib/api';
 import {
   amountDueAfterCredit,
   buildPayments,
+  membershipCreditAppliedTo,
   giftCardAppliedTo,
   withGiftSales,
   calculateDiscountAmount,
@@ -10,6 +11,7 @@ import {
   calculateTotals,
   changeDueFor,
   creditAppliedTo,
+  customReferences,
   getTotalDiscount,
   quickCashOptionsFor,
   receiptLinesFrom,
@@ -171,14 +173,56 @@ describe('buildPayments', () => {
   it.each([
     ['Card', 'card'],
     ['card', 'card'],
-    ['Zelle', 'zelle'],
-    ['ZELLE', 'zelle'],
+    ['Zelle', 'cash'],
     ['Cash', 'cash'],
     ['Anything else', 'cash'],
   ])('maps the %s button to the %s tender', (label, method) => {
     const payments = buildPayments(label, credit(5), 5, 10);
 
     expect(payments?.[1]).toEqual({ method, amount: 10 });
+  });
+});
+
+describe('buildPayments with a custom payment type', () => {
+  const venmo = { tenderTypeId: 't-venmo', reference: '  @shop  ' };
+
+  it('spells out a single custom tender, with the reference trimmed', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 20, null, 0, 0, venmo)).toEqual([
+      { method: 'custom', amount: 20, tenderTypeId: 't-venmo', reference: '@shop' },
+    ]);
+  });
+
+  it('leaves the reference off when none was typed', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 20, null, 0, 0, { tenderTypeId: 't-venmo', reference: ' ' })).toEqual([
+      { method: 'custom', amount: 20, tenderTypeId: 't-venmo' },
+    ]);
+  });
+
+  it('puts it after a store credit in a split', () => {
+    expect(buildPayments('custom:t-venmo', credit(5), 5, 15, null, 0, 0, venmo)).toEqual([
+      { method: 'store_credit', amount: 5, reference: 'SC-1' },
+      { method: 'custom', amount: 15, tenderTypeId: 't-venmo', reference: '@shop' },
+    ]);
+  });
+
+  it('sends nothing when the sale is already covered', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 0, null, 0, 0, venmo)).toBeUndefined();
+  });
+});
+
+describe('customReferences', () => {
+  it('lists only references on custom payments, under the name they were rung under', () => {
+    const payments = [
+      { id: 'a', orderId: 'o', method: 'custom', amount: 5, reference: 'C-1', tenderName: 'Check', createdAt: 0 },
+      { id: 'b', orderId: 'o', method: 'custom', amount: 5, reference: null, tenderName: 'Venmo', createdAt: 0 },
+      { id: 'c', orderId: 'o', method: 'zelle', amount: 5, reference: 'Z-1', createdAt: 0 },
+      { id: 'd', orderId: 'o', method: 'custom', amount: 5, reference: 'X', tenderName: null, createdAt: 0 },
+    ] as Order['payments'];
+    expect(customReferences({ payments })).toEqual([
+      { name: 'Check', reference: 'C-1' },
+      { name: 'Payment', reference: 'X' },
+    ]);
+    expect(customReferences({})).toEqual([]);
   });
 });
 
@@ -343,5 +387,20 @@ describe('gift card tender math', () => {
     const totals = { subtotal: 10, discountTotal: 0, taxTotal: 1, total: 11 };
     expect(withGiftSales(totals, 25)).toEqual({ ...totals, total: 36 });
     expect(withGiftSales(totals, 0)).toBe(totals);
+  });
+});
+
+describe('membership credit', () => {
+  it('is capped at what is owed and at the balance', () => {
+    expect(membershipCreditAppliedTo(4, 1000)).toBe(4);
+    expect(membershipCreditAppliedTo(4, 150)).toBe(1.5);
+    expect(membershipCreditAppliedTo(0, 150)).toBe(0);
+  });
+
+  it('is a tender without a reference, before the remainder', () => {
+    expect(buildPayments('Cash', null, 0, 2.5, null, 0, 1.5)).toEqual([
+      { method: 'membership_credit', amount: 1.5 },
+      { method: 'cash', amount: 2.5 },
+    ]);
   });
 });

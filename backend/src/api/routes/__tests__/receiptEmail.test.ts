@@ -10,13 +10,14 @@ import jwt from 'jsonwebtoken';
  */
 const getUserByEmail = vi.fn();
 const getOrderById = vi.fn();
+const getSettings = vi.fn();
 const logReceiptEmail = vi.fn();
 const sendEmail = vi.fn();
 const getMessageTemplates = vi.fn();
 const createMessageLog = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getOrderById, logReceiptEmail, getMessageTemplates, createMessageLog }) },
+  default: { getAdapter: () => ({ getUserByEmail, getOrderById, getSettings, logReceiptEmail, getMessageTemplates, createMessageLog }) },
 }));
 vi.mock('../../../services/email', () => ({ sendEmail }));
 
@@ -85,12 +86,67 @@ describe('POST /api/receipts/:id/resend', () => {
     expect(text).toContain('Total     $10.80');
   });
 
+  it('shows a donation on its own line above tax, with the admin note and no wording of its own', async () => {
+    getSettings.mockResolvedValue({ config: { donationReceiptNote: 'No goods or services were provided in exchange.' } });
+    getOrderById.mockResolvedValue({
+      ...ORDER,
+      subtotal: 15,
+      total: 15.8,
+      items: [
+        ...ORDER.items,
+        { kind: 'donation', quantity: 1, nameSnapshot: 'Donation', lineTotal: 5 },
+      ],
+    });
+
+    await resend();
+
+    const { text } = sendEmail.mock.calls[0][0];
+    expect(text).toContain('2 x Tea (Large)  $10.00');
+    expect(text).not.toContain('1 x Donation');
+    expect(text.indexOf('Subtotal  $10.00')).toBeLessThan(text.indexOf('Donation  $5.00'));
+    expect(text.indexOf('Donation  $5.00')).toBeLessThan(text.indexOf('Tax       $0.80'));
+    expect(text).toContain('No goods or services were provided in exchange.');
+  });
+
+  it('leaves the note off when there is no donation, or none is set', async () => {
+    getSettings.mockResolvedValue({ config: { donationReceiptNote: 'Thank you' } });
+    await resend();
+    expect(sendEmail.mock.calls[0][0].text).not.toContain('Thank you');
+    expect(getSettings).not.toHaveBeenCalled();
+
+    getOrderById.mockResolvedValue({ ...ORDER, items: [{ kind: 'donation', quantity: 1, nameSnapshot: 'Gift', lineTotal: 5 }] });
+    getSettings.mockResolvedValue({ config: {} });
+    await resend();
+    const { text } = sendEmail.mock.calls[1][0];
+    expect(text).toContain('Gift  $5.00');
+    expect(text).not.toContain('Thank you');
+  });
+
   it('leaves out a discount line when there was no discount', async () => {
     // "Discount $0.00" invites the question of which discount, and there
     // wasn't one.
     await resend();
 
     expect(sendEmail.mock.calls[0][0].text).not.toContain('Discount');
+  });
+
+  it('shows the reference recorded against a custom payment type', async () => {
+    getOrderById.mockResolvedValue({
+      ...ORDER,
+      payments: [
+        { method: 'custom', tenderName: 'Check', reference: '1042' },
+        { method: 'custom', tenderName: 'Venmo', reference: null },
+        { method: 'cash', reference: 'ignored' },
+        { method: 'custom', reference: 'R-9' },
+      ],
+    });
+    await resend();
+
+    const { text } = sendEmail.mock.calls[0][0];
+    expect(text).toContain('Check: 1042');
+    expect(text).toContain('Payment: R-9');
+    expect(text).not.toContain('Venmo');
+    expect(text).not.toContain('ignored');
   });
 
   it('reports a log-only send honestly rather than claiming delivery', async () => {

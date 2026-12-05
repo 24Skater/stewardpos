@@ -25,6 +25,7 @@ A web shop or delivery app can send an order to the store to be picked up at the
 ```
 
 - Each line names a `sku` (a variant's exact SKU, which must be unique) or a `productId` with an optional `variantId`. Up to 50 lines, quantity 1 to 999.
+- `campaignId` (optional) tags the order with a fundraiser. It must be open for new sales; an unknown or another organization's id is a 400. See [campaigns.md](./campaigns.md).
 - `paid` is required: an object when the sender already took payment, `null` when the customer pays at pickup.
 - Unknown fields are refused. There is no field for a price, tax or total; if you send one the request fails.
 

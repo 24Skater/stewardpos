@@ -9,6 +9,8 @@ import { ownerPoolConfig } from './ownerDb';
 import { orgScopedPool, type OrgScopedPool } from '../adapters/db/orgScopedPool';
 import { DEFAULT_ORG_ID, runWithOrg } from './orgContext';
 import { DEFAULT_ROLES } from './defaultRoles';
+import db from './database';
+import { ensureIdentityForUser, setIdentityPassword } from './systemDb';
 
 /**
  * The register PIN the seeded demo administrator signs on to a till with.
@@ -155,6 +157,13 @@ export class Seeder {
     logger.info('✓ Roles seeded');
   }
 
+  /** Sign-in reads the identity (T-62b): link the demo administrator and put the demo password there too. */
+  private async linkIdentity(userId: string, passwordHash: string): Promise<void> {
+    const identityId = await ensureIdentityForUser(db.getAdapter(), userId);
+    if (!identityId) throw new Error('admin@demo.local belongs to another sign-in identity');
+    await setIdentityPassword(db.getAdapter(), identityId, passwordHash);
+  }
+
   private async seedAdminUser(): Promise<void> {
     logger.info('Seeding admin user...');
 
@@ -175,27 +184,15 @@ export class Seeder {
       const userResult = await this.pgPool.query(
         `INSERT INTO users (email, password_hash, name, status, pin_hash, pin_set_at) 
          VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) 
-         ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, status = EXCLUDED.status,
+         ON CONFLICT (org_id, lower(email)) DO UPDATE SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, status = EXCLUDED.status,
            pin_hash = EXCLUDED.pin_hash, pin_set_at = EXCLUDED.pin_set_at, pin_failed_count = 0, pin_locked_until = NULL
-         WHERE users.org_id = EXCLUDED.org_id
          RETURNING id`,
         ['admin@demo.local', passwordHash, 'Admin User', 'active', pinHash]
       );
 
-      // Get user ID (either from insert or existing user)
-      let userId: string;
-      if (userResult.rows.length > 0) {
-        userId = userResult.rows[0].id;
-      } else {
-        // If no rows returned (shouldn't happen with RETURNING, but just in case)
-        const existingUser = await this.pgPool.query(
-          "SELECT id FROM users WHERE email = $1 AND org_id = current_setting('app.org_id')::uuid",
-          ['admin@demo.local']
-        );
-        // users.email is global: an address held by another org is left alone, and seeding refuses.
-        if (existingUser.rows.length === 0) throw new Error('admin@demo.local belongs to another organization');
-        userId = existingUser.rows[0].id;
-      }
+      // The upsert is per org, so it always returns this org's row.
+      const userId: string = userResult.rows[0].id;
+      await this.linkIdentity(userId, passwordHash);
       
       // Get admin role
       const roleResult = await this.pgPool.query(
@@ -228,6 +225,7 @@ export class Seeder {
 
       if (result) {
         const userId = result.id;
+        await this.linkIdentity(userId, passwordHash);
         
         // Get admin role
         const role = this.sqliteDb

@@ -16,7 +16,7 @@ import {
   type AppliedDiscountRequest,
   type ValidatedDiscount,
 } from '../../services/discountPricing';
-import { cardPortion, cashPortion, singleTender, validateTender } from '../../services/tender';
+import { cardPortion, cashPortion, resolveCustomTenders, singleTender, validateTender } from '../../services/tender';
 import {
   priceCart as priceCartService,
   taxExemptionSchema,
@@ -27,9 +27,16 @@ import {
   type GiftCardSales,
 } from '../../services/cartPricing';
 import { tipRequestSchema, type TipRequest } from '../../services/tips';
+import { resolveSaleCampaign, retagOrder } from '../../services/campaigns';
+import { donationRequestSchema, type DonationRequest } from '../../services/donations';
 import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
+import { bindMembershipCredit, CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
+import { DUPLICATE_IDEMPOTENCY_KEY } from '../../adapters/db/types';
 import { loyaltyRequestSchema, settleLoyaltySale, type LoyaltyRequest } from '../../loyalty';
+
+/** A queued sale named an org other than the signed-in one. */
+export const ORG_MISMATCH = 'ORG_MISMATCH';
 
 const router = Router();
 
@@ -115,9 +122,9 @@ export const appliedDiscountSchema = z.object({
  * no customer, and no totals to ignore, and asking for them would suggest they
  * mattered.
  */
-/** Catalog items and gift cards sold both count as something to sell; a cart needs at least one. */
-function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[] }): boolean {
-  return cart.items.length + cart.giftCards.length > 0;
+/** Items, gift cards sold and a donation all count as something to sell; a cart needs at least one. A donation can stand alone. */
+function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[]; donation?: unknown }): boolean {
+  return cart.items.length + cart.giftCards.length > 0 || cart.donation !== undefined;
 }
 
 /** One line of a cart to price: the same shape the quote and the customer display take. */
@@ -136,17 +143,22 @@ export const quoteItemSchema = z.object({
 const quoteSchema = z.object({
   items: z.array(quoteItemSchema).default([]),
   giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
   /** Who earns, and points to spend; the server decides what the points are worth. */
   loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 const createOrderSchema = z.object({
   items: z.array(orderItemSchema).default([]),
   /** Gift cards sold in this order, `{ amountCents }` each; priced by the server, never taxed or discounted. */
   giftCards: giftCardSalesSchema.default([]),
+  /** A donation on this order: only the amount is read; the server checks it and builds the line. */
+  donation: donationRequestSchema.optional(),
   subtotal: z.number().min(0).optional(),
   discountTotal: z.number().min(0).default(0),
   taxTotal: z.number().min(0).default(0),
@@ -155,6 +167,8 @@ const createOrderSchema = z.object({
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
   loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   paymentMethod: z.string(),
   /** Cash handed over. The server computes the change and rejects a shortfall. */
   cashTendered: z.number().min(0).optional(),
@@ -165,9 +179,11 @@ const createOrderSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other']),
+        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'membership_credit', 'custom']),
         amount: z.number(),
         reference: z.string().optional(),
+        /** The shop's own payment type, for method 'custom'. */
+        tenderTypeId: z.string().uuid().optional(),
       })
     )
     .optional(),
@@ -199,16 +215,29 @@ const createOrderSchema = z.object({
    * ones, and it is checked against the tender before the order is written.
    */
   attemptId: z.string().uuid().optional(),
+  /** A till's client UUID for a queued sale: a replay returns the first order instead of creating a second. */
+  idempotencyKey: z.string().uuid().optional(),
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt: z.number().int().positive().optional(),
+  /** What the cashier was shown, in cents. Only compared with the repriced total; never used as one. */
+  shownTotalCents: z.number().int().min(0).optional(),
+  /** The org the till believed it was in; a queued sale replayed into another org is refused. */
+  orgId: z.string().optional(),
+  /** The campaign chosen at the register; null clears it, absent takes the register's default. A queued sale sends it explicitly. */
+  campaignId: z.string().max(64).nullable().optional(),
 }).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 /**
  * GET /api/orders
  * List all orders
  */
-router.get('/', requirePermission('orders', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/', requirePermission('orders', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const adapter = db.getAdapter();
-    const orders = await adapter.getAllOrders();
+    const all = await adapter.getAllOrders();
+    // shortcut: filters the full list in memory, add an indexed adapter query when order history gets large.
+    const orders =
+      req.query.offlinePriceDiff === 'true' ? all.filter((o) => o.offlinePriceDiffCents != null) : all;
 
     logger.info(`Retrieved ${orders.length} orders`);
 
@@ -293,13 +322,15 @@ function priceCart(
   taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
   registerAllowsOpenPrice: boolean,
   giftCards: GiftCardSales,
-  loyalty?: LoyaltyRequest
+  donation: DonationRequest | undefined,
+  loyalty?: LoyaltyRequest,
+  customerId?: string
 ) {
   return priceCartService(
     items,
     appliedDiscounts,
     { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
-    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, loyalty }
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId }
   );
 }
 
@@ -309,12 +340,12 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts, tip, taxExemption, giftCards, loyalty } = quoteSchema.parse(req.body);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards, donation, loyalty, customerId } = quoteSchema.parse(req.body);
     // Only a cart carrying a manual price needs to know which register is asking.
     const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
       ? (await resolveCallerRegister(req)).allowOpenPrice
       : false;
-    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, loyalty);
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId);
 
     res.json({ success: true, data: priced });
   } catch (error) {
@@ -375,13 +406,42 @@ async function recordDiscountUsage(
 }
 
 /**
+ * PATCH /api/orders/:id/campaign
+ * An admin moves a sale to another campaign, or clears it, after the fact; audited with the old and new campaign.
+ */
+router.patch('/:id/campaign', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { campaignId } = z.object({ campaignId: z.string().max(64).nullable() }).parse(req.body);
+    await retagOrder(req, req.params.id, campaignId);
+    res.json({ success: true, data: { orderId: req.params.id, campaignId } });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
+  }
+});
+
+/**
  * POST /api/orders
  * Create new order
  */
 router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orderData = createOrderSchema.parse(req.body);
+    const { orgId: claimedOrgId, shownTotalCents, ...orderData } = createOrderSchema.parse(req.body);
     const adapter = db.getAdapter();
+
+    // A queued sale replayed under another org is refused before anything is written; the till keeps it.
+    if (claimedOrgId !== undefined && claimedOrgId !== req.orgId) {
+      throw new ConflictError('This sale belongs to a different organisation', ORG_MISMATCH);
+    }
+    // A replay returns the first order. The unique index below is what holds when two arrive at once.
+    const replay = async (): Promise<Response> =>
+      res.status(200).json({
+        success: true,
+        data: await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey!),
+        replayed: true,
+      });
+    if (orderData.idempotencyKey && (await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey))) {
+      return void (await replay());
+    }
 
     const register = await resolveCallerRegister(req);
     // resolveCallerRegister only ever returns an active register today: an
@@ -408,7 +468,7 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
 
     const priced = await priceCart(
       req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
-      register.allowOpenPrice, orderData.giftCards, orderData.loyalty
+      register.allowOpenPrice, orderData.giftCards, orderData.donation, orderData.loyalty, orderData.customerId
     );
 
     // A discount whose catalog entry demands approval, or whose amount blew
@@ -452,8 +512,25 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     // or five. A single `paymentMethod` becomes one payment covering the sale,
     // so existing callers are unchanged.
     const tender = orderData.payments
-      ? validateTender(orderData.payments, priced.total)
+      ? validateTender(
+          // A queued offline sale keeps a type the shop switched off since the register cached it.
+          await resolveCustomTenders(adapter, orderData.payments, orderData.offlineCreatedAt !== undefined),
+          priced.total
+        )
       : singleTender(orderData.paymentMethod, priced.total);
+
+    // Checked again here: the till capped gift card use offline from its cached settings, which may be stale.
+    if (orderData.offlineCreatedAt !== undefined) {
+      const giftCents = tender.payments
+        .filter((payment) => payment.method === 'gift_card')
+        .reduce((sum, payment) => sum + toCents(payment.amount), 0);
+      const cap = Number((await adapter.getSettings())?.config?.offlineGiftCardCapCents ?? 0);
+      if (giftCents > cap) {
+        throw new UnprocessableEntityError(
+          `This offline sale put $${toDollars(giftCents).toFixed(2)} on a gift card, over the $${toDollars(cap).toFixed(2)} offline limit. A manager needs to review it.`
+        );
+      }
+    }
 
     // A gift card cannot buy a gift card: that would move value between cards with no money in.
     if (orderData.giftCards.length > 0 && tender.payments.some((payment) => payment.method === 'gift_card')) {
@@ -461,7 +538,10 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     }
     // Codes are resolved (under the lockout) here, before anything is written; the redemption itself
     // happens inside the order transaction. From here a gift card payment carries the card id, never the code.
-    const payments = await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip));
+    const payments = await bindMembershipCredit(
+      await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip)),
+      orderData.customerId
+    );
     const sold = await prepareSales(req, orderData.giftCards.map((sale) => sale.amountCents));
 
     // A card-only lane (accepts_cash = false) must refuse a cash leg of a split
@@ -523,9 +603,22 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       }
     }
 
-    const order = await adapter.createOrder({
+    // Repriced minus shown; recorded only when they differ.
+    const priceDiffCents = shownTotalCents === undefined ? 0 : toCents(priced.total) - shownTotalCents;
+
+    // Resolved here, before the sale is written; the adapter checks it again inside the transaction.
+    const campaignId = await resolveSaleCampaign({
+      requested: orderData.campaignId,
+      registerDefaultId: register.defaultCampaignId,
+      offlineCreatedAt: orderData.offlineCreatedAt,
+    });
+
+    let order;
+    try {
+      order = await adapter.createOrder({
       ...orderData,
       ...priced,
+      campaignId,
       ...cash,
       paymentMethod: tender.summaryMethod,
       payments,
@@ -544,7 +637,12 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       overrideByUserId: discountOverrideApproverId,
       taxExemptCertificate: orderData.taxExemption?.certificateNumber ?? null,
       taxExemptReason: orderData.taxExemption?.reason ?? null,
-    });
+      offlinePriceDiffCents: priceDiffCents === 0 ? null : priceDiffCents,
+      });
+    } catch (error) {
+      if (error instanceof ConflictError && error.code === DUPLICATE_IDEMPOTENCY_KEY) return void (await replay());
+      throw error;
+    }
 
     // The attempt is settled: this is what moves it out of the reconciliation
     // list. Failing here would leave a completed sale looking unreconciled,

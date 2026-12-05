@@ -14,6 +14,31 @@ import { consumeOverride, describeOverrideFailure } from '../../services/registe
 const router = Router();
 router.use(authenticate);
 
+export const OFFLINE_SALES_PENDING = 'OFFLINE_SALES_PENDING';
+
+/** A positive integer from a header, else 0: a missing or malformed value never blocks. */
+function headerCount(req: AuthRequest, name: string): number {
+  const raw = req.header(name)?.trim() ?? '';
+  return /^\d{1,9}$/.test(raw) ? Number(raw) : 0;
+}
+
+/**
+ * The till reports its unsynced offline sales (`X-Offline-Queue`, of which `X-Offline-Refused` were
+ * refused by the server). Closing before they arrive would leave their cash out of the count. A
+ * safety gate against a mistake, not a security control: the header is the till's own word.
+ */
+function refuseWhileOfflineSalesPending(req: AuthRequest): void {
+  const total = headerCount(req, 'X-Offline-Queue');
+  if (total === 0) return;
+  const refused = Math.min(headerCount(req, 'X-Offline-Refused'), total);
+  const waiting = total - refused;
+  throw new ConflictError(
+    `This register still has ${total} offline sale${total === 1 ? '' : 's'} that ${total === 1 ? 'has' : 'have'} not reached the server (${waiting} waiting, ${refused} refused). Sync them before closing the drawer; a refused sale needs a manager first.`,
+    OFFLINE_SALES_PENDING,
+    { queued: total, waiting, refused }
+  );
+}
+
 /**
  * Cash drawer sessions.
  *
@@ -70,7 +95,10 @@ router.get('/current', requirePermission('orders', 'read'), async (req: AuthRequ
 
     const expectedCash = await adapter.getExpectedDrawerCash(String(session.id));
 
-    res.json({ success: true, data: { ...session, expectedCash } });
+    const donationsTotal = await adapter.getDrawerDonations(String(session.id));
+    const tenders = await adapter.getDrawerTenderTotals(String(session.id));
+
+    res.json({ success: true, data: { ...session, expectedCash, donationsTotal, tenders } });
   } catch (error) {
     next(error);
   }
@@ -152,6 +180,7 @@ router.post('/open', requirePermission('orders', 'write'), async (req: AuthReque
 router.post('/close', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { countedCash, notes } = closeSchema.parse(req.body);
+    refuseWhileOfflineSalesPending(req);
     const register = await resolveCallerRegister(req);
     const adapter = db.getAdapter();
 
@@ -221,7 +250,12 @@ router.post('/close', requirePermission('orders', 'write'), async (req: AuthRequ
       after: { drawerSession: closed },
     });
 
-    res.json({ success: true, data: closed });
+    // Donations are in the cash and card the drawer took; this shows them as their own total at close.
+    const donationsTotal = await adapter.getDrawerDonations(String(open.id));
+    // What each tender took while the drawer was open, custom payment types by name, for the close-out slip.
+    const tenders = await adapter.getDrawerTenderTotals(String(closed.id));
+
+    res.json({ success: true, data: { ...closed, donationsTotal, tenders } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ValidationError(error.issues[0].message));

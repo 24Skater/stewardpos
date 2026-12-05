@@ -22,7 +22,6 @@ const STORED = {
     terminalCredentialsConfigured: true,
     paymentMethods: {
       cash: { enabled: true },
-      zelle: { enabled: true, destination: 'pay@shop.test' },
       card: { enabled: true, provider: 'stripe' },
     },
   },
@@ -153,21 +152,17 @@ describe('AdminSettings — general', () => {
 });
 
 describe('AdminSettings — payments', () => {
-  it('toggles cash and zelle and edits the zelle destination', async () => {
+  it('toggles cash, and has no Zelle switch: Zelle is a payment type now', async () => {
     renderPage();
     await screen.findByDisplayValue('Corner Store');
     openTab('Payments');
 
-    fireEvent.change(await screen.findByTestId('zelle-destination'), { target: { value: '555-0100' } });
-    fireEvent.click(screen.getByTestId('cash-toggle'));
+    fireEvent.click(await screen.findByTestId('cash-toggle'));
     save();
     await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
-    expect(sentPayload().config.paymentMethods).toMatchObject({
-      cash: { enabled: false },
-      zelle: { enabled: true, destination: '555-0100' },
-    });
-
-    fireEvent.click(screen.getByTestId('zelle-toggle'));
+    expect(sentPayload().config.paymentMethods).toMatchObject({ cash: { enabled: false } });
+    expect(sentPayload().config.paymentMethods).not.toHaveProperty('zelle');
+    expect(screen.queryByTestId('zelle-toggle')).not.toBeInTheDocument();
     expect(screen.queryByTestId('zelle-destination')).not.toBeInTheDocument();
   });
 
@@ -187,6 +182,21 @@ describe('AdminSettings — payments', () => {
     expect(sentPayload().config.terminalCredentials).toEqual({
       stripeSecretKey: 'sk_live_new', stripeTerminalLocationId: 'tml_1', stripeReaderId: 'tmr_1',
     });
+  });
+
+  it('saves the Stripe publishable key and refuses one that is not pk_', async () => {
+    renderPage();
+    await screen.findByDisplayValue('Corner Store');
+    openTab('Payments');
+    await screen.findByText('Saved');
+    fireEvent.change(screen.getByLabelText('Publishable Key'), { target: { value: 'sk_live_oops' } });
+    save();
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ description: 'The Stripe publishable key must start with pk_' })));
+    expect(adminApi.settings.update).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Publishable Key'), { target: { value: 'pk_test_1' } });
+    save();
+    await waitFor(() => expect(adminApi.settings.update).toHaveBeenCalled());
+    expect(sentPayload().config.stripePublishableKey).toBe('pk_test_1');
   });
 
   it.each([

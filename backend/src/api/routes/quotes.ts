@@ -253,8 +253,8 @@ router.put('/:id/status', requirePermission('services', 'write'), async (req: Au
 
 router.post('/:id/send', requirePermission('services', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { quote, emailStatus } = await documentSend.sendQuote(req, req.params.id);
-    res.json({ success: true, data: { ...quote, emailStatus } });
+    const { quote, emailStatus, emailDetail } = await documentSend.sendQuote(req, req.params.id);
+    res.json({ success: true, data: { ...quote, emailStatus, emailDetail } });
   } catch (error) {
     next(error);
   }

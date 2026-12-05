@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 const getUserByEmail = vi.fn();
 const updateUserLastLogin = vi.fn();
@@ -10,12 +11,14 @@ const updateUserLastLogin = vi.fn();
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -33,6 +36,7 @@ async function activeUser() {
   return {
     id: 'u1',
     email: 'staff@example.com',
+    identityId: 'identity-1',
     passwordHash: await bcrypt.hash(PASSWORD, 4),
     name: 'Staff',
     status: 'active',

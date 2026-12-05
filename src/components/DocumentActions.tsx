@@ -16,14 +16,14 @@ interface DocumentActionsProps {
 }
 
 /** What to tell the user about the email. The server only moves the status to `sent` when it really went out. */
-export function emailStatusMessage(kind: Kind, emailStatus: string): string {
+export function emailStatusMessage(kind: Kind, emailStatus: string, detail?: string): string {
   if (emailStatus === 'sent') return `The ${kind} was emailed.`;
   // Values from backend/src/services/documentSend.ts; only `sent` moves a draft to sent.
   if (emailStatus === 'logged') {
     return `Email is not configured (written to the server log only); the ${kind} status is unchanged.`;
   }
   if (emailStatus === 'suppressed') return `The ${kind} email template is switched off; nothing was sent.`;
-  if (emailStatus === 'failed') return `The email could not be sent; the ${kind} status is unchanged.`;
+  if (emailStatus === 'failed') return `${detail ?? 'The email could not be sent'}; the ${kind} status is unchanged.`;
   return `Email was not sent (${emailStatus.replace(/_/g, ' ')}); the ${kind} status is unchanged.`;
 }
 
@@ -56,7 +56,7 @@ export default function DocumentActions({ kind, id, onSent, canSend = true }: Do
     setMessage(null);
     try {
       const doc = await api.send(id);
-      setMessage({ text: emailStatusMessage(kind, doc.emailStatus), isError: doc.emailStatus !== 'sent' });
+      setMessage({ text: emailStatusMessage(kind, doc.emailStatus, doc.emailDetail), isError: doc.emailStatus !== 'sent' });
       onSent?.();
     } catch (error: unknown) {
       setMessage({ text: getErrorMessage(error, `The ${kind} could not be sent`), isError: true });

@@ -2,6 +2,7 @@ import { ValidationError } from '../utils/errors';
 import type { ProductModifierGroup, OrderItemModifier } from '../adapters/db/types';
 import { allocateCents, computeTax, type TaxContext, type TaxByRate } from './taxEngine';
 import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../adapters/db/donations';
 
 /**
  * Server-side repricing for a sale.
@@ -79,6 +80,8 @@ export interface RequestedLine {
 
 export interface PricedLine {
   productId: string;
+  /** 'donation' for the donation line, else 'item'. */
+  kind: 'donation' | 'item';
   variantId?: string;
   nameSnapshot: string;
   size?: string;
@@ -118,6 +121,8 @@ export interface PricedOrder {
   taxLines: TaxByRate[];
   /** Gift cards sold in this order, in cents: in the total, but not revenue. */
   giftCardSoldCents: number;
+  /** The donation on this order, in cents: in the total, but not revenue and never taxed. */
+  donationCents: number;
 }
 
 /**
@@ -206,6 +211,8 @@ export interface RepriceOptions {
    * catalog subtotal only.
    */
   giftCardCents?: number[];
+  /** A donation on this sale: one line, never taxed or discounted. The caller has validated the amount against the store's limits. */
+  donation?: { cents: number; label: string };
   /**
    * Services on a quote or invoice. They join the same tax pass as the products (default tax class,
    * discountable), so rounding and rate grouping match a register sale of the same lines.
@@ -228,7 +235,7 @@ export function repriceOrder(
 ): PricedOrder {
   const giftCardCents = options.giftCardCents ?? [];
   const serviceLines = options.serviceLines ?? [];
-  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0) {
+  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0 && !options.donation) {
     throw new ValidationError('An order needs at least one item');
   }
 
@@ -290,6 +297,7 @@ export function repriceOrder(
 
     items.push({
       productId: product.id,
+      kind: 'item',
       variantId: line.variantId,
       // Snapshotted from the catalog, not from the request: the receipt has to
       // name what was actually sold. Size and colour come from the variant for
@@ -314,6 +322,7 @@ export function repriceOrder(
     subtotalCents += service.lineCents;
     items.push({
       productId: '',
+      kind: 'item',
       serviceId: service.serviceId,
       nameSnapshot: service.name,
       quantity: service.quantity,
@@ -335,6 +344,7 @@ export function repriceOrder(
     subtotalCents += cents;
     items.push({
       productId: GIFT_CARD_LINE_ID,
+      kind: 'item',
       variantId: GIFT_CARD_LINE_ID,
       nameSnapshot: 'Gift card',
       quantity: 1,
@@ -346,6 +356,26 @@ export function repriceOrder(
       taxDetail: [],
     });
   }
+  const giftSoldCents = subtotalCents - catalogSubtotalCents;
+  const donationCents = options.donation?.cents ?? 0;
+  if (options.donation) {
+    lineCents.push(donationCents);
+    subtotalCents += donationCents;
+    items.push({
+      productId: DONATION_LINE_ID,
+      kind: 'donation',
+      variantId: DONATION_LINE_ID,
+      nameSnapshot: options.donation.label,
+      quantity: 1,
+      unitPrice: toDollars(donationCents),
+      lineDiscount: 0,
+      lineTotal: toDollars(donationCents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+  // Gift cards and the donation follow the catalog lines: neither is discounted or taxed.
   const isGiftLine = (i: number) => i >= requested.length + serviceLines.length;
 
   const discountCents = Math.min(
@@ -391,7 +421,8 @@ export function repriceOrder(
     // Inclusive prices already contain the tax.
     total: toDollars(ctx.mode === 'inclusive' ? taxableCents : taxableCents + tax.totalTaxCents),
     taxLines: tax.byRate,
-    giftCardSoldCents: subtotalCents - catalogSubtotalCents,
+    giftCardSoldCents: giftSoldCents,
+    donationCents,
   };
 }
 

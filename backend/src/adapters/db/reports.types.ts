@@ -35,6 +35,8 @@ export interface SalesTotals {
   net: number;
   /** Tips collected, kept out of every sales figure. */
   tips: number;
+  /** Donations taken, kept out of every sales figure and shown as their own total. */
+  donations: number;
 }
 
 /** One day's takings, keyed by local calendar date (`YYYY-MM-DD`). */
@@ -81,6 +83,8 @@ export interface ReturnsTotals {
   refunded: number;
   pendingCount: number;
   pendingAmount: number;
+  /** Part of `refunded` that gave donations back; donations are not in net sales, so it is not taken off them. */
+  donationRefunded: number;
 }
 
 export interface ReturnsByReason {
@@ -101,6 +105,8 @@ export interface RegisterFilter {
   registerIds?: string[];
   locationIds?: string[];
   cashierUserIds?: string[];
+  /** Only sales tagged with this campaign, and refunds of those sales. */
+  campaignId?: string;
 }
 
 /**

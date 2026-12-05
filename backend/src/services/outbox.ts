@@ -18,6 +18,9 @@ export const EVENT_CATALOG = {
   'purchase_order.sent': 'A purchase order was sent to its vendor.',
   'purchase_order.received': 'A purchase order was received in full.',
   'order.status_changed': 'A pickup order moved to a new fulfillment status.',
+  'subscription.renewed': 'A membership period was billed: a renewal invoice was created.',
+  'subscription.past_due': 'A membership went past due: its renewal invoice stayed unpaid after the last reminder.',
+  'subscription.cancelled': 'A membership was cancelled.',
 } as const;
 
 export type EventType = keyof typeof EVENT_CATALOG;
@@ -41,6 +44,8 @@ export async function enqueueEvent(adapter: OutboxAdapter, type: EventType, data
 
 /** One line of a new order as a kitchen display or online store needs it. Amounts are dollars, like every other order event. */
 export interface OrderCreatedLine {
+  /** 'donation' for a donation line, which a receiver may ignore or route; else 'item'. */
+  kind: 'donation' | 'item';
   name: string;
   quantity: number;
   modifiers: { name: string }[];
@@ -63,10 +68,51 @@ export interface OrderCreatedData {
   pickupCode: string | null;
   paid: boolean;
   customer: { name: string | null };
+  card: OrderCreatedCard | null;
+  /** The campaign (fundraiser) the sale is tagged with, or null. */
+  campaign: { id: string; name: string } | null;
   lines: OrderCreatedLine[];
 }
 
+/** The only card fields that ever leave the system: never a PAN, expiry, CVC, cryptogram or auth code. */
+export interface OrderCreatedCard {
+  brand: string | null;
+  last4: string | null;
+  /** The processor's transaction reference. */
+  reference: string | null;
+}
+
+const LAST4 = /^\d{4}$/;
+
+function cardFor(created: CreatedOrderLike): OrderCreatedCard | null {
+  const reference = typeof created.cardTransactionId === 'string' ? created.cardTransactionId : null;
+  const receipt = (created.cardReceipt ?? null) as Record<string, unknown> | null;
+  if (!reference && !receipt) return null;
+  const last4 = receipt?.last4;
+  return {
+    brand: typeof receipt?.applicationPreferredName === 'string' ? receipt.applicationPreferredName : null,
+    last4: typeof last4 === 'string' && LAST4.test(last4) ? last4 : null,
+    reference,
+  };
+}
+
+// Keys that identify a customer's contact details wherever they appear in an event.
+const CONTACT_KEYS = new Set(['customerEmail', 'customerPhone', 'email', 'phone']);
+
+/** A copy of an event payload with customer email and phone removed, at any depth. */
+export function stripCustomerContact(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripCustomerContact);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !CONTACT_KEYS.has(key))
+      .map(([key, v]) => [key, stripCustomerContact(v)])
+  );
+}
+
 interface CreatedOrderLike {
+  cardTransactionId?: unknown;
+  cardReceipt?: unknown;
   id?: unknown;
   externalSource?: unknown;
   externalId?: unknown;
@@ -74,14 +120,23 @@ interface CreatedOrderLike {
   pickupCode?: unknown;
   paid?: unknown;
   customerName?: unknown;
-  items?: { nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
+  payments?: unknown;
+  campaign?: { id: string; name: string } | null;
+  items?: { kind?: unknown; nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
 }
 
 /** The order as created plus the additive fields in `OrderCreatedData`. */
 export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T & OrderCreatedData {
   const externalSource = (created.externalSource as string | null | undefined) ?? null;
+  // The raw card receipt and auth code stay in the database; receivers get `card` instead.
+  const { cardReceipt: _receipt, cardAuthCode: _authCode, ...rest } = created as T & { cardAuthCode?: unknown };
   return {
-    ...created,
+    ...(rest as T),
+    // A payment reference (a confirmation or check number) stays with the shop, like the card receipt above.
+    ...(Array.isArray(rest.payments)
+      ? { payments: rest.payments.map(({ reference: _reference, ...payment }: Record<string, unknown>) => payment) }
+      : {}),
+    card: cardFor(created),
     orderId: String(created.id),
     source: externalSource ?? 'pos',
     externalSource,
@@ -90,7 +145,9 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
     pickupCode: (created.pickupCode as string | null | undefined) ?? null,
     paid: created.paid !== false,
     customer: { name: (created.customerName as string | null | undefined) ?? null },
+    campaign: created.campaign ?? null,
     lines: (created.items ?? []).map((item) => ({
+      kind: item.kind === 'donation' ? ('donation' as const) : ('item' as const),
       name: String(item.nameSnapshot ?? ''),
       quantity: Number(item.quantity),
       modifiers: (item.modifiers ?? []).map((m) => ({ name: String(m.name) })),

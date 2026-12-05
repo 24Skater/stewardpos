@@ -12,6 +12,7 @@ consent) are settings; check your local rules before turning them on.
 | `modifiers` | Modifiers |
 | `openPrice` | Open-price items |
 | `giftCards` | Gift cards |
+| `donations` | Donations at checkout |
 | `invoices` | Invoices |
 | `loyalty` | Loyalty |
 | `timeClock` | Time clock |

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
+import { identityStoreOver } from '../../routes/__tests__/identityStoreMock';
 
 /**
  * Tenant context on a request.
@@ -20,11 +21,13 @@ const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 
 const createAuditLog = vi.fn();
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       getAllProducts,
       updateUserLastLogin,
       createAuditLog,
@@ -122,7 +125,7 @@ describe('POST /api/auth/login', () => {
   it('carries the org into the token', async () => {
     const { default: bcrypt } = await import('bcryptjs');
     getUserByEmail.mockResolvedValue(
-      user({ passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: OTHER_ORG })
+      user({ identityId: 'identity-1', passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: OTHER_ORG })
     );
 
     const response = await request(app)
@@ -137,7 +140,7 @@ describe('POST /api/auth/login', () => {
   it('defaults the claim when the user has no org', async () => {
     const { default: bcrypt } = await import('bcryptjs');
     getUserByEmail.mockResolvedValue(
-      user({ passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: null })
+      user({ identityId: 'identity-1', passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: null })
     );
 
     const response = await request(app)

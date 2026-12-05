@@ -71,6 +71,9 @@ vi.mock('../../../services/database', () => ({
       getReturnById,
       createRefundTransaction,
       updateReturnRefundStatus,
+      getMembershipCreditRefundRoom: () => Promise.resolve(null),
+      restoreMembershipBenefitsForReturn: () => Promise.resolve({ restoredUnits: 0, creditCents: 0 }),
+      getOrderById: () => Promise.resolve({ id: 'o1', total: 12.5, cardTransactionId: null }),
     }),
   },
 }));

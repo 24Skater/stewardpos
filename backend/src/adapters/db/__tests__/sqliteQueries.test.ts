@@ -311,6 +311,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
       tax: 1.12,
       net: 20.12,
       tips: 0,
+      donations: 0,
     });
   });
 
@@ -334,6 +335,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
       tax: 0,
       net: 0,
       tips: 0,
+      donations: 0,
     });
   });
 
@@ -373,6 +375,7 @@ describeSqlite('reporting aggregations on SQLite', () => {
       refunded: 0,
       pendingCount: 0,
       pendingAmount: 0,
+      donationRefunded: 0,
     });
     expect(await adapter.getReturnsByReason(RANGE)).toEqual([]);
   });

@@ -31,10 +31,16 @@ vi.mock('../../../services/database', () => ({
   },
 }));
 
+const hosted = vi.hoisted(() => ({ value: false }));
+vi.mock('../../../services/platform/domain', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/platform/domain')>()),
+  isHosted: () => hosted.value,
+}));
+
 const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
 
-const SUB = { id: 's1', url: 'https://example.test/h', events: ['order.created'], active: true, createdAt: 0, rotating: false };
+const SUB = { id: 's1', url: 'https://example.test/h', events: ['order.created'], active: true, createdAt: 0, includeCustomerContact: true, rotating: false };
 
 const auth = () => ({
   Authorization: `Bearer ${jwt.sign({ id: 'u1', email: 'a@example.com', roleIds: ['r1'] }, config.jwt.secret, { expiresIn: '1h' })}`,
@@ -56,6 +62,50 @@ beforeEach(() => {
   redeliverWebhook.mockResolvedValue(true);
   listWebhookDeliveries.mockResolvedValue([]);
   createAuditLog.mockResolvedValue({});
+  listWebhookSubscriptions.mockResolvedValue([SUB]);
+  hosted.value = false;
+  // http is only ever accepted for an allow-listed internal host.
+  getSettings.mockResolvedValue({ providers: { webhookAllowlist: ['203.0.113.9:80'] } });
+});
+
+describe('webhook subscriptions: customer contact data', () => {
+  const post = (url: string, extra: object = {}) =>
+    request(app).post('/api/admin/webhooks').set(auth()).send({ url, events: ['order.created'], ...extra });
+
+  it('defaults contact data on and passes the choice to the adapter', async () => {
+    await post('https://203.0.113.9/h');
+    expect(createWebhookSubscription.mock.calls[0][3]).toBe(true);
+    await post('https://203.0.113.9/h', { includeCustomerContact: false });
+    expect(createWebhookSubscription.mock.calls[1][3]).toBe(false);
+  });
+
+  it('hosted refuses an http endpoint that gets contact data', async () => {
+    hosted.value = true;
+    const res = await post('http://203.0.113.9/h');
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(/must use https/);
+    expect(createWebhookSubscription).not.toHaveBeenCalled();
+  });
+
+  it('hosted allows http when contact data is off, and https with it on', async () => {
+    hosted.value = true;
+    expect((await post('http://203.0.113.9/h', { includeCustomerContact: false })).status).toBe(201);
+    expect((await post('https://203.0.113.9/h')).status).toBe(201);
+  });
+
+  it('standalone allows http and returns a warning', async () => {
+    const res = await post('http://203.0.113.9/h');
+    expect(res.status).toBe(201);
+    expect(res.body.data.warning).toMatch(/http/);
+  });
+
+  it('hosted refuses switching contact data on for an existing http endpoint', async () => {
+    hosted.value = true;
+    listWebhookSubscriptions.mockResolvedValue([{ ...SUB, url: 'http://203.0.113.9/h', includeCustomerContact: false }]);
+    const res = await request(app).put('/api/admin/webhooks/s1').set(auth()).send({ includeCustomerContact: true });
+    expect(res.status).toBe(400);
+    expect(updateWebhookSubscription).not.toHaveBeenCalled();
+  });
 });
 
 describe('webhook subscriptions', () => {

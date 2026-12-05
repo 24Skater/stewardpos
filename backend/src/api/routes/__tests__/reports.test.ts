@@ -99,6 +99,7 @@ beforeEach(() => {
     refunded: 20,
     pendingCount: 0,
     pendingAmount: 0,
+    donationRefunded: 0,
   });
   getReturnsByReason.mockResolvedValue([{ reasonCode: 'defective', returnCount: 1, refunded: 20 }]);
   getTaxByRate.mockResolvedValue([{ name: 'State', rateBps: 600, orderCount: 2, taxableAmount: 100, taxAmount: 6 }]);

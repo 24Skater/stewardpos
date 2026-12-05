@@ -5,6 +5,7 @@ import { authorize, requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError, getErrorMessage, errorProps } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
 import { phoneSchema } from '../../utils/phone';
+import { activeMembershipFor } from '../../services/membershipBenefits';
 import db, { type DatabaseAdapter } from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
@@ -94,6 +95,20 @@ router.get('/:id', requirePermission('customers', 'read'), async (req: AuthReque
       success: true,
       data: customer,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/customers/:id/membership
+ * The customer's active membership for the register badge: plan name and prepaid credit, or null.
+ */
+router.get('/:id/membership', requirePermission('customers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const membership = await activeMembershipFor(req.params.id);
+    const creditCents = membership ? await db.getAdapter().getMembershipCreditCents(membership.subscriptionId) : 0;
+    res.json({ success: true, data: membership ? { planName: membership.planName, creditCents } : null });
   } catch (error) {
     next(error);
   }

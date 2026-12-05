@@ -12,7 +12,8 @@ import type {
 export interface CreateUserRequest {
   name: string;
   email: string;
-  password: string;
+  /** Omitted on hosted installs, which invite instead. */
+  password?: string;
   roleIds: string[];
   status?: 'active' | 'inactive';
 }
@@ -77,6 +78,11 @@ export interface RoleInput {
   permissions: RolePermissions;
 }
 
+export interface MailStatus {
+  hosted: boolean;
+  addons: { email: boolean; sms: boolean };
+}
+
 export interface EmailTestResult {
   status: 'sent' | 'failed' | 'logged';
   detail: string;
@@ -139,10 +145,12 @@ export interface AuditQuery {
 export const adminApi = {
   users: {
     list: () => apiClient.get<User[]>('/api/admin/users'),
-    create: (body: CreateUserRequest) => apiClient.post<User>('/api/admin/users', body),
+    create: (body: CreateUserRequest) => apiClient.post<User & { inviteSent?: boolean }>('/api/admin/users', body),
     update: (id: string, body: UpdateUserRequest) =>
       apiClient.put<User>(`/api/admin/users/${id}`, body),
     remove: (id: string) => apiClient.delete<void>(`/api/admin/users/${id}`),
+    /** Hosted: mail a pending person a fresh invitation. `inviteSent` is false when the mail did not go out. */
+    resendInvite: (id: string) => apiClient.post<{ inviteSent: boolean }>(`/api/admin/users/${id}/invite`, {}),
     /** Set (or replace) an employee's register PIN (`backend/src/api/routes/admin.ts:162`). */
     setPin: (id: string, body: SetPinRequest) =>
       apiClient.put<UserPinState>(`/api/admin/users/${id}/pin`, body),
@@ -178,6 +186,11 @@ export const adminApi = {
   settings: {
     get: () => apiClient.get<Settings>('/api/admin/settings'),
     update: (body: UpdateSettingsRequest) => apiClient.put<Settings>('/api/admin/settings', body),
+  },
+
+  mail: {
+    /** Hosted or not, and which paid add-ons the console says this org has. */
+    status: () => apiClient.get<MailStatus>('/api/admin/mail-status'),
   },
 
   email: {

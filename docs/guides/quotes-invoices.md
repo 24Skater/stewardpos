@@ -29,7 +29,7 @@ The due date defaults to 30 days after the issue date.
 
 `POST /api/invoices/:id/payments` with `{ method, amountCents, reference? }`.
 
-- Methods: `cash`, `card` (record the processor's or terminal's reference; nothing is charged here), `zelle`, `other`. The tender shape is checked with `validateTender`.
+- Methods: `cash`, `card` (record the processor's or terminal's reference; nothing is charged here), `zelle` (older; new Zelle payments use the Zelle payment type), `other`, and `custom` with `tenderTypeId` for one of your own payment types (see [payments.md](./payments.md)). The tender shape is checked with `validateTender`.
 - `store_credit` and `gift_card` are refused. They need a ledger redemption, which must happen in the same transaction as the payment; that is not wired to invoices yet.
 - A payment cannot exceed the balance. The invoice row is locked while the balance is read, so two payments that each fit alone cannot both be accepted. The database also refuses `paid_cents > total_cents`.
 - Void and paid invoices take no payments. A payment on a `draft` or `sent` invoice is a deposit and is allowed.
@@ -80,7 +80,7 @@ Open a quote and go to the Workflow tab.
 
 ### Invoices (`/admin/invoices`)
 
-Needs `services` read to open; recording payments, sending and voiding need `services` write. The list filters by status and pages 25 at a time. Opening an invoice shows its lines, payments, total, paid and balance due. Record a payment with a method (cash, card, Zelle, other), an amount in dollars (sent as integer cents) and an optional reference; a payment over the balance is refused and the server's message is shown. Void is disabled once any payment exists. Send and Download PDF work as on quotes.
+Needs `services` read to open; recording payments, sending and voiding need `services` write. The list filters by status and pages 25 at a time. Opening an invoice shows its lines, payments, total, paid and balance due. Record a payment with a method (cash, card, other) or one of your payment types (Zelle, Venmo...; the buttons under the method), an amount in dollars (sent as integer cents) and an optional reference; a payment over the balance is refused and the server's message is shown. Void is disabled once any payment exists. Send and Download PDF work as on quotes.
 
 ### Taking an invoice payment at the register
 

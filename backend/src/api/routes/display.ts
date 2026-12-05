@@ -16,8 +16,10 @@ import { checkEntitlement } from '../../services/platform/entitlements';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents } from '../../services/pricing';
+import { donationRequestSchema } from '../../services/donations';
 import { priceCart, pricingActor, taxExemptionSchema, giftCardSalesSchema, type PricedCart } from '../../services/cartPricing';
 import { DEFAULT_TIP_PRESETS_BPS, customTipCapCents, resolveTipCents, tipRequestSchema } from '../../services/tips';
+import { CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
 import { loyaltyRequestSchema } from '../../loyalty';
 import { redeemDisplayCode } from '../../services/customerDisplays';
 import {
@@ -223,10 +225,12 @@ router.post('/tip', requireDisplayToken, tipLimiter, async (req: DisplayRequest,
 const cartSchema = z.object({
   items: z.array(quoteItemSchema).max(200).default([]),
   giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).max(50).default([]),
   tip: tipRequestSchema.optional(),
   taxExemption: taxExemptionSchema.optional(),
   loyalty: loyaltyRequestSchema.optional(),
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   paymentStatus: z.enum(['cart', 'paying', 'paid']).default('cart'),
 });
 type CartBody = z.infer<typeof cartSchema>;
@@ -283,7 +287,7 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
     const body = cartSchema.parse(req.body);
     const requestedAt = Date.now();
     const register = await resolveCallerRegister(req);
-    const hasSale = body.items.length + body.giftCards.length > 0;
+    const hasSale = body.items.length + body.giftCards.length > 0 || body.donation !== undefined;
     if (!hasSale) {
       await setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', baseCents: 0, requestedAt });
       res.json({ success: true, data: await mirrorOf(register.id) });
@@ -305,7 +309,9 @@ async function priceForDisplay(req: AuthRequest, body: CartBody, registerAllowsO
     taxExempt: body.taxExemption !== undefined,
     registerAllowsOpenPrice,
     giftCards: body.giftCards,
+    donation: body.donation,
     loyalty: body.loyalty,
+    customerId: body.customerId,
   });
   return { view: viewOf(priced, body.giftCards.map((sale) => sale.amountCents)), baseCents: priced.netSalesCents };
 }

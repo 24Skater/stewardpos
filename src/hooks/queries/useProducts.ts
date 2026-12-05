@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { productsApi, type CreateProductRequest, type UpdateProductRequest } from '@/lib/api';
+import { cachedFetch } from '@/lib/offline/cachedFetch';
 import { queryKeys } from './keys';
 
 /**
@@ -12,8 +13,10 @@ import { queryKeys } from './keys';
 export function useProducts() {
   return useQuery({
     queryKey: queryKeys.products.all,
-    queryFn: () => productsApi.list(),
+    queryFn: () => cachedFetch('products', () => productsApi.list()),
     staleTime: 30_000,
+    // Offline reads come from the IndexedDB cache inside queryFn, so do not pause.
+    networkMode: 'always',
   });
 }
 

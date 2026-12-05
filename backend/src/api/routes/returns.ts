@@ -22,6 +22,7 @@ import type { RefundResult } from '../../terminal/TerminalPort';
 import { toCents } from '../../services/pricing';
 import { refundToCards } from '../../services/giftCards';
 import { reverseLoyaltyForRefund } from '../../loyalty';
+import { creditRefundCents } from '../../adapters/db/memberships';
 
 const router = Router();
 
@@ -446,10 +447,21 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
      * unrefunded and re-attemptable rather than falsely settled.
      */
     let processorRefund: RefundResult | null = null;
-    if (data.refundMethod === 'card' || data.refundMethod === 'original_payment') {
-      const originalOrder = returnData.originalOrderId
-        ? await adapter.getOrderById(returnData.originalOrderId as string)
+    // A sale paid partly or wholly with membership credit gets that share back as credit, not on the card.
+    const originalOrder = returnData.originalOrderId
+      ? await adapter.getOrderById(returnData.originalOrderId as string)
+      : null;
+    // This return's own refund row is left out, so a retry after the restore committed splits the same way
+    // and reuses the card refund's idempotency key instead of paying the credit share out on the card.
+    const creditRoom =
+      originalOrder && data.refundMethod === 'original_payment'
+        ? await adapter.getMembershipCreditRefundRoom(String(returnData.originalOrderId), id)
         : null;
+    const creditCents = creditRoom
+      ? creditRefundCents(creditRoom, toCents(refundAmount), toCents(Number(originalOrder?.total ?? 0)))
+      : 0;
+    const cardCents = toCents(refundAmount) - creditCents;
+    if ((data.refundMethod === 'card' || data.refundMethod === 'original_payment') && cardCents > 0) {
       const chargeId = originalOrder?.cardTransactionId as string | undefined | null;
 
       if (!chargeId) {
@@ -465,10 +477,10 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
           chargeId,
           // Omitted on a full refund so the processor returns everything it
           // took, rather than a total we recomputed from our own rounding.
-          ...(isPartial ? { amount: toCents(refundAmount) } : {}),
+          ...(isPartial || creditCents > 0 ? { amount: cardCents } : {}),
           // Stable across retries: the same return refunded for the same amount
           // is the same refund, so a double-click cannot pay out twice.
-          idempotencyKey: `refund:${id}:${toCents(refundAmount)}`,
+          idempotencyKey: `refund:${id}:${cardCents}`,
         });
       } catch (error) {
         if (error instanceof RefundNotSupportedError) {
@@ -534,6 +546,10 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
         `The card refund was declined${processorRefund.failureReason ? ` (${processorRefund.failureReason})` : ''}. Refund this return as cash or store credit instead.`
       );
     }
+
+    // Free units and credit go back inside one transaction, once per return, before the refund is marked
+    // processed so a failure here leaves the refund retryable (the card refund is idempotent).
+    await adapter.restoreMembershipBenefitsForReturn(id, creditCents);
 
     // Update return refund status
     await adapter.updateReturnRefundStatus(id, {

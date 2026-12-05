@@ -26,12 +26,14 @@ import type {
   ValidatedPromo,
 } from "@/lib/api";
 import { useLoyaltyLookup } from "@/hooks/queries/useLoyalty";
-import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
+import { useCustomerMembership } from "@/hooks/queries/useMemberships";
+import { useCreateOrder, useCurrentShift, useEndShift, useOpenCampaigns, useProducts, useRegister, useSettings } from "@/hooks/queries";
 import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
 import { useIdleLock } from "@/hooks/useIdleLock";
 import LockScreen from "@/components/register/LockScreen";
 import ActingAsBanner from "@/components/register/ActingAsBanner";
+import ConnectionIndicator from "@/components/register/ConnectionIndicator";
 import OverridePrompt, { type OverrideGrant } from "@/components/register/OverridePrompt";
 import { getDeviceToken, getSelectedRegisterId, subscribeToSelectedRegisterId } from "@/lib/register-device";
 import { ApiClientError } from "@/lib/api-client";
@@ -40,6 +42,9 @@ import type { OverrideAction, EmvReceipt, GiftCardIssued } from "@/lib/api";
 import TipSelector from "@/components/TipSelector";
 import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
+import { cachedFetch } from "@/lib/offline/cachedFetch";
+import { isServerReachable } from "@/lib/offline/reachability";
+import { OfflineRefusedError, isQueuedMarker } from "@/lib/offline/saleQueue";
 import type { AppliedDiscount, AppliedGiftCard, CartTotals } from "@/lib/register-math";
 import {
   amountDueAfterCredit,
@@ -49,7 +54,9 @@ import {
   calculateTotals as totalsOf,
   changeDueFor,
   creditAppliedTo,
+  customReferences,
   giftCardAppliedTo,
+  membershipCreditAppliedTo,
   getTotalDiscount as totalDiscountOf,
   lineKeyOf,
   quickCashOptionsFor,
@@ -57,13 +64,16 @@ import {
   toDiscountRequests as discountRequestsOf,
   withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
+import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
+import DonationDialog from "@/components/DonationDialog";
+import { DEFAULT_DONATION_MAX_CENTS, DEFAULT_DONATION_PRESETS_CENTS } from "@/lib/donation";
 import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
 import GiftCardCodesDialog from "@/components/GiftCardCodesDialog";
 import GiftCardBalanceDialog from "@/components/GiftCardBalanceDialog";
 import GiftCardTender from "@/components/GiftCardTender";
+import MembershipCreditTender from "@/components/MembershipCreditTender";
 import CashDrawerDialog from "@/components/CashDrawerDialog";
 import RegisterSwitcher from "@/components/RegisterSwitcher";
 import { useToast } from "@/hooks/use-toast";
@@ -82,6 +92,8 @@ import { hasPermission } from '@/lib/auth';
 
 /** Stands in for a category name: shows the favorites grid instead of the catalog. */
 const QUICK_KEYS_TAB = "__quick_keys__";
+
+const CUSTOM_TENDER_PREFIX = 'custom:';
 
 const CARD_PROVIDER_LABELS: Record<string, string> = {
   square: 'Square',
@@ -324,6 +336,7 @@ export default function POS() {
   const [lastOrderTip, setLastOrderTip] = useState(0);
   const [lastOrderDiscount, setLastOrderDiscount] = useState(0);
   const [lastOrderPaymentMethod, setLastOrderPaymentMethod] = useState("");
+  const [lastOrderReferences, setLastOrderReferences] = useState<Array<{ name: string; reference: string }>>([]);
   const [lastOrderItems, setLastOrderItems] = useState<CartItem[]>([]);
   const barcodeRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
@@ -401,12 +414,18 @@ export default function POS() {
 
     return {
       cash: { enabled: true, ...configured?.cash },
-      zelle: { enabled: false, ...configured?.zelle },
       card: { enabled: false, provider: 'square', ...configured?.card },
     };
   }, [settings]);
 
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('Cash');
+  // The shop's own payment types (Venmo, checks...) are selected as `custom:<id>`, so a type named "Cash" cannot pass for the built-in.
+  const tenderTypes = useMemo(() => settings?.tenderTypes ?? [], [settings]);
+  const customTender = tenderTypes.find((type) => selectedPaymentMethod === `${CUSTOM_TENDER_PREFIX}${type.id}`);
+  const [tenderReference, setTenderReference] = useState('');
+  const missingReference = customTender?.referenceMode === 'required' && tenderReference.trim() === '';
+  // A reference belongs to one tender: picking another clears it (and a finished sale clears it below).
+  useEffect(() => setTenderReference(''), [selectedPaymentMethod]);
   const [cashTendered, setCashTendered] = useState('');
 
   // A store credit applied to this sale. It is a *tender*, not a discount: it
@@ -416,7 +435,15 @@ export default function POS() {
   // Gift cards: the applied tender (its code lives in memory for this sale only), cards being sold
   // (amounts, never prices), and the codes of cards just sold, held only until the dialog closes.
   const [appliedGift, setAppliedGift] = useState<AppliedGiftCard | null>(null);
+  const [useMemberCredit, setUseMemberCredit] = useState(false);
   const [giftSales, setGiftSales] = useState<number[]>([]);
+  // The one donation on this sale, in cents; the server checks and prices it.
+  const [donation, setDonation] = useState<number | null>(null);
+  const [donationOpen, setDonationOpen] = useState(false);
+  // The campaign (fundraiser) for this sale: undefined until the cashier touches the picker, then the register's default applies.
+  const [campaignChoice, setCampaignChoice] = useState<string | undefined>(undefined);
+  const openCampaigns = useOpenCampaigns();
+  const selectedCampaign = campaignChoice ?? openCampaigns.data?.defaultCampaignId ?? '';
   const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
   const [giftSellOpen, setGiftSellOpen] = useState(false);
   const [giftBalanceOpen, setGiftBalanceOpen] = useState(false);
@@ -451,8 +478,8 @@ export default function POS() {
   useEffect(() => {
     const enabled: Array<[string, boolean | undefined]> = [
       ['Cash', paymentMethods.cash?.enabled !== false],
-      ['Zelle', paymentMethods.zelle?.enabled],
       ['Card', paymentMethods.card?.enabled],
+      ...tenderTypes.map((type): [string, boolean] => [`${CUSTOM_TENDER_PREFIX}${type.id}`, true]),
     ];
 
     const stillOffered = enabled.some(([label, on]) => label === selectedPaymentMethod && on);
@@ -460,7 +487,7 @@ export default function POS() {
 
     const fallback = enabled.find(([, on]) => on)?.[0];
     if (fallback) setSelectedPaymentMethod(fallback);
-  }, [paymentMethods, selectedPaymentMethod]);
+  }, [paymentMethods, selectedPaymentMethod, tenderTypes]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -519,6 +546,8 @@ export default function POS() {
 
   const tipsEnabled = settings?.features?.tips === true;
   const giftCardsOn = settings?.features?.giftCards === true;
+  const donationsOn = settings?.features?.donations === true;
+  const donationLabel = settings?.config?.donationLabel ?? "Donation";
   const loyaltyOn = settings?.features?.loyalty === true;
   const { data: loyaltyLookup, refetch: refetchLoyalty } = useLoyaltyLookup(selectedCustomer?.id, loyaltyOn);
   // Sent only for the internal provider: external and off never earn or spend points here.
@@ -527,7 +556,11 @@ export default function POS() {
     ? { customerId: selectedCustomer.id, ...(redeemPoints ? { redeemPoints } : {}) }
     : null;
   const loyaltyField = () => (loyaltyRequest ? { loyalty: loyaltyRequest } : {});
+  // The server prices an active membership from the customer; the badge only tells the cashier it will.
+  const { data: membership } = useCustomerMembership(selectedCustomer?.id);
+  const memberField = () => (selectedCustomer ? { customerId: selectedCustomer.id } : {});
   useEffect(() => {
+    setUseMemberCredit(false);
     setRedeemPoints(null);
     setLoyaltyError(null);
   }, [selectedCustomer?.id]);
@@ -549,10 +582,13 @@ export default function POS() {
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
     giftCards: giftSales,
+    donation,
     loyalty: loyaltyRequest,
+    customerId: selectedCustomer?.id ?? null,
   });
   const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
-  const giftSoldDollars = giftSales.reduce((sum, cents) => sum + cents, 0) / 100;
+  // Gift cards and a donation add to what is owed but are never taxed, discounted or tipped (the server does the same).
+  const giftSoldDollars = (giftSales.reduce((sum, cents) => sum + cents, 0) + (donation ?? 0)) / 100;
   // Totals before the tip; `total` here never includes it.
   const totals: CartTotals = useMemo(
     () => quoteCurrent?.totals ?? withGiftSales(totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate), giftSoldDollars),
@@ -561,7 +597,7 @@ export default function POS() {
   const calculateTotals = () => totals;
 
   useEffect(() => {
-    if (cart.length === 0 && giftSales.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
     let stale = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -579,7 +615,9 @@ export default function POS() {
             ...(taxExemption ? { taxExemption } : {}),
             ...(sentTip ? { tip: sentTip } : {}),
             ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
+            ...donationField(),
             ...loyaltyField(),
+            ...memberField(),
           });
           if (!stale && q) {
             setLoyaltyError(null);
@@ -617,7 +655,7 @@ export default function POS() {
   const displayOn = settings?.features?.customerDisplay === true;
   const paying = terminalState.phase !== 'idle';
   const displayCart = useMemo(
-    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, loyalty: loyaltyRequest, paying }),
+    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, donation, loyalty: loyaltyRequest, customerId: selectedCustomer?.id, paying }),
     // quoteKey captures every input but `paying`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [quoteKey, paying]
@@ -643,9 +681,16 @@ export default function POS() {
     [appliedGift, creditApplied, totalWithTip]
   );
 
+  // The card charge is priced by the terminal route, which does not know about membership credit.
+  const memberCreditCents = selectedPaymentMethod === 'Card' ? 0 : membership?.creditCents ?? 0;
+  const memberCreditApplied = useMemo(
+    () => (useMemberCredit ? membershipCreditAppliedTo(amountDueAfterCredit(totalWithTip, creditApplied + giftApplied), memberCreditCents) : 0),
+    [useMemberCredit, totalWithTip, creditApplied, giftApplied, memberCreditCents]
+  );
+
   const amountDue = useMemo(
-    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied),
-    [creditApplied, giftApplied, totalWithTip]
+    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied + memberCreditApplied),
+    [creditApplied, giftApplied, memberCreditApplied, totalWithTip]
   );
 
   const openExemptDialog = () => {
@@ -662,7 +707,10 @@ export default function POS() {
   };
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
-    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied);
+    buildPaymentsFor(
+      method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied, memberCreditApplied,
+      customTender ? { tenderTypeId: customTender.id, reference: tenderReference } : undefined
+    );
 
   const changeDue = useMemo(
     () => changeDueFor(cashTendered, amountDue),
@@ -915,7 +963,8 @@ export default function POS() {
     // The list only says a product has option groups; the groups themselves come from the product.
     if (!selection && product.hasModifiers) {
       try {
-        const detail = await productsApi.get(productId);
+        // Cached when fetched online so an offline till can still offer the same options.
+        const detail = await cachedFetch('product', () => productsApi.get(productId), `product:${productId}`);
         const groups = (detail.modifierGroups ?? []).filter(g => g.options.length > 0);
         if (groups.length > 0) {
           setPendingModifiers({ productId, variantId, openPriceCents, name: product.name, groups });
@@ -923,7 +972,12 @@ export default function POS() {
         }
       } catch (error) {
         logger.warn("Failed to load modifier groups", error);
-        toast({ title: "Could not load options", description: "Try again.", variant: "destructive" });
+        const offline = !navigator.onLine || !isServerReachable();
+        toast({
+          title: "Could not load options",
+          description: offline ? "This item's options were not saved for offline use, so it cannot be added until you are back online." : "Try again.",
+          variant: "destructive",
+        });
         return;
       }
     }
@@ -1008,19 +1062,46 @@ export default function POS() {
 
   const giftCardsField = () =>
     giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {};
+  const donationField = () => (donation ? { donation: { amountCents: donation } } : {});
+  // Always explicit once the register's open campaigns are known, so a queued offline sale keeps what was chosen here.
+  const campaignField = () => (openCampaigns.data ? { campaignId: selectedCampaign || null } : {});
 
   /** Clears the gift card parts of a finished sale and holds any new codes for the one-time dialog. */
   const finishGiftCards = (issued?: GiftCardIssued[]) => {
     setIssuedCards(issued ?? []);
     setGiftSales([]);
+    setDonation(null);
+    setCampaignChoice(undefined);
     setAppliedGift(null);
     // The response carried plaintext codes; do not leave it in the mutation's retained result.
     if (issued?.length) createOrder.reset();
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0 && giftSales.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
     setCheckoutOpen(true);
+  };
+
+  /** A sale saved to the offline queue is finished for the cashier: clear the cart and say it will sync. */
+  const finishQueuedSale = () => {
+    toast({
+      title: "Saved offline",
+      description: "No connection. This sale is stored on this device and will be sent when you are back online.",
+    });
+    finishGiftCards();
+    setCart([]);
+    setCashTendered('');
+    setAppliedCredit(null);
+    setTip(null);
+    setCustomerEmail("");
+    setSelectedCustomer(null);
+    setUseMemberCredit(false);
+    setTaxExemption(null);
+    setAppliedDiscounts([]);
+    setTenderReference('');
+    if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
+    else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
+    setCheckoutOpen(false);
   };
 
   const handleCompleteCheckout = async (overrideToken?: string) => {
@@ -1057,8 +1138,11 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...donationField(),
+        ...campaignField(),
         ...loyaltyField(),
-        paymentMethod: selectedPaymentMethod,
+        ...memberField(),
+        paymentMethod: customTender?.name ?? selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
           ? { cashTendered: parseFloat(cashTendered) }
@@ -1067,7 +1151,17 @@ export default function POS() {
         ...customerFields(),
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      const response = await createOrder.mutateAsync({
+        body: orderData,
+        overrideToken,
+        queueable: true,
+        offlineGiftCardCapCents: settings?.config?.offlineGiftCardCapCents,
+      });
+      if (isQueuedMarker(response)) {
+        finishQueuedSale();
+        return;
+      }
+
       
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.
@@ -1085,7 +1179,8 @@ export default function POS() {
       setLastOrderSubtotal(response.subtotal);
       setLastOrderTax(response.taxTotal);
       setLastOrderDiscount(response.discountTotal);
-      setLastOrderPaymentMethod(selectedPaymentMethod);
+      setLastOrderPaymentMethod(customTender?.name ?? selectedPaymentMethod);
+      setLastOrderReferences(customReferences(response));
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(undefined);
       finishGiftCards(response.giftCardsIssued);
@@ -1096,11 +1191,12 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail("");
       setSelectedCustomer(null);
+      setUseMemberCredit(false);
       setTaxExemption(null);
       setAppliedDiscounts([]);
       // Reset to first enabled payment method for next sale
+      setTenderReference('');
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setCheckoutOpen(false);
       setReceiptDialogOpen(true);
@@ -1120,6 +1216,10 @@ export default function POS() {
           description: 'This register requires a cashier to sign in before completing a sale.',
           variant: 'destructive',
         });
+        return;
+      }
+      if (error instanceof OfflineRefusedError) {
+        toast({ title: "Cannot sell offline", description: error.message, variant: "destructive" });
         return;
       }
       if (refusedForPoints(error)) return;
@@ -1160,6 +1260,11 @@ export default function POS() {
   };
 
   const handleChargeCard = async () => {
+    // No adapter reports offline card support, so a card is refused rather than queued.
+    if (!navigator.onLine || !isServerReachable()) {
+      setTerminalState({ phase: 'error', errorMessage: 'Card payments need a connection. Take cash or another payment type, or wait until you are back online.' });
+      return;
+    }
     setTerminalState({ phase: 'charging' });
 
     try {
@@ -1191,7 +1296,9 @@ export default function POS() {
         storeCreditCode: appliedCredit?.code,
         giftCardCode: appliedGift?.code,
         ...giftCardsField(),
+        ...donationField(),
         ...loyaltyField(),
+        ...memberField(),
         ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
@@ -1289,7 +1396,10 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...donationField(),
+        ...campaignField(),
         ...loyaltyField(),
+        ...memberField(),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
         ...customerFields(),
@@ -1299,7 +1409,8 @@ export default function POS() {
         cardAuthCode: authCode,
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      // Never queued: the card is already charged, so the sale is saved now or reported.
+      const response = (await createOrder.mutateAsync({ body: orderData, overrideToken })) as Order;
 
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.
@@ -1328,10 +1439,10 @@ export default function POS() {
       setLastOrderTip(response.tip ?? 0);
       setCustomerEmail('');
       setSelectedCustomer(null);
+      setUseMemberCredit(false);
       setTaxExemption(null);
       setAppliedDiscounts([]);
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setTerminalState({ phase: 'idle' });
       setCheckoutOpen(false);
@@ -1441,6 +1552,7 @@ export default function POS() {
                 </Button>
               </div>
             )}
+            <ConnectionIndicator />
             <RegisterSwitcher />
             {displayOn && (
               <Button variant="outline" onClick={() => window.open('/display', '_blank')} className="border-border" size="sm">
@@ -1479,6 +1591,17 @@ export default function POS() {
               <Button variant="outline" onClick={() => navigate('/pickup')} className="border-border" size="sm">
                 <Package className="w-4 h-4 mr-1" />
                 Pickup
+              </Button>
+            )}
+            {donationsOn && (
+              <Button
+                variant="outline"
+                onClick={() => setDonationOpen(true)}
+                className="border-border"
+                size="sm"
+              >
+                <Heart className="w-4 h-4 mr-1" />
+                {donation === null ? `Add ${donationLabel.toLowerCase()}` : donationLabel}
               </Button>
             )}
             {giftCardsOn && (
@@ -1670,6 +1793,9 @@ export default function POS() {
             onRemoveItem={handleRemoveItem}
             onCheckout={handleCheckout}
             giftCardsCents={giftSales}
+            donationCents={donation}
+            donationLabel={donationLabel}
+            onRemoveDonation={() => setDonation(null)}
             loyaltyRedemption={redeemPoints && quoteCurrent ? { points: redeemPoints, discountCents: quoteCurrent.loyaltyCents } : undefined}
             onRemoveGiftCard={(index) => setGiftSales((current) => current.filter((_, i) => i !== index))}
           />
@@ -1683,7 +1809,7 @@ export default function POS() {
           className="rounded-full shadow-lg bg-primary hover:bg-primary/90 text-primary-foreground"
           onClick={handleCheckout}
         >
-          Cart ({cart.length + giftSales.length})
+          Cart ({cart.length + giftSales.length + (donation === null ? 0 : 1)})
         </Button>
       </div>
 
@@ -1716,6 +1842,25 @@ export default function POS() {
         />
       )}
 
+      {donationsOn && (
+        <DonationDialog
+          open={donationOpen}
+          label={donationLabel}
+          presetsCents={settings?.config?.donationPresetsCents ?? DEFAULT_DONATION_PRESETS_CENTS}
+          maxCents={settings?.config?.donationMaxCents ?? DEFAULT_DONATION_MAX_CENTS}
+          saleCents={Math.round(totals.total * 100) - (donation ?? 0)}
+          currentCents={donation}
+          onSet={(cents) => {
+            setDonation(cents);
+            setDonationOpen(false);
+          }}
+          onRemove={() => {
+            setDonation(null);
+            setDonationOpen(false);
+          }}
+          onClose={() => setDonationOpen(false)}
+        />
+      )}
       {giftCardsOn && (
         <>
           <GiftCardSellDialog
@@ -1748,6 +1893,7 @@ export default function POS() {
         tip={lastOrderTip}
         discount={lastOrderDiscount}
         paymentMethod={lastOrderPaymentMethod}
+        paymentReferences={lastOrderReferences}
         authCode={lastOrderAuthCode}
         items={lastOrderItems.map(item => ({
           id: item.productId,
@@ -1898,7 +2044,7 @@ export default function POS() {
 
             {/* Customer Tab */}
             <TabsContent value="customer" className="mt-4 space-y-4">
-              <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} />
+              <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} membership={membership} />
               {selectedCustomer && (
                 <LoyaltyRedeem
                   lookup={loyaltyOn ? loyaltyLookup : undefined}
@@ -1940,6 +2086,23 @@ export default function POS() {
             />
           )}
 
+          {(openCampaigns.data?.campaigns.length ?? 0) > 0 && (
+            <div className="border-t pt-4">
+              <Label htmlFor="sale-campaign" className="text-sm font-medium mb-2 block">Campaign</Label>
+              <select
+                id="sale-campaign"
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                value={selectedCampaign}
+                onChange={(e) => setCampaignChoice(e.target.value)}
+              >
+                <option value="">None</option>
+                {openCampaigns.data?.campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Payment Method Selector */}
           <div className="border-t pt-4">
             <Label className="text-sm font-medium mb-3 block">Payment Method</Label>
@@ -1953,20 +2116,6 @@ export default function POS() {
                 >
                   <Banknote className="w-5 h-5" />
                   <span className="text-xs font-medium">Cash</span>
-                </Button>
-              )}
-              {paymentMethods.zelle?.enabled && (
-                <Button
-                  data-testid="pay-zelle"
-                  variant={selectedPaymentMethod === 'Zelle' ? 'default' : 'outline'}
-                  className="flex flex-col h-auto py-3 gap-1"
-                  onClick={() => setSelectedPaymentMethod('Zelle')}
-                >
-                  <Smartphone className="w-5 h-5" />
-                  <span className="text-xs font-medium">Zelle</span>
-                  {paymentMethods.zelle.destination && (
-                    <span className="text-xs opacity-70 truncate max-w-full px-1">{paymentMethods.zelle.destination}</span>
-                  )}
                 </Button>
               )}
               {paymentMethods.card?.enabled && (
@@ -1984,7 +2133,35 @@ export default function POS() {
                   </span>
                 </Button>
               )}
+              {tenderTypes.map((type) => (
+                <Button
+                  key={type.id}
+                  data-testid={`pay-custom-${type.id}`}
+                  variant={customTender?.id === type.id ? 'default' : 'outline'}
+                  className="flex flex-col h-auto py-3 gap-1"
+                  onClick={() => setSelectedPaymentMethod(`${CUSTOM_TENDER_PREFIX}${type.id}`)}
+                >
+                  <Wallet className="w-5 h-5" />
+                  <span className="text-xs font-medium truncate max-w-full px-1">{type.name}</span>
+                  {type.cashierNote && <span className="text-xs opacity-70 whitespace-normal px-1">{type.cashierNote}</span>}
+                </Button>
+              ))}
             </div>
+            {customTender && customTender.referenceMode !== 'none' && (
+              <div className="mt-3 space-y-1">
+                <Label htmlFor="tenderReference" className="text-sm">
+                  {customTender.referenceLabel || 'Reference'}
+                  {customTender.referenceMode === 'optional' ? ' (optional)' : ''}
+                </Label>
+                <Input
+                  id="tenderReference"
+                  value={tenderReference}
+                  maxLength={64}
+                  required={customTender.referenceMode === 'required'}
+                  onChange={(e) => setTenderReference(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
           {/* Store credit — a tender, applied before the rest is paid */}
@@ -2048,6 +2225,13 @@ export default function POS() {
               onRemove={() => setAppliedGift(null)}
             />
           )}
+
+          <MembershipCreditTender
+            creditCents={memberCreditCents}
+            appliedAmount={memberCreditApplied}
+            on={useMemberCredit}
+            onToggle={setUseMemberCredit}
+          />
 
           {/* Cash tendered */}
           {selectedPaymentMethod === 'Cash' && amountDue > 0 && (
@@ -2314,7 +2498,7 @@ export default function POS() {
                 }
               }}
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
-              disabled={terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
+              disabled={missingReference || terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
             >
               {/* What the customer actually pays now: the priced total less any
                   store credit. The old label showed subtotal minus discount,

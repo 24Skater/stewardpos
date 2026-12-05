@@ -54,6 +54,7 @@ vi.mock('@/hooks/queries', () => ({
   useProducts: () => ({ data: PRODUCTS, isPending: false, isError: false, error: null, refetch: vi.fn() }),
   useSettings: () => ({ data: { storeName: 'Corner Store', taxRateDefault: 0, logoUrl: null, config: {} } }),
   useCreateOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useOpenCampaigns: () => ({ data: undefined }),
   useRegisters: () => ({ data: [], isLoading: false, isError: false }),
   useRegister: () => ({ data: { id: 'reg-1', displayCode: 'MAIN-01', requireSignIn: true, idleLockSeconds: 30 } }),
   useCurrentShift: () => ({ data: { shift: { id: 's1' }, cashier: { id: 'u1', name: 'Admin User' } }, isPending: false }),

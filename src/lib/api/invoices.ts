@@ -4,7 +4,7 @@ import type { WithEmailStatus } from './quotes';
 
 export type InvoiceStatus = 'draft' | 'sent' | 'partly_paid' | 'paid' | 'overdue' | 'void';
 /** store_credit and gift_card are refused by the server. */
-export type InvoicePaymentMethod = 'cash' | 'card' | 'zelle' | 'other';
+export type InvoicePaymentMethod = 'cash' | 'card' | 'zelle' | 'other' | 'custom';
 
 /** An invoice as the server returns it: money in dollars, like quotes. */
 export interface Invoice {
@@ -40,6 +40,9 @@ export interface InvoiceLine {
 export interface InvoicePayment {
   id: string;
   method: InvoicePaymentMethod;
+  /** For a 'custom' payment: the shop's payment type and its name when the payment was taken. */
+  tenderTypeId?: string | null;
+  tenderName?: string | null;
   amount: number;
   reference?: string | null;
   registerId?: string | null;
@@ -80,6 +83,8 @@ export interface InvoicePaymentRequest {
   method: InvoicePaymentMethod;
   amountCents: number;
   reference?: string;
+  /** The shop's own payment type, for method 'custom'. */
+  tenderTypeId?: string;
 }
 
 /** Invoices (`backend/src/api/routes/invoices.ts`), `services` read/write. Requests carry cents. */

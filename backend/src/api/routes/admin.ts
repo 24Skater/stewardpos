@@ -2,11 +2,14 @@ import { tipConfigSchema } from '../../services/tips';
 import { currentOrgId } from '../../services/orgContext';
 import { openPriceConfigSchema } from '../../services/openPrice';
 import { timeClockConfigSchema } from '../../services/timeClock';
-import { giftCardConfigSchema, giftCardPresetsSchema } from '../../services/giftCards';
+import { donationConfigSchema } from '../../services/donations';
+import { giftCardConfigSchema, giftCardPresetsSchema, offlineGiftCardCapSchema } from '../../services/giftCards';
 import { loyaltyConfigSchema } from '../../loyalty';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { inviteUser } from '../../services/userInvites';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import {
   authorize,
@@ -16,7 +19,14 @@ import {
 } from '../middleware/authorize';
 import { Seeder } from '../../services/seeder';
 import { resetDemoData } from '../../services/ownerDb';
-import { listOrgIds } from '../../services/systemDb';
+import {
+  clearIdentityPasswordFailures,
+  ensureIdentityForUser,
+  identityHasOtherOrgs,
+  listIdentityLockouts,
+  listOrgIds,
+  setIdentityPassword,
+} from '../../services/systemDb';
 import { setPin, clearPin } from '../../services/pins';
 import { ValidationError, NotFoundError, ForbiddenError, ConflictError } from '../../utils/errors';
 import { partialUpdate } from '../../utils/zod';
@@ -27,30 +37,42 @@ import {
   encryptCredentials,
   decryptSecret,
   isEncrypted,
+  decryptCredentials,
 } from '../../services/credentialCrypto';
 import { audit } from '../../services/audit';
 import config from '../../config';
-import { sendEmail } from '../../services/email';
+import { sendEmail, isPublicSmtpHost, SMTP_HOST_REFUSED } from '../../services/email';
+import { redactProviderSecrets, keepStoredProviderSecrets } from '../../services/providerSecrets';
 import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/templates';
 import { phoneSchema } from '../../utils/phone';
 import { sendSms } from '../../services/sms';
+import { hasAddon } from '../../services/platform/addons';
+import { isHosted } from '../../services/platform/domain';
 import componentsRoutes from './components';
+import membershipsRoutes from './memberships';
+import accountingRoutes from './accounting';
+import { qboCallbackRouter } from './accountingQbo';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import { closeAllDisplays } from '../../services/displayHub';
 
 const router = Router();
+// The QuickBooks OAuth return carries no Bearer token; its signed single-use state authenticates it.
+router.use('/accounting/qbo/callback', qboCallbackRouter);
 router.use(authenticate);
 
 // Component management routes
 router.use('/components', componentsRoutes);
+router.use('/memberships', membershipsRoutes);
+router.use('/accounting', accountingRoutes);
 
 // ===== User Management =====
 
 const createUserSchema = z.object({
   name: z.string().min(1),
   email: z.string().email(),
-  password: passwordSchema,
+  /** Standalone only. A hosted org adds people by invite, so a password sent there is ignored. */
+  password: passwordSchema.optional(),
   roleIds: z.array(z.string()).min(1),
   status: z.enum(['active', 'inactive']).default('active'),
 });
@@ -79,15 +101,40 @@ router.get('/users', requirePermission('users', 'read'), async (_req: AuthReques
   try {
     const adapter = db.getAdapter();
     const users = await adapter.getAllUsers();
+    // The password lock lives on the identity (T-62b); the identity id itself stays server side.
+    const locks = await listIdentityLockouts(adapter, users.flatMap((u) => (typeof u.identityId === 'string' ? [u.identityId] : [])));
 
+    // Hosted, a row with no identity is a person who has not accepted their invite: the admin may resend it.
+    const hosted = isHosted();
     res.json({
       success: true,
-      data: users,
+      data: users.map(({ identityId, ...user }) => ({
+        ...user,
+        ...(locks.has(String(identityId)) ? { passwordLockedUntil: locks.get(String(identityId)) } : {}),
+        invitePending: hosted && typeof identityId !== 'string',
+      })),
     });
   } catch (error) {
     next(error);
   }
 });
+
+/**
+ * A new users row signs in through an identity (T-62b). A row whose address another person's identity
+ * already holds is discarded, and so is one that could not be linked: an unlinked row could not sign in.
+ */
+async function linkIdentity(adapter: ReturnType<typeof db.getAdapter>, userId: string): Promise<string> {
+  let identityId: string | null;
+  try {
+    identityId = await ensureIdentityForUser(adapter, userId);
+  } catch (error) {
+    await adapter.deleteUser(userId).catch(() => undefined);
+    throw error;
+  }
+  if (identityId) return identityId;
+  await adapter.deleteUser(userId);
+  throw new ConflictError('That email address is already in use.');
+}
 
 /**
  * POST /api/admin/users
@@ -97,6 +144,25 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
   try {
     const userData = createUserSchema.parse(req.body);
     const adapter = db.getAdapter();
+
+    // Hosted: the person is invited, never given a password by an admin. The answer is the same whether or
+    // not the address already has a sign-in, so an org learns nothing about other orgs.
+    if (isHosted()) {
+      const email = userData.email.trim().toLowerCase();
+      if (await adapter.getUserByEmail(email)) throw new ConflictError('A user with that email already exists in this organization.');
+      const unusableHash = await bcrypt.hash(crypto.randomBytes(32).toString('base64url'), BCRYPT_ROUNDS);
+      const invited = await adapter.createUser({ name: userData.name, email, passwordHash: unusableHash, roleIds: userData.roleIds, status: userData.status });
+      // A row with no invite behind it could never be accepted, so it does not stay.
+      const inviteSent = await inviteUser(currentOrgId(), String(invited.id), email).catch(async (error: unknown) => {
+        await adapter.deleteUser(String(invited.id)).catch(() => undefined);
+        throw error;
+      });
+      await audit(req, { action: 'create', entity: 'user', entityId: String(invited.id), after: { ...invited, invited: true } });
+      // inviteSent is in data too: the web client hands callers only `data`.
+      res.status(201).json({ success: true, data: { ...invited, inviteSent }, inviteSent });
+      return;
+    }
+    if (!userData.password) throw new ValidationError('Password is required');
 
     // The rules that need to know whose account this is. `passwordSchema` on
     // the field above cannot check them: it sees the password and nothing else,
@@ -120,6 +186,8 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
       status: userData.status,
     });
 
+    await linkIdentity(adapter, String(user.id));
+
     logger.info(`Created user: ${user.email} (${user.id})`);
     await audit(req, { action: 'create', entity: 'user', entityId: String(user.id), after: user });
 
@@ -133,6 +201,27 @@ router.post('/users', requirePermission('users', 'write'), async (req: AuthReque
     } else {
       next(error);
     }
+  }
+});
+
+/**
+ * POST /api/admin/users/:id/invite
+ * Send a pending person a fresh invite (hosted only). `issueInvite` deletes any earlier unused invite for
+ * the row in the same transaction, so only the newest link can be accepted. The link is only mailed, never returned.
+ */
+router.post('/users/:id/invite', requirePermission('users', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    if (!isHosted()) throw new ConflictError('Invitations are only sent on hosted installs.');
+    const user = await db.getAdapter().getUserById(req.params.id);
+    if (!user) throw new NotFoundError('User');
+    if (typeof user.identityId === 'string') throw new ConflictError('This person has already accepted their invitation.');
+    if (user.status !== 'active') throw new ConflictError('Reactivate this person before sending an invitation.');
+    const inviteSent = await inviteUser(currentOrgId(), String(user.id), String(user.email));
+    await audit(req, { action: 'update', entity: 'user', entityId: String(user.id), after: { inviteResent: true, inviteSent } });
+    // Top level like the add route, and in `data` because the web client hands callers only the payload.
+    res.json({ success: true, inviteSent, data: { inviteSent } });
+  } catch (error) {
+    next(error);
   }
 });
 
@@ -166,13 +255,32 @@ router.put('/users/:id', requirePermission('users', 'write'), async (req: AuthRe
 
     const updateData: Record<string, unknown> = { ...userData };
 
+    const existing = userData.password || userData.email !== undefined ? await adapter.getUserById(id) : null;
+    if ((userData.password || userData.email !== undefined) && !existing) throw new NotFoundError('User not found');
+    // The sign-in email is the identity's, and an identity can sit in several orgs.
+    if (userData.email !== undefined && userData.email !== existing?.email) {
+      throw new ConflictError('A sign-in email cannot be changed here.');
+    }
+
+    let identityId: string | null = null;
     // Hash password if provided
     if (userData.password) {
+      // Hosted, a person who has not accepted their invite has no sign-in to set a password on.
+      if (isHosted() && typeof existing?.identityId !== 'string') {
+        throw new ConflictError('This person has not accepted their invitation yet.');
+      }
+      // The password is the identity's, shared by every org the person works in: an admin here may set it
+      // only for someone who works nowhere else, so no org can take over an account used in another.
+      identityId = typeof existing?.identityId === 'string' ? existing.identityId : await ensureIdentityForUser(adapter, id);
+      if (!identityId) throw new ConflictError('That email address is already in use.');
+      if (await identityHasOtherOrgs(adapter, identityId, currentOrgId())) {
+        throw new ConflictError('This person signs in to other organizations too, so only they can change their password.');
+      }
+
       // Against the account's identity as it will be *after* this patch: an
       // admin renaming someone and setting a password to the new name in one
       // request should still be refused. Falls back to the stored values for
       // whichever half the patch leaves alone.
-      const existing = await adapter.getUserById(id);
       const contextual = findPasswordProblems(userData.password, {
         email: userData.email ?? (existing?.email as string | undefined),
         name: userData.name ?? (existing?.name as string | undefined),
@@ -190,6 +298,8 @@ router.put('/users/:id', requirePermission('users', 'write'), async (req: AuthRe
     if (!user) {
       throw new NotFoundError('User not found');
     }
+    // updateData.passwordHash keeps the legacy copy on users in step for one release (rollback); sign-in reads the identity.
+    if (identityId && typeof updateData.passwordHash === 'string') await setIdentityPassword(adapter, identityId, updateData.passwordHash);
 
     logger.info(`Updated user: ${id}`);
     await audit(req, { action: 'update', entity: 'user', entityId: id, after: user });
@@ -362,14 +472,17 @@ router.post(
         throw new NotFoundError('User not found');
       }
 
-      const before = {
-        passwordLockedUntil: user.passwordLockedUntil,
-        passwordFailedCount: user.passwordFailedCount,
-      };
-      await adapter.resetPasswordFailures(id);
+      // The lock is the identity's, so it is cleared here only for someone who works nowhere else; a
+      // person shared with another org waits it out (15 minutes), since clearing it would be that org's call too.
+      const identityId = typeof user.identityId === 'string' ? user.identityId : null;
+      if (!identityId) throw new NotFoundError('User not found');
+      if (await identityHasOtherOrgs(adapter, identityId, orgId)) {
+        throw new ConflictError('This person signs in to other organizations too. The lock clears on its own.');
+      }
+      await clearIdentityPasswordFailures(adapter, identityId);
       const after = { passwordLockedUntil: null, passwordFailedCount: 0 };
 
-      await audit(req, { action: 'update', entity: 'user', entityId: id, before, after });
+      await audit(req, { action: 'update', entity: 'user', entityId: id, after });
 
       // Hand-picked, never the adapter's row: it carries `passwordHash`.
       res.json({
@@ -592,6 +705,12 @@ const updateSettingsSchema = z.object({
     .refine((config) => giftCardPresetsSchema.safeParse(config ?? {}).success, {
       message: 'giftCardPresetsCents must be up to 8 whole-cent amounts from 1 to 1000000',
     })
+    .refine((config) => donationConfigSchema.safeParse(config ?? {}).success, {
+      message: 'donationPresetsCents must be up to 8 whole-cent amounts, donationMaxCents whole cents of at least 1, donationLabel 1 to 40 characters and donationReceiptNote at most 300',
+    })
+    .refine((config) => offlineGiftCardCapSchema.safeParse(config ?? {}).success, {
+      message: 'offlineGiftCardCapCents must be a whole number of cents from 0 to 1000000',
+    })
     .refine((config) => timeClockConfigSchema.safeParse(config ?? {}).success, {
       message: 'overtimeHoursPerWeek must be a positive number of hours (or null) and timeClockMaxShiftHours a whole number from 1 to 48',
     })
@@ -670,7 +789,7 @@ function credentialsEncrypted(
   return stored.length > 0 && stored.every((value) => isEncrypted(value));
 }
 
-function withoutSecrets(settings: Record<string, unknown>): Record<string, unknown> {
+function withoutTerminalSecrets(settings: Record<string, unknown>): Record<string, unknown> {
   const config = settings.config as Record<string, unknown> | undefined;
   if (!config || !('terminalCredentials' in config)) return settings;
 
@@ -699,22 +818,33 @@ function withoutSecrets(settings: Record<string, unknown>): Record<string, unkno
   };
 }
 
+/** Terminal keys and email/SMS provider secrets never go back to the browser. */
+function withoutSecrets(settings: Record<string, unknown>): Record<string, unknown> {
+  const base = withoutTerminalSecrets(settings);
+  return base.providers ? { ...base, providers: redactProviderSecrets(base.providers) } : base;
+}
+
 router.get('/settings', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const adapter = db.getAdapter();
     const settings = await adapter.getSettings();
+    // The payment types the register offers ride along so they are cached for offline use with the rest.
+    const tenderTypes = (await adapter.listTenderTypes()).filter((type) => type.enabled);
 
     res.json({
       success: true,
-      data: settings
-        ? withoutSecrets(settings as Record<string, unknown>)
-        : {
-            taxRateDefault: 0,
-            storeName: 'StewardPOS',
-            storeEmail: '',
-            storePhone: '',
-            timezone: 'UTC',
-          },
+      data: {
+        ...(settings
+          ? withoutSecrets(settings as Record<string, unknown>)
+          : {
+              taxRateDefault: 0,
+              storeName: 'StewardPOS',
+              storeEmail: '',
+              storePhone: '',
+              timezone: 'UTC',
+            }),
+        tenderTypes,
+      },
     });
   } catch (error) {
     next(error);
@@ -802,6 +932,15 @@ async function preserveSecrets(
   return { ...incoming, config: { ...config, terminalCredentials: stored } };
 }
 
+/** Hosted: refuse an own-SMTP host that is loopback, private, link-local or unspecified. Re-checked at every send. */
+async function assertHostedSmtpHost(providers: Record<string, unknown>): Promise<void> {
+  if (!isHosted()) return;
+  const entry = providers.email as { provider?: unknown; credentials?: Record<string, unknown> } | undefined;
+  if (entry?.provider !== 'smtp') return;
+  const host = decryptCredentials(entry.credentials ?? {}).host;
+  if (typeof host === 'string' && host && !(await isPublicSmtpHost(host))) throw new ValidationError(SMTP_HOST_REFUSED);
+}
+
 /** Encrypt `providers[key].credentials` on the way in; values already encrypted are kept. */
 function encryptProviderSecrets(providers: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
@@ -829,9 +968,13 @@ function encryptProviderSecrets(providers: Record<string, unknown>): Record<stri
 router.put('/settings', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const settingsData = updateSettingsSchema.parse(req.body);
-    if (settingsData.providers) settingsData.providers = encryptProviderSecrets(settingsData.providers);
     const adapter = db.getAdapter();
     const before = await adapter.getSettings();
+    if (settingsData.providers) {
+      const kept = keepStoredProviderSecrets(settingsData.providers, (before as { providers?: unknown } | null)?.providers);
+      await assertHostedSmtpHost(kept);
+      settingsData.providers = encryptProviderSecrets(kept);
+    }
     const settings = await adapter.updateSettings(
       await preserveSecrets(settingsData as Record<string, unknown>, adapter)
     );
@@ -860,6 +1003,17 @@ router.put('/settings', requirePermission('settings', 'write'), async (req: Auth
 
 // ===== Email =====
 
+/** GET /api/admin/mail-status - whether this is a hosted org and which add-ons the console says it has. */
+router.get('/mail-status', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const orgId = currentOrgId();
+    const [email, sms] = await Promise.all([hasAddon(orgId, 'email'), hasAddon(orgId, 'sms')]);
+    res.json({ success: true, data: { hosted: isHosted(), addons: { email, sms } } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 const emailTestSchema = z.object({ to: z.string().email() });
 
 /** POST /api/admin/email/test - sends through the configured provider and reports the real outcome. */
@@ -878,7 +1032,8 @@ router.post('/email/test', requirePermission('settings', 'write'), async (req: A
       entityId: currentOrgId(),
       after: { to, status: result.status },
     });
-    res.json({ success: true, data: result });
+    const { publicDetail, ...rest } = result;
+    res.json({ success: true, data: { ...rest, detail: publicDetail ?? rest.detail } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ValidationError(error.issues[0].message));
@@ -1130,6 +1285,11 @@ router.post('/reset-database', authorize(['admin']), async (req: AuthRequest, re
         DELETE FROM time_entry_edits;
         DELETE FROM time_breaks;
         DELETE FROM time_entries;
+        DELETE FROM membership_credit_ledger;
+        DELETE FROM membership_benefit_usage;
+        DELETE FROM subscription_renewals;
+        DELETE FROM subscriptions;
+        DELETE FROM membership_plans;
         DELETE FROM invoice_payments;
         DELETE FROM invoice_lines;
         DELETE FROM invoices;

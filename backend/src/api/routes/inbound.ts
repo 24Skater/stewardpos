@@ -11,6 +11,8 @@ import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { toCents, toDollars } from '../../services/pricing';
+import { donationRequestSchema } from '../../services/donations';
+import { resolveSaleCampaign } from '../../services/campaigns';
 import { modifierOptionIds, priceCart, type CartLine } from '../../services/cartPricing';
 import { DUPLICATE_EXTERNAL_ORDER } from '../../adapters/db/types';
 
@@ -60,7 +62,11 @@ const inboundOrderSchema = z
       })
       .strict()
       .default({}),
-    lines: z.array(lineSchema).min(1).max(MAX_LINES),
+    lines: z.array(lineSchema).max(MAX_LINES),
+    /** A donation on the order: the amount only; refused when the store has donations off or over its cap. */
+    donation: donationRequestSchema.optional(),
+    /** A campaign by id, open for new sales; an unknown or another org's id is a 400. */
+    campaignId: z.string().max(64).optional(),
     /** What the sender already charged; null means the customer pays at pickup. Never used as the price. */
     paid: z
       .object({
@@ -70,7 +76,11 @@ const inboundOrderSchema = z
       .strict()
       .nullable(),
   })
-  .strict();
+  .strict()
+  .refine((order) => order.lines.length > 0 || order.donation !== undefined, {
+    message: 'An order needs at least one line',
+    path: ['lines'],
+  });
 
 type InboundOrder = z.infer<typeof inboundOrderSchema>;
 
@@ -132,8 +142,10 @@ router.post('/orders', inboundLimiter, requireInboundScope, async (req: AuthRequ
     };
     if (await adapter.getOrderByExternalId(orgId, source, body.externalId)) return void (await replay());
 
+    const campaignId = await resolveSaleCampaign({ requested: body.campaignId, registerDefaultId: null });
+
     // The server prices every line from the catalog; nothing the sender says about money is used.
-    const priced = await priceCart(await resolveLines(body.lines), [], { mayGrantManualDiscount: false }, {});
+    const priced = await priceCart(await resolveLines(body.lines), [], { mayGrantManualDiscount: false }, { donation: body.donation });
     const totalCents = toCents(priced.total);
     const priceMismatch = body.paid !== null && body.paid.amountCents !== totalCents;
     if (priceMismatch) {
@@ -144,6 +156,7 @@ router.post('/orders', inboundLimiter, requireInboundScope, async (req: AuthRequ
     try {
       order = await adapter.createOrder({
         ...priced,
+        campaignId,
         orgId,
         externalSource: source,
         externalId: body.externalId,

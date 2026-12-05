@@ -18,12 +18,27 @@ const transitionFulfillment = vi.fn();
 const payPickupOrder = vi.fn();
 const getMessageTemplates = vi.fn();
 const createMessageLog = vi.fn();
+const createPaymentAttempt = vi.fn();
+const updatePaymentAttempt = vi.fn();
+const getPaymentAttemptById = vi.fn();
+const getPaymentAttemptByChargeId = vi.fn();
+const createTerminalTransaction = vi.fn();
+const updateTerminalTransactionByChargeId = vi.fn();
+const findOpenPickupAttempt = vi.fn();
+const createCharge = vi.fn();
+const getChargeStatus = vi.fn();
+const getTenderType = vi.fn();
+vi.mock('../../../services/terminalGateway', () => ({
+  resolveTerminal: async () => ({ terminal: { createCharge, getChargeStatus }, provider: 'stripe' }),
+}));
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail, getSettings, createAuditLog, getRegisters, getOpenDrawerSession, getOpenShiftForRegister,
       getOrderById, findPickupOrderIds, transitionFulfillment, payPickupOrder, getMessageTemplates, createMessageLog,
+      createPaymentAttempt, updatePaymentAttempt, getPaymentAttemptById, getPaymentAttemptByChargeId, findOpenPickupAttempt,
+      createTerminalTransaction, updateTerminalTransactionByChargeId, getTenderType,
     }),
   },
 }));
@@ -223,9 +238,210 @@ describe('POST /api/pickup/orders/:id/pay', () => {
     expect(payPickupOrder.mock.calls[0][1].drawerSessionId).toBeNull();
   });
 
+  describe('a shop-defined payment type', () => {
+    const TYPE = '22222222-2222-4222-8222-222222222222';
+    const venmo = { id: TYPE, name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: 'Handle' };
+    const custom = (extra: Record<string, unknown> = {}) => ({ payments: [{ method: 'custom', amount: 11, tenderTypeId: TYPE, ...extra }] });
+    beforeEach(() => getTenderType.mockResolvedValue(venmo));
+
+    it('records the type, its name and the trimmed reference, and labels the sale by the type', async () => {
+      const res = await pay(custom({ reference: ' @shop ' }));
+      expect(res.status).toBe(200);
+      expect(payPickupOrder).toHaveBeenCalledWith('o1', expect.objectContaining({
+        paymentMethod: 'Venmo',
+        payments: [{ method: 'custom', amount: 11, reference: '@shop', tenderTypeId: TYPE, tenderName: 'Venmo' }],
+      }));
+      expect(getOpenDrawerSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses a blank reference the type requires', async () => {
+      getTenderType.mockResolvedValue({ ...venmo, referenceMode: 'required', referenceLabel: 'Check #' });
+      expect((await pay(custom())).status).toBe(400);
+      expect(payPickupOrder).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unknown, other-org or disabled type, and a custom payment with no type', async () => {
+      getTenderType.mockResolvedValueOnce(null);
+      expect((await pay(custom())).status).toBe(400);
+      getTenderType.mockResolvedValueOnce({ ...venmo, enabled: false });
+      expect((await pay(custom())).status).toBe(400);
+      expect((await pay({ payments: [{ method: 'custom', amount: 11 }] })).status).toBe(400);
+      expect(payPickupOrder).not.toHaveBeenCalled();
+    });
+  });
+
   it('lets a paid order be handed over afterwards', async () => {
     await pay({ payments: [{ method: 'cash', amount: 11 }] });
     const res = await request(app).post('/api/pickup/orders/o1/status').set(auth).send({ status: 'PICKED_UP' });
     expect(res.status).toBe(200);
+  });
+});
+
+describe('card at pickup', () => {
+  const ATT = '11111111-1111-4111-8111-111111111111';
+  const attempt = (extra: Record<string, unknown> = {}) => ({
+    id: ATT, status: 'authorized', chargeId: 'ch_1', amountCents: 1100, orderId: null, failureReason: null,
+    cartSnapshot: { pickupOrderId: 'o1' }, ...extra,
+  });
+  const pay = () => request(app).post('/api/pickup/orders/o1/pay').set(auth).send({ payments: [{ method: 'card', amount: 11 }], attemptId: ATT });
+
+  beforeEach(() => {
+    orders.o1 = order('o1', { paid: false, total: 11 });
+    findOpenPickupAttempt.mockResolvedValue(null);
+    updatePaymentAttempt.mockResolvedValue({});
+    updateTerminalTransactionByChargeId.mockResolvedValue(undefined);
+  });
+
+  it('starts a charge for the stored total', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    createCharge.mockResolvedValue({ chargeId: 'ch_1', status: 'pending' });
+    const res = await request(app).post('/api/pickup/orders/o1/card-charge').set(auth).send({});
+    expect(res.status).toBe(202);
+    expect(createCharge).toHaveBeenCalledWith(1100, 'USD', expect.objectContaining({ idempotencyKey: ATT }));
+    expect(createPaymentAttempt).toHaveBeenCalledWith(expect.objectContaining({ amountCents: 1100, cartSnapshot: { pickupOrderId: 'o1' } }));
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  const charge = () => request(app).post('/api/pickup/orders/o1/card-charge').set(auth).send({});
+
+  it('backs out of a charge when a cancel claimed the order meanwhile', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    getOrderById
+      .mockResolvedValueOnce(orders.o1)
+      .mockResolvedValueOnce({ ...orders.o1, cancelClaimedAt: Date.now() });
+    const res = await charge();
+    expect(res.status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed' }));
+  });
+
+  it('does not charge again while an attempt is pending', async () => {
+    findOpenPickupAttempt.mockResolvedValue(attempt({ status: 'pending' }));
+    const res = await charge();
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CARD_PENDING');
+    expect(res.body.data.attemptId).toBe(ATT);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(createPaymentAttempt).not.toHaveBeenCalled();
+  });
+
+  it('hands back the authorized attempt instead of charging again', async () => {
+    findOpenPickupAttempt.mockResolvedValue(attempt());
+    const res = await charge();
+    expect(res.status).toBe(202);
+    expect(res.body.data.attemptId).toBe(ATT);
+    expect(createCharge).not.toHaveBeenCalled();
+  });
+
+  it('allows a new charge after a decline', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    findOpenPickupAttempt.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: ATT, status: 'pending' });
+    createCharge.mockResolvedValue({ chargeId: 'ch_2', status: 'pending' });
+    expect((await charge()).status).toBe(202);
+    expect(createCharge).toHaveBeenCalledTimes(1);
+  });
+
+  it('loses a concurrent race to the earlier attempt without charging', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: 'mine' });
+    findOpenPickupAttempt.mockResolvedValueOnce(null).mockResolvedValueOnce(attempt({ status: 'pending' }));
+    expect((await charge()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(updatePaymentAttempt).toHaveBeenCalledWith('mine', expect.objectContaining({ status: 'failed' }));
+  });
+
+  it('marks paid on an approved charge and links the attempt', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt());
+    const res = await pay();
+    expect(res.status).toBe(200);
+    expect(payPickupOrder).toHaveBeenCalledWith('o1', expect.objectContaining({ payments: [{ method: 'card', amount: 11, reference: 'ch_1' }] }));
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, { status: 'completed', orderId: 'o1' });
+  });
+
+  it('still answers paid when linking the attempt afterwards fails', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt());
+    updatePaymentAttempt.mockRejectedValueOnce(new Error('db down'));
+    expect((await pay()).status).toBe(200);
+    expect(payPickupOrder).toHaveBeenCalled();
+  });
+
+  it('refuses card and payment on a register that is not active', async () => {
+    getRegisters.mockResolvedValue([{ ...REGISTER, status: 'suspended' }]);
+    expect((await charge()).status).toBe(409);
+    expect((await pay()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+  });
+
+  it('refuses card and payment until a cashier signs in where the register requires it', async () => {
+    getRegisters.mockResolvedValue([{ ...REGISTER, requireSignIn: true }]);
+    expect((await charge()).status).toBe(409);
+    expect((await pay()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+  });
+
+  it('takes no payment on a cancelled order', async () => {
+    orders.o1 = order('o1', { paid: false, fulfillmentStatus: 'CANCELED' });
+    expect((await pay()).status).toBe(409);
+    expect((await charge()).status).toBe(409);
+    expect(createCharge).not.toHaveBeenCalled();
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('reports a settings failure on the card terminal check as an error', async () => {
+    getSettings.mockResolvedValueOnce({ features: { pickup: true } }).mockRejectedValueOnce(new Error('db down'));
+    expect((await request(app).get('/api/pickup/card-terminal').set(auth)).status).toBe(500);
+  });
+
+  it('fails the attempt when the reader cannot start the charge', async () => {
+    createPaymentAttempt.mockResolvedValue({ id: ATT });
+    createCharge.mockRejectedValue(new Error('reader offline'));
+    expect((await charge()).status).toBeGreaterThanOrEqual(400);
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, expect.objectContaining({ status: 'failed', failureReason: 'reader offline' }));
+  });
+
+  it('refuses an approved charge whose amount is not the order total', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ amountCents: 900 }));
+    expect((await pay()).status).toBe(422);
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('settles a pending attempt from the processor through recordChargeOutcome', async () => {
+    getPaymentAttemptById.mockResolvedValueOnce(attempt({ status: 'pending' })).mockResolvedValue(attempt());
+    getPaymentAttemptByChargeId.mockResolvedValue({ id: ATT, status: 'pending' });
+    getChargeStatus.mockResolvedValue({ chargeId: 'ch_1', status: 'approved' });
+    expect((await pay()).status).toBe(200);
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATT, { status: 'authorized' });
+  });
+
+  it('leaves the order unpaid while pending', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ status: 'pending' }));
+    getPaymentAttemptByChargeId.mockResolvedValue({ id: ATT, status: 'pending' });
+    getChargeStatus.mockResolvedValue({ chargeId: 'ch_1', status: 'pending' });
+    const res = await pay();
+    expect(res.status).toBe(409);
+    expect(res.body.code ?? res.body.error?.code).toBe('CARD_PENDING');
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('leaves the order unpaid on a decline', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ status: 'failed', failureReason: 'insufficient_funds' }));
+    expect((await pay()).status).toBe(409);
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('refuses an attempt already recorded, one for another order, and a replay once paid', async () => {
+    getPaymentAttemptById.mockResolvedValue(attempt({ orderId: 'o9' }));
+    expect((await pay()).status).toBe(409);
+    getPaymentAttemptById.mockResolvedValue(attempt({ cartSnapshot: { pickupOrderId: 'other' } }));
+    expect((await pay()).status).toBe(404);
+    orders.o1 = order('o1', { paid: true });
+    getPaymentAttemptById.mockResolvedValue(attempt());
+    expect((await pay()).status).toBe(409);
+    expect(payPickupOrder).not.toHaveBeenCalled();
+  });
+
+  it('reports whether a terminal is available', async () => {
+    expect((await request(app).get('/api/pickup/card-terminal').set(auth)).body.data.available).toBe(false);
+    getRegisters.mockResolvedValue([{ ...REGISTER, terminalProvider: 'stripe' }]);
+    expect((await request(app).get('/api/pickup/card-terminal').set(auth)).body.data.available).toBe(true);
   });
 });

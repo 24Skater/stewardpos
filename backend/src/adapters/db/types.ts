@@ -173,6 +173,8 @@ export interface MessageLogEntry {
   status: 'sent' | 'failed' | 'logged' | 'suppressed';
   providerMessageId?: string;
   error?: string;
+  /** 'platform' when sent through the platform add-on; counts toward the daily cap. */
+  via?: 'platform';
 }
 
 export interface MessageTemplateRow {
@@ -309,6 +311,16 @@ export function isDuplicateExternalOrder(error: unknown): boolean {
     : e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(e.message).includes('orders.external_id');
 }
 
+export const DUPLICATE_IDEMPOTENCY_KEY = 'DUPLICATE_IDEMPOTENCY_KEY';
+
+/** True when a driver error is the (org, idempotency key) unique index refusing a second copy of a queued sale. */
+export function isDuplicateIdempotencyKey(error: unknown): boolean {
+  const e = error as { code?: string; constraint?: string; message?: string } | null;
+  return e?.code === '23505'
+    ? e.constraint === 'uq_orders_idempotency'
+    : e?.code === 'SQLITE_CONSTRAINT_UNIQUE' && String(e.message).includes('orders.idempotency_key');
+}
+
 /** The columns migration 055 added to `orders`; the same shape for both adapters (SQLite stores booleans as 0/1). */
 export function mapInboundOrderFields(r: DbRow): DbRow {
   return {
@@ -320,13 +332,27 @@ export function mapInboundOrderFields(r: DbRow): DbRow {
     paid: r.paid === undefined || r.paid === null ? true : Boolean(r.paid),
     externalPaidCents: r.external_paid_cents == null ? null : Number(r.external_paid_cents),
     priceMismatch: Boolean(r.price_mismatch),
+    cancelClaimedAt: r.cancel_claimed_at == null ? null : Number(r.cancel_claimed_at),
+    // Migration 070 (offline sales). The diff is in cents: repriced total minus the total the cashier saw.
+    idempotencyKey: r.idempotency_key ?? null,
+    offlineCreatedAt: r.offline_created_at == null ? null : Number(r.offline_created_at),
+    offlinePriceDiffCents: r.offline_price_diff_cents == null ? null : Number(r.offline_price_diff_cents),
   };
 }
 
 /** The `order.status_changed` webhook payload: ids and states only, no customer details. */
-export function statusChangedPayload(row: DbRow, from: string, to: string): DbRow {
-  return { orderId: row.id, externalSource: row.external_source ?? null, externalId: row.external_id ?? null, pickupCode: row.pickup_code ?? null, from, to, paid: Boolean(row.paid) };
+export function statusChangedPayload(row: DbRow, from: string, to: string, extra: DbRow = {}): DbRow {
+  return { orderId: row.id, externalSource: row.external_source ?? null, externalId: row.external_id ?? null, pickupCode: row.pickup_code ?? null, from, to, paid: Boolean(row.paid), ...extra };
 }
+
+/** Who returns an order's money when it is cancelled: nobody (unpaid), this store, or the sender (paid externally). */
+export type CancelRefund = 'none' | 'store' | 'external';
+
+/** Cancellable before hand-over; the claim and the final move both check it. */
+export const CANCELLABLE_STATUSES = ['SUBMITTED', 'CONFIRMED', 'READY', 'AWAITING_PICKUP'] as const;
+
+/** A cancel claim older than this is taken to be a crashed request and may be taken over. */
+export const CANCEL_CLAIM_STALE_MS = 5 * 60 * 1000;
 
 /** What a pickup lookup matches on; each pattern is null when the typed text cannot be that kind of key. */
 export interface PickupSearch {
@@ -337,7 +363,7 @@ export interface PickupSearch {
 
 /** What the counter records when it takes payment for an order that arrived unpaid. */
 export interface PickupPaymentInput {
-  payments: Array<{ method: string; amount: number; reference?: string }>;
+  payments: Array<{ method: string; amount: number; reference?: string; tenderTypeId?: string; tenderName?: string }>;
   paymentMethod: string;
   amountTendered?: number;
   changeGiven?: number;
@@ -349,4 +375,25 @@ export interface PickupPaymentInput {
 
 export function mapOrderItemModifierRow(r: DbRow): OrderItemModifier {
   return { optionId: r.option_id ?? null, name: r.name, priceDelta: centsToDollars(r.price_delta_cents) };
+}
+
+/** A sign-in identity with the active users rows linked to it, one per org (T-62b). */
+export interface LoginIdentity {
+  id: string;
+  email: string;
+  passwordHash: string;
+  passwordFailedCount: number;
+  /** Epoch milliseconds, or null. */
+  passwordLockedUntil: number | null;
+  mustChangePassword: boolean;
+  sessionVersion: number;
+  memberships: { orgId: string; userId: string }[];
+  /** Linked rows that are not active: only for telling a correct password that the account is off (T-62e). Never grants access. */
+  inactiveMemberships: { orgId: string; userId: string }[];
+}
+
+/** What every authenticated request needs from the identity behind it. */
+export interface IdentityAuthState {
+  sessionVersion: number;
+  mustChangePassword: boolean;
 }

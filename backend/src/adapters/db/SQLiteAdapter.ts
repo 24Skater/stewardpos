@@ -19,7 +19,52 @@ import {
   type NewInvoicePayment,
   type RecordedInvoicePayment,
 } from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planBenefitRestore,
+  planFromRow,
+  sumClaimed,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type BenefitRestoreResult,
+  type BenefitUse,
+  type CreditRefundRoom,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionCard,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
 import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
+import {
+  journalFactsSql,
+  mappingFromRow,
+  syncFromRow,
+  type AccountMapping,
+  type AccountingSync,
+  type AccountingConnection,
+  CONNECTION_COLUMNS,
+  connectionFromRow,
+  type JournalFact,
+  type JournalFactKind,
+} from './accounting';
+import {
+  ORDER_GROUP_SQL,
+  TENDER_GROUP_SQL,
+  TENDER_TYPE_COLUMNS,
+  tenderTypeFromRow,
+  tenderTypePatchColumns,
+  type NewTenderType,
+  type TenderTotal,
+  type TenderType,
+  type TenderTypeDeletion,
+  type TenderTypePatch,
+} from './tenderTypes';
 import {
   PO_ORG_ID,
   assertAction,
@@ -48,6 +93,7 @@ import {
   type Vendor,
 } from './purchaseOrders';
 import Database from 'better-sqlite3';
+import { SqliteIdentities } from './sqliteIdentities';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -86,6 +132,16 @@ import {
   type LoyaltyProgram,
   type LoyaltyProgramInput,
 } from './loyaltyLedger';
+import { DONATION_LINE_ID, lineKind } from './donations';
+import {
+  campaignFromRow,
+  totalsFromRows,
+  CAMPAIGN_NAME_TAKEN,
+  UNKNOWN_CAMPAIGN,
+  type Campaign,
+  type CampaignTotals,
+  type NewCampaign,
+} from './campaigns';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import type {
   DeliveryMark,
@@ -156,7 +212,7 @@ function taxWriteError(error: unknown, action: string): Error {
   return new DatabaseError(`Failed to ${action}`);
 }
 
-const WEBHOOK_SUB_COLS = `id, url, events, active, created_at,
+const WEBHOOK_SUB_COLS = `id, url, events, active, created_at, include_customer_contact,
   (secret_prev_enc IS NOT NULL AND secret_prev_expires_at > ?) AS rotating`;
 
 function toWebhookSubscription(r: DbRow): WebhookSubscription {
@@ -166,6 +222,7 @@ function toWebhookSubscription(r: DbRow): WebhookSubscription {
     events: JSON.parse(r.events),
     active: r.active === 1,
     createdAt: r.created_at,
+    includeCustomerContact: r.include_customer_contact !== 0,
     rotating: r.rotating === 1,
   };
 }
@@ -190,10 +247,15 @@ import {
   mapOrderItemModifierRow,
   mapInboundOrderFields,
   isDuplicateExternalOrder,
+  isDuplicateIdempotencyKey,
   statusChangedPayload,
+  CANCELLABLE_STATUSES,
+  CANCEL_CLAIM_STALE_MS,
+  type CancelRefund,
   type PickupSearch,
   type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
+  DUPLICATE_IDEMPOTENCY_KEY,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -293,6 +355,8 @@ export function mapOrderRow(order: DbRow): DbRow {
     tip: centsToDollars(order.tip_cents ?? 0),
     tipCents: Number(order.tip_cents ?? 0),
     giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
+    donationCents: Number(order.donation_cents ?? 0),
+    campaignId: order.campaign_id ?? null,
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -333,6 +397,7 @@ export function mapOrderItemRow(item: DbRow): DbRow {
     id: item.id,
     orderId: item.order_id,
     productId: item.product_id,
+    kind: lineKind(item.product_id),
     variantId: item.variant_id,
     nameSnapshot: item.name_snapshot,
     size: item.size,
@@ -383,6 +448,8 @@ export function mapPaymentRow(row: DbRow): DbRow {
     reference: row.reference ?? null,
     createdAt: row.created_at,
     registerId: row.register_id ?? null,
+    tenderTypeId: row.tender_type_id ?? null,
+    tenderName: row.tender_name ?? null,
   };
 }
 
@@ -445,6 +512,7 @@ function mapRegister(row: DbRow): DbRow {
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
     allowOpenPrice: Boolean(row.allow_open_price),
+    defaultCampaignId: row.default_campaign_id ?? null,
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -535,6 +603,7 @@ function mapUserPin(row: DbRow): DbRow {
     name: row.name,
     status: row.status,
     orgId: row.org_id ?? DEFAULT_ORG_ID,
+    identityId: row.identity_id ?? null,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : Number(row.pin_set_at),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -653,6 +722,11 @@ export class SQLiteAdapter {
     logger.info('SQLite adapter initialized');
   }
 
+  /** Sign-in identities (T-62b); reached through services/systemDb.ts, as Postgres's are. */
+  identityStore(): SqliteIdentities {
+    return new SqliteIdentities(this.db);
+  }
+
   async testConnection(): Promise<boolean> {
     try {
       this.db.prepare('SELECT 1 as test').get();
@@ -715,6 +789,7 @@ export class SQLiteAdapter {
         // default. See that migration for why nothing is lost by it - every
         // org-scoped query reads through `COALESCE(org_id, <default>)`.
         orgId: user.org_id ?? DEFAULT_ORG_ID,
+        identityId: user.identity_id ?? null,
         // Lockout state (migration 025). Already epoch milliseconds here,
         // where Postgres stores a timestamp and converts on the way out.
         passwordFailedCount: Number(user.password_failed_count ?? 0),
@@ -1074,6 +1149,22 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error enqueueing outbox event:', error);
       throw new DatabaseError('Failed to enqueue event');
+    }
+  }
+
+  /** Whether the subscription behind a delivery gets customer email and phone. Unknown delivery: no. */
+  async getDeliveryContactScope(deliveryId: string): Promise<boolean> {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT s.include_customer_contact FROM webhook_deliveries d
+           JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.id = ?`
+        )
+        .get(deliveryId) as DbRow | undefined;
+      return row ? row.include_customer_contact !== 0 : false;
+    } catch (error) {
+      logger.error('Error reading webhook data scope:', error);
+      throw new DatabaseError('Failed to read webhook data scope');
     }
   }
 
@@ -1527,12 +1618,19 @@ export class SQLiteAdapter {
     return row ? toWebhookSubscription(row) : null;
   }
 
-  async createWebhookSubscription(url: string, secretEnc: string, events: string[]): Promise<WebhookSubscription> {
+  async createWebhookSubscription(
+    url: string,
+    secretEnc: string,
+    events: string[],
+    includeCustomerContact = true
+  ): Promise<WebhookSubscription> {
     try {
       const id = crypto.randomUUID();
       this.db
-        .prepare('INSERT INTO webhook_subscriptions (id, url, secret_enc, events, created_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, url, secretEnc, JSON.stringify(events), Date.now());
+        .prepare(
+          'INSERT INTO webhook_subscriptions (id, url, secret_enc, events, created_at, include_customer_contact) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .run(id, url, secretEnc, JSON.stringify(events), Date.now(), includeCustomerContact ? 1 : 0);
       return this.getWebhookSubscription(id) as WebhookSubscription;
     } catch (error) {
       logger.error('Error creating webhook subscription:', error);
@@ -1542,19 +1640,21 @@ export class SQLiteAdapter {
 
   async updateWebhookSubscription(
     id: string,
-    patch: { url?: string; events?: string[]; active?: boolean }
+    patch: { url?: string; events?: string[]; active?: boolean; includeCustomerContact?: boolean }
   ): Promise<WebhookSubscription | null> {
     try {
       this.db
         .prepare(
           `UPDATE webhook_subscriptions
-           SET url = COALESCE(?, url), events = COALESCE(?, events), active = COALESCE(?, active)
+           SET url = COALESCE(?, url), events = COALESCE(?, events), active = COALESCE(?, active),
+               include_customer_contact = COALESCE(?, include_customer_contact)
            WHERE id = ?`
         )
         .run(
           patch.url ?? null,
           patch.events ? JSON.stringify(patch.events) : null,
           patch.active === undefined ? null : patch.active ? 1 : 0,
+          patch.includeCustomerContact === undefined ? null : patch.includeCustomerContact ? 1 : 0,
           id
         );
       return this.getWebhookSubscription(id);
@@ -1675,6 +1775,15 @@ export class SQLiteAdapter {
           }
         }
 
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          this.spendMembershipCreditTx({
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
         if (payment.method === 'gift_card') {
           // Locks the card and re-reads its balance inside this transaction; a shortfall throws
           // and the whole sale (order, stock, ledger) rolls back. `reference` is the card id.
@@ -1691,8 +1800,8 @@ export class SQLiteAdapter {
         const paymentId = crypto.randomUUID();
         this.db
           .prepare(
-            `INSERT INTO payments (id, order_id, method, amount_cents, reference, created_at, register_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO payments (id, order_id, method, amount_cents, reference, created_at, register_id, tender_type_id, tender_name)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .run(
             paymentId,
@@ -1701,7 +1810,9 @@ export class SQLiteAdapter {
             toCents(Number(payment.amount)),
             payment.reference ?? null,
             now,
-            ctx.registerId ?? null
+            ctx.registerId ?? null,
+            payment.tenderTypeId ?? null,
+            payment.tenderName ?? null
           );
 
         payments.push(
@@ -1715,12 +1826,13 @@ export class SQLiteAdapter {
   async createOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
     // Built lazily (inside the caller's try) so a closed connection surfaces as DatabaseError.
     const transaction = () => this.db.transaction(() => {
+      const campaign = order.campaignId ? this.campaignTag(String(order.campaignId)) : null;
       // Insert order
       const now = Date.now();
       const orderResult = this.db
         .prepare(
-          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (created_at, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, org_id, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents, campaign_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, '00000000-0000-0000-0000-000000000001'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           now,
@@ -1754,7 +1866,12 @@ export class SQLiteAdapter {
           order.pickupCode ?? null,
           order.paid === false ? 0 : 1,
           order.externalPaidCents ?? null,
-          order.priceMismatch === true ? 1 : 0
+          order.priceMismatch === true ? 1 : 0,
+          order.idempotencyKey ?? null,
+          order.offlineCreatedAt ?? null,
+          order.offlinePriceDiffCents ?? null,
+          Number(order.donationCents || 0),
+          order.campaignId ?? null
         );
 
       const createdOrder = this.db
@@ -1804,7 +1921,7 @@ export class SQLiteAdapter {
           items.push({ ...mapOrderItemRow(createdItem), modifiers: itemModifiers });
 
           // Update variant stock if variantId is provided (a gift card line has no stock)
-          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID) {
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID && item.productId !== DONATION_LINE_ID) {
             // Conditional for the same reason as the Postgres adapter: clamping
             // at zero reported success on an oversell instead of failing.
             const stockResult = this.db
@@ -1855,6 +1972,13 @@ export class SQLiteAdapter {
         });
       }
 
+      const membershipUse = (order.membershipUse as BenefitUse[] | undefined) ?? [];
+      for (const use of membershipUse) this.recordBenefitUseTx(use);
+      // Kept on the order so a return knows which units were free.
+      if (membershipUse.length > 0) {
+        this.db.prepare('UPDATE orders SET membership_use = ? WHERE id = ?').run(JSON.stringify(membershipUse), createdOrder.id);
+      }
+
       // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
       const giftCardsIssued = ((order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []).map((sale) => {
         const card = this.issueGiftCardTx({ ...sale, orderId: createdOrder.id });
@@ -1867,6 +1991,7 @@ export class SQLiteAdapter {
         payments,
         giftCardsRedeemed,
         giftCardsIssued,
+        campaign,
       };
       this.insertOutboxEvent('order.created', withOrderCreatedData(created));
       return created;
@@ -1879,10 +2004,26 @@ export class SQLiteAdapter {
       if (isDuplicateExternalOrder(error)) {
         throw new ConflictError('That external order was already received', DUPLICATE_EXTERNAL_ORDER);
       }
+      if (isDuplicateIdempotencyKey(error)) {
+        throw new ConflictError('That sale was already received', DUPLICATE_IDEMPOTENCY_KEY);
+      }
       if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
+    }
+  }
+
+  /** The order a till already created under this idempotency key, or null (the unique index makes it at most one). */
+  async getOrderByIdempotencyKey(orgId: string, key: string): Promise<any | null> {
+    try {
+      const row = this.db
+        .prepare('SELECT id FROM orders WHERE org_id = ? AND idempotency_key = ?')
+        .get(orgId, key) as { id: string } | undefined;
+      return row ? await this.getOrderById(row.id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by idempotency key:', error);
+      throw new DatabaseError('Failed to get order by idempotency key');
     }
   }
 
@@ -1933,6 +2074,58 @@ export class SQLiteAdapter {
     }
   }
 
+  /** Takes the one cancel claim on a not-yet-handed-over order; false when another request holds a fresh claim or the order is not cancellable. */
+  async claimPickupCancel(id: string, now: number): Promise<boolean> {
+    try {
+      const marks = CANCELLABLE_STATUSES.map(() => '?').join(', ');
+      const claimed = this.db
+        .prepare(
+          `UPDATE orders SET cancel_claimed_at = ?
+           WHERE id = ? AND fulfillment_status IN (${marks}) AND (cancel_claimed_at IS NULL OR cancel_claimed_at < ?)`
+        )
+        .run(now, id, ...CANCELLABLE_STATUSES, now - CANCEL_CLAIM_STALE_MS);
+      return claimed.changes === 1;
+    } catch (error) {
+      logger.error('Error claiming pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
+  /** Gives the claim back after a refund failed, so the cancel can be retried straight away. */
+  async releasePickupCancel(id: string): Promise<void> {
+    try {
+      this.db.prepare("UPDATE orders SET cancel_claimed_at = NULL WHERE id = ? AND fulfillment_status != 'CANCELED'").run(id);
+    } catch (error) {
+      logger.error('Error releasing pickup cancel:', error);
+      throw new DatabaseError('Failed to release the cancel claim');
+    }
+  }
+
+  /** Under the claim: marks the order CANCELED, puts its stock back and queues order.status_changed saying who refunds, atomically. */
+  async completePickupCancel(id: string, refund: CancelRefund): Promise<void> {
+    try {
+      this.db.transaction(() => {
+        const before = this.db.prepare('SELECT * FROM orders WHERE id = ? AND cancel_claimed_at IS NOT NULL').get(id) as DbRow | undefined;
+        const from = String(before?.fulfillment_status);
+        if (!before || !(CANCELLABLE_STATUSES as readonly string[]).includes(from)) {
+          throw new ConflictError('This order can no longer be cancelled');
+        }
+        this.db.prepare("UPDATE orders SET fulfillment_status = 'CANCELED' WHERE id = ?").run(id);
+        const items = this.db.prepare('SELECT product_id, variant_id, quantity FROM order_items WHERE order_id = ?').all(id) as DbRow[];
+        for (const item of items) {
+          if (item.variant_id && item.product_id !== GIFT_CARD_LINE_ID) {
+            this.db.prepare('UPDATE product_variants SET stock = stock + ? WHERE id = ?').run(item.quantity, item.variant_id);
+          }
+        }
+        this.insertOutboxEvent('order.status_changed', statusChangedPayload(before, from, 'CANCELED', { refund }));
+      })();
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      logger.error('Error completing pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
   /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
   async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
     try {
@@ -1941,7 +2134,7 @@ export class SQLiteAdapter {
           .prepare(
             `UPDATE orders SET paid = 1, payment_method = ?, amount_tendered_cents = ?, change_given_cents = ?,
                     register_id = ?, cashier_user_id = ?, drawer_session_id = ?
-             WHERE id = ? AND paid = 0 AND fulfillment_status IS NOT NULL`
+             WHERE id = ? AND paid = 0 AND fulfillment_status IS NOT NULL AND cancel_claimed_at IS NULL`
           )
           .run(
             input.paymentMethod,
@@ -2834,7 +3027,12 @@ export class SQLiteAdapter {
   }
 
   async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
-    return this.giftCardTransaction('create invoice', () => {
+    return this.giftCardTransaction('create invoice', () => this.createInvoiceSync(input));
+  }
+
+  /** The body of createInvoice for a caller already inside a transaction, so a renewal can bill atomically. */
+  private createInvoiceSync(input: NewInvoice): CreatedInvoice {
+    {
       const { source } = input;
       let customerId: string | null;
       let notes = input.notes;
@@ -2913,7 +3111,7 @@ export class SQLiteAdapter {
         this.insertOutboxEvent('quote.accepted', { id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents });
       }
       return { invoice: this.loadInvoiceDetail(invoice), quoteAccepted };
-    });
+    }
   }
 
   async getInvoice(id: string): Promise<InvoiceDetail | null> {
@@ -2953,12 +3151,12 @@ export class SQLiteAdapter {
       const inserted = this.db
         .prepare(
           `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id,
-                                         drawer_session_id, recorded_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+                                         drawer_session_id, recorded_by, created_at, tender_type_id, tender_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
         )
         .get(
           INVOICE_ORG_ID, input.invoiceId, input.method, input.amountCents, input.reference, input.registerId,
-          input.drawerSessionId, input.actorId, input.nowMs
+          input.drawerSessionId, input.actorId, input.nowMs, input.tenderTypeId ?? null, input.tenderName ?? null
         ) as DbRow;
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3029,6 +3227,530 @@ export class SQLiteAdapter {
     }
   }
 
+  // ===== Accounting =====
+
+  async getJournalFacts(fromMs: number, toMs: number): Promise<JournalFact[]> {
+    try {
+      const sql = journalFactsSql({
+        ts: (col) => col,
+        within: (col) => `${col} >= @from AND ${col} < @to`,
+      });
+      return (this.db.prepare(sql).all({ from: fromMs, to: toMs }) as DbRow[]).map((row) => ({
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents), campaign: String(row.campaign ?? ''),
+      }));
+    } catch (error) {
+      logger.error('Error reading journal facts:', error);
+      throw new DatabaseError('Failed to read journal facts');
+    }
+  }
+
+  async listAccountMappings(): Promise<AccountMapping[]> {
+    try {
+      return (
+        this.db.prepare('SELECT id, source_kind, source_id, account_ref FROM account_mappings ORDER BY source_kind, source_id').all() as DbRow[]
+      ).map(mappingFromRow);
+    } catch (error) {
+      logger.error('Error listing account mappings:', error);
+      throw new DatabaseError('Failed to list account mappings');
+    }
+  }
+
+  async setAccountMapping(sourceKind: string, sourceId: string | null, accountRef: string): Promise<AccountMapping> {
+    try {
+      const updated = this.db
+        .prepare('UPDATE account_mappings SET account_ref = ? WHERE source_kind = ? AND source_id IS ? RETURNING id, source_kind, source_id, account_ref')
+        .get(accountRef, sourceKind, sourceId) as DbRow | undefined;
+      if (updated) return mappingFromRow(updated);
+      const r = this.db
+        .prepare('INSERT INTO account_mappings (source_kind, source_id, account_ref) VALUES (?, ?, ?) RETURNING id, source_kind, source_id, account_ref')
+        .get(sourceKind, sourceId, accountRef) as DbRow;
+      return mappingFromRow(r);
+    } catch (error) {
+      logger.error('Error saving account mapping:', error);
+      throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  // ===== Tender types (T-68) =====
+
+  async listTenderTypes(): Promise<TenderType[]> {
+    try {
+      return (this.db.prepare(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types ORDER BY sort_order, lower(name)`).all() as DbRow[]).map(tenderTypeFromRow);
+    } catch (error) {
+      logger.error('Error listing tender types:', error);
+      throw new DatabaseError('Failed to list tender types');
+    }
+  }
+
+  async getTenderType(id: string): Promise<TenderType | null> {
+    try {
+      const row = this.db.prepare(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types WHERE id = ?`).get(id) as DbRow | undefined;
+      return row ? tenderTypeFromRow(row) : null;
+    } catch (error) {
+      logger.error('Error reading tender type:', error);
+      throw new DatabaseError('Failed to read tender type');
+    }
+  }
+
+  async createTenderType(input: NewTenderType): Promise<TenderType> {
+    try {
+      const row = this.db
+        .prepare(
+          `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label, cashier_note)
+           VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), ?, ?, ?)
+           RETURNING ${TENDER_TYPE_COLUMNS}`
+        )
+        .get(input.name, input.enabled ? 1 : 0, input.referenceMode, input.referenceLabel, input.cashierNote ?? null) as DbRow;
+      return tenderTypeFromRow(row);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error creating tender type:', error);
+      throw new DatabaseError('Failed to create tender type');
+    }
+  }
+
+  async updateTenderType(id: string, patch: TenderTypePatch): Promise<TenderType | null> {
+    const sets = tenderTypePatchColumns(patch);
+    if (sets.length === 0) return this.getTenderType(id);
+    try {
+      const row = this.db
+        .prepare(`UPDATE tender_types SET ${sets.map(([column]) => `${column} = ?`).join(', ')} WHERE id = ? RETURNING ${TENDER_TYPE_COLUMNS}`)
+        .get(...sets.map(([, value]) => (typeof value === 'boolean' ? (value ? 1 : 0) : value)), id) as DbRow | undefined;
+      return row ? tenderTypeFromRow(row) : null;
+    } catch (error) {
+      if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error updating tender type:', error);
+      throw new DatabaseError('Failed to update tender type');
+    }
+  }
+
+  async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
+    try {
+      const deleted = this.db
+        .prepare('DELETE FROM tender_types WHERE id = ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = tender_types.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = tender_types.id)')
+        .run(id);
+      if (deleted.changes > 0) return 'deleted';
+      return (await this.getTenderType(id)) ? 'in_use' : 'missing';
+    } catch (error) {
+      logger.error('Error deleting tender type:', error);
+      throw new DatabaseError('Failed to delete tender type');
+    }
+  }
+
+  /** What a drawer session took, by tender (register sales since it opened, plus invoice payments taken on it); a custom tender by the name it was rung under. */
+  async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT MAX(glabel) AS name, COUNT(*) AS count, SUM(cents) AS cents
+           FROM (
+             SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+             FROM cash_drawer_sessions s
+             JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                            AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+             WHERE s.id = ?
+             UNION ALL
+             SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+             FROM invoice_payments p
+             WHERE p.drawer_session_id = ?
+           )
+           GROUP BY gkey ORDER BY 3 DESC, 1`
+        )
+        .all(sessionId, sessionId) as DbRow[];
+      return rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
+    } catch (error) {
+      logger.error('Error reading drawer tender totals:', error);
+      throw new DatabaseError('Failed to read drawer tender totals');
+    }
+  }
+
+  async deleteAccountMapping(id: string): Promise<boolean> {
+    try {
+      return this.db.prepare('DELETE FROM account_mappings WHERE id = ?').run(id).changes > 0;
+    } catch (error) {
+      logger.error('Error deleting account mapping:', error);
+      throw new DatabaseError('Failed to delete account mapping');
+    }
+  }
+
+  async recordAccountingSync(input: AccountingSync): Promise<void> {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO accounting_sync_log (provider, business_date, status, external_ref, error) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (org_id, provider, business_date)
+           DO UPDATE SET status = excluded.status, external_ref = excluded.external_ref, error = excluded.error`
+        )
+        .run(input.provider, input.businessDate, input.status, input.externalRef, input.error);
+    } catch (error) {
+      logger.error('Error recording accounting sync:', error);
+      throw new DatabaseError('Failed to record accounting sync');
+    }
+  }
+
+  async listAccountingSyncs(provider: string): Promise<AccountingSync[]> {
+    try {
+      return (
+        this.db
+          .prepare('SELECT provider, business_date, status, external_ref, error FROM accounting_sync_log WHERE provider = ? ORDER BY business_date')
+          .all(provider) as DbRow[]
+      ).map(syncFromRow);
+    } catch (error) {
+      logger.error('Error listing accounting syncs:', error);
+      throw new DatabaseError('Failed to list accounting syncs');
+    }
+  }
+
+  async getAccountingConnection(provider: string): Promise<AccountingConnection | null> {
+    try {
+      const r = this.db.prepare(`SELECT ${CONNECTION_COLUMNS} FROM accounting_connections WHERE provider = ?`).get(provider) as DbRow | undefined;
+      return r ? connectionFromRow(r) : null;
+    } catch (error) {
+      logger.error('Error reading accounting connection:', error);
+      throw new DatabaseError('Failed to read accounting connection');
+    }
+  }
+
+  async saveAccountingConnection(c: AccountingConnection): Promise<void> {
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO accounting_connections (${CONNECTION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (org_id, provider) DO UPDATE SET credentials = excluded.credentials, realm_id = excluded.realm_id,
+             environment = excluded.environment, connect_nonce = excluded.connect_nonce,
+             connect_expires_at = excluded.connect_expires_at, connected_at = excluded.connected_at`
+        )
+        .run(c.provider, c.credentials, c.realmId, c.environment, c.connectNonce, c.connectExpiresAt, c.connectedAt);
+    } catch (error) {
+      logger.error('Error saving accounting connection:', error);
+      throw new DatabaseError('Failed to save accounting connection');
+    }
+  }
+
+  /** Spends the OAuth nonce: true for exactly one caller, and only before it expires. */
+  async consumeConnectNonce(provider: string, nonce: string, nowMs: number): Promise<boolean> {
+    try {
+      return (
+        this.db
+          .prepare('UPDATE accounting_connections SET connect_nonce = NULL WHERE provider = ? AND connect_nonce = ? AND connect_expires_at > ?')
+          .run(provider, nonce, nowMs).changes > 0
+      );
+    } catch (error) {
+      logger.error('Error spending accounting connect nonce:', error);
+      throw new DatabaseError('Failed to spend accounting connect nonce');
+    }
+  }
+
+  async deleteAccountingConnection(provider: string): Promise<void> {
+    try {
+      this.db.prepare('DELETE FROM accounting_connections WHERE provider = ?').run(provider);
+    } catch (error) {
+      logger.error('Error deleting accounting connection:', error);
+      throw new DatabaseError('Failed to delete accounting connection');
+    }
+  }
+
+  // ===== Memberships =====
+  // Same contract as the Postgres adapter; BEGIN IMMEDIATE holds the write lock from the first read.
+
+  private toPlan(id: string): MembershipPlan | null {
+    const r = this.db.prepare(`${PLAN_SELECT} WHERE id = ?`).get(id) as DbRow | undefined;
+    return r ? planFromRow(r) : null;
+  }
+
+  private toSubscription(id: string): Subscription | null {
+    const r = this.db.prepare(`${SUBSCRIPTION_SELECT} WHERE s.id = ?`).get(id) as DbRow | undefined;
+    return r ? subscriptionFromRow(r) : null;
+  }
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      return (this.db.prepare(`${PLAN_SELECT} ORDER BY name, id`).all() as DbRow[]).map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      return this.toPlan(id);
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO membership_plans (name, price_cents, "interval", benefits, active) VALUES (?, ?, ?, ?, ?) RETURNING id')
+        .get(input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active ? 1 : 0) as DbRow;
+      return this.toPlan(r.id) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const changed = this.db
+        .prepare(
+          `UPDATE membership_plans SET name = COALESCE(?, name), price_cents = COALESCE(?, price_cents),
+             "interval" = COALESCE(?, "interval"), benefits = COALESCE(?, benefits), active = COALESCE(?, active)
+           WHERE id = ?`
+        )
+        .run(
+          patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+          patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active === undefined ? null : patch.active ? 1 : 0, id
+        ).changes;
+      return changed > 0 ? this.toPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = this.db
+        .prepare('INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at) VALUES (?, ?, ?, ?) RETURNING id')
+        .get(input.customerId, input.planId, input.startDate, input.startDate) as DbRow;
+      return this.toSubscription(r.id) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return this.toSubscription(id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) { where.push('s.customer_id = ?'); params.push(filter.customerId); }
+      if (filter.status) { where.push('s.status = ?'); params.push(filter.status); }
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = this.db.prepare(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`).all(...params) as DbRow[];
+      return rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.giftCardTransaction('change subscription status', () => {
+      const marks = change.from.map(() => '?').join(', ');
+      const changed = this.db
+        .prepare(`UPDATE subscriptions SET status = ?, next_renewal_at = COALESCE(?, next_renewal_at) WHERE id = ? AND status IN (${marks})`)
+        .run(change.to, change.nextRenewalAt ?? null, id, ...change.from).changes;
+      if (changed === 0) return null;
+      const sub = this.toSubscription(id) as Subscription;
+      if (change.event) this.insertOutboxEvent(change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.giftCardTransaction('renew subscription', () => {
+      const due = this.db
+        .prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active' AND next_renewal_at = ?")
+        .get(input.subscriptionId, input.periodStart);
+      if (!due) return null;
+      const renewal = this.db
+        .prepare(
+          `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES (?, ?)
+           ON CONFLICT (org_id, subscription_id, period_start) DO NOTHING RETURNING id`
+        )
+        .get(input.subscriptionId, input.periodStart) as DbRow | undefined;
+      if (!renewal) return null;
+      const { invoice } = this.createInvoiceSync(input.invoice);
+      this.db.prepare('UPDATE subscription_renewals SET invoice_id = ? WHERE id = ?').run(invoice.id, renewal.id);
+      this.db
+        .prepare('UPDATE subscriptions SET current_period_start = ?, next_renewal_at = ? WHERE id = ?')
+        .run(input.periodStart, input.nextRenewalAt, input.subscriptionId);
+      const subscription = this.toSubscription(input.subscriptionId) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        this.db
+          .prepare(
+            `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+             VALUES (?, 'grant', ?, ?) ON CONFLICT DO NOTHING`
+          )
+          .run(input.subscriptionId, credit, input.periodStart);
+      }
+      this.insertOutboxEvent('subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = this.db
+        .prepare(
+          `UPDATE subscriptions SET stripe_customer_ref = ?, card_token_ref = ?,
+             payment_mode = CASE WHEN ? IS NULL THEN 'manual' ELSE 'card' END
+           WHERE id = ? AND status <> 'cancelled'`
+        )
+        .run(card.customerRef, card.paymentMethodRef, card.paymentMethodRef, id);
+      return r.changes > 0 ? this.toSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      return this.db.prepare('UPDATE subscriptions SET last_reminder = ? WHERE id = ? AND last_reminder IS NOT ?').run(key, id, key).changes > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
+    }
+  }
+
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const rows = this.db
+        .prepare('SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = ? AND period_start = ?')
+        .all(subscriptionId, periodStart) as DbRow[];
+      return rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+        .get(subscriptionId) as DbRow;
+      return Number(row.cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /** Runs on the order's transaction; SQLite has one writer, so the check and the write cannot interleave. */
+  private recordBenefitUseTx(use: BenefitUse): void {
+    const full = new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    if (use.qty > use.limit) throw full;
+    const r = this.db
+      .prepare(
+        `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty) VALUES (?, ?, ?, ?)
+         ON CONFLICT (org_id, subscription_id, period_start, product_id)
+         DO UPDATE SET qty = qty + excluded.qty WHERE qty + excluded.qty <= ?`
+      )
+      .run(use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit);
+    if (r.changes === 0) throw full;
+  }
+
+  private spendMembershipCreditTx(input: { subscriptionId: string; amountCents: number; orderId: string }): void {
+    const active = this.db.prepare("SELECT id FROM subscriptions WHERE id = ? AND status = 'active'").get(input.subscriptionId);
+    if (!active) throw new ValidationError('That membership is not active');
+    const balance = this.db
+      .prepare('SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE subscription_id = ?')
+      .get(input.subscriptionId) as DbRow;
+    if (Number(balance.cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    this.db
+      .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id) VALUES (?, 'spend', ?, ?)")
+      .run(input.subscriptionId, -input.amountCents, input.orderId);
+  }
+
+  async getMembershipCreditRefundRoom(orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
+    try {
+      return this.creditRefundRoom(orderId, excludeReturnId);
+    } catch (error) {
+      logger.error('Error reading membership credit refund room:', error);
+      throw new DatabaseError('Failed to read membership credit refund room');
+    }
+  }
+
+  private creditRefundRoom(orderId: string, excludeReturnId?: string): CreditRefundRoom | null {
+    const paid = this.db
+      .prepare("SELECT reference, SUM(amount_cents) AS cents FROM payments WHERE order_id = ? AND method = 'membership_credit' GROUP BY reference")
+      .get(orderId) as DbRow | undefined;
+    if (!paid) return null;
+    const refunded = this.db
+      .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM membership_credit_ledger WHERE order_id = ? AND kind = 'refund' AND return_id IS NOT ?")
+      .get(orderId, excludeReturnId ?? null) as DbRow;
+    return { subscriptionId: String(paid.reference), paidCents: Number(paid.cents), refundedCents: Number(refunded.cents) };
+  }
+
+  /** Same contract as the Postgres adapter: once per return, in one transaction. */
+  async restoreMembershipBenefitsForReturn(returnId: string, creditCents: number): Promise<BenefitRestoreResult> {
+    try {
+      return this.db.transaction((): BenefitRestoreResult => {
+        const result: BenefitRestoreResult = { restoredUnits: 0, creditCents: 0 };
+        const claim = this.db
+          .prepare("UPDATE returns SET benefits_restored = '[]' WHERE id = ? AND benefits_restored IS NULL RETURNING original_order_id")
+          .get(returnId) as DbRow | undefined;
+        if (!claim) return result;
+        const orderId = String(claim.original_order_id);
+
+        const order = this.db.prepare('SELECT membership_use FROM orders WHERE id = ?').get(orderId) as DbRow | undefined;
+        const uses = (order?.membership_use ? JSON.parse(String(order.membership_use)) : []) as BenefitUse[];
+        if (uses.length > 0) {
+          const returned = this.db
+            .prepare('SELECT product_id, SUM(return_quantity) AS qty FROM return_items WHERE return_id = ? GROUP BY product_id')
+            .all(returnId) as DbRow[];
+          const prior = this.db
+            .prepare('SELECT benefits_restored FROM returns WHERE original_order_id = ? AND id <> ? AND benefits_restored IS NOT NULL')
+            .all(orderId, returnId) as DbRow[];
+          const plan = planBenefitRestore(
+            uses,
+            new Map(returned.map((r) => [String(r.product_id), Number(r.qty)])),
+            sumClaimed(prior.map((r) => JSON.parse(String(r.benefits_restored))))
+          );
+          this.db.prepare('UPDATE returns SET benefits_restored = ? WHERE id = ?').run(JSON.stringify(plan), returnId);
+          for (const use of plan) {
+            const sub = this.db.prepare('SELECT CAST(current_period_start AS TEXT) AS period FROM subscriptions WHERE id = ?').get(use.subscriptionId) as DbRow | undefined;
+            if (sub?.period !== use.periodStart) continue; // an old period is not reopened
+            this.db
+              .prepare('UPDATE membership_benefit_usage SET qty = MAX(qty - ?, 0) WHERE subscription_id = ? AND period_start = ? AND product_id = ?')
+              .run(use.qty, use.subscriptionId, use.periodStart, use.productId);
+            result.restoredUnits += use.qty;
+          }
+        }
+
+        if (creditCents > 0) {
+          const room = this.creditRefundRoom(orderId);
+          const cents = room ? Math.min(creditCents, room.paidCents - room.refundedCents) : 0;
+          if (room && cents > 0) {
+            this.db
+              .prepare("INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id, return_id) VALUES (?, 'refund', ?, ?, ?)")
+              .run(room.subscriptionId, cents, orderId, returnId);
+            result.creditCents = cents;
+          }
+        }
+        return result;
+      })();
+    } catch (error) {
+      logger.error('Error restoring membership benefits:', error);
+      throw new DatabaseError('Failed to restore membership benefits');
+    }
+  }
+
   // ===== Vendors, purchase orders and receiving =====
   // Same contract as the Postgres adapter. Writes run in a BEGIN IMMEDIATE transaction, so the
   // counter bump, the qty_received read and the stock add cannot interleave with another writer.
@@ -3062,6 +3784,139 @@ export class SQLiteAdapter {
           crypto.randomUUID(), PO_ORG_ID, poId, position + 1, line.productId, variantId, line.qtyOrdered,
           line.unitCostCents, line.externalSource ?? null, line.externalId ?? null
         );
+    }
+  }
+
+  // ===== Campaigns (T-70) =====
+  // Same contract as the Postgres adapter. This database holds one org, so there is no cross-org case.
+
+  /** `{ id, name }` of a campaign, or the unknown-campaign error. */
+  private campaignTag(id: string): { id: string; name: string } {
+    const r = this.db.prepare('SELECT id, name FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+    if (!r) throw new ValidationError(UNKNOWN_CAMPAIGN);
+    return { id: String(r.id), name: String(r.name) };
+  }
+
+  async createCampaign(input: NewCampaign): Promise<Campaign> {
+    return this.giftCardTransaction('create campaign', () => {
+      try {
+        const r = this.db
+          .prepare(
+            `INSERT INTO campaigns (id, name, starts_on, ends_on, goal_cents, active, external_source, external_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+          )
+          .get(
+            crypto.randomUUID(), input.name, input.startsOn ?? null, input.endsOn ?? null, input.goalCents ?? null,
+            (input.active ?? true) ? 1 : 0, input.externalSource ?? null, input.externalId ?? null, Date.now()
+          ) as DbRow;
+        return campaignFromRow(r);
+      } catch (error) {
+        if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async updateCampaign(id: string, patch: Partial<NewCampaign>): Promise<Campaign | null> {
+    return this.giftCardTransaction('update campaign', () => {
+      const current = this.db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+      if (!current) return null;
+      const m = { ...campaignFromRow(current), ...patch };
+      try {
+        const r = this.db
+          .prepare(
+            `UPDATE campaigns SET name = ?, starts_on = ?, ends_on = ?, goal_cents = ?, active = ?, external_source = ?, external_id = ?
+             WHERE id = ? RETURNING *`
+          )
+          .get(m.name, m.startsOn ?? null, m.endsOn ?? null, m.goalCents ?? null, m.active ? 1 : 0, m.externalSource ?? null, m.externalId ?? null, id) as DbRow;
+        return campaignFromRow(r);
+      } catch (error) {
+        if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async getCampaign(id: string): Promise<Campaign | null> {
+    try {
+      const r = this.db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id) as DbRow | undefined;
+      return r ? campaignFromRow(r) : null;
+    } catch (error) {
+      logger.error('Error reading campaign:', error);
+      throw new DatabaseError('Failed to read campaign');
+    }
+  }
+
+  async listCampaigns(): Promise<Campaign[]> {
+    try {
+      const rows = this.db.prepare('SELECT * FROM campaigns ORDER BY active DESC, lower(name), id').all() as DbRow[];
+      return rows.map(campaignFromRow);
+    } catch (error) {
+      logger.error('Error listing campaigns:', error);
+      throw new DatabaseError('Failed to list campaigns');
+    }
+  }
+
+  /** 'has_sales' when any order carries the campaign: such a campaign can only be deactivated. */
+  async deleteCampaign(id: string): Promise<'deleted' | 'not_found' | 'has_sales'> {
+    return this.giftCardTransaction('delete campaign', () => {
+      if (!this.db.prepare('SELECT 1 FROM campaigns WHERE id = ?').get(id)) return 'not_found';
+      if (this.db.prepare('SELECT 1 FROM orders WHERE campaign_id = ? LIMIT 1').get(id)) return 'has_sales';
+      this.db.prepare('DELETE FROM campaigns WHERE id = ?').run(id);
+      return 'deleted';
+    });
+  }
+
+  /** Sets the campaign of an order after the sale; returns the old and new tag, or null when there is no such order. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<{ before: string | null; after: string | null } | null> {
+    return this.giftCardTransaction('retag order', () => {
+      if (campaignId) this.campaignTag(campaignId);
+      const old = this.db.prepare('SELECT campaign_id FROM orders WHERE id = ?').get(orderId) as DbRow | undefined;
+      if (!old) return null;
+      this.db.prepare('UPDATE orders SET campaign_id = ? WHERE id = ?').run(campaignId, orderId);
+      return { before: old.campaign_id ?? null, after: campaignId };
+    });
+  }
+
+  /** Per-campaign cents for orders placed in `range` and refunds raised in it; no range means all time. */
+  async getCampaignTotals(range: ReportRange | null, campaignId?: string): Promise<CampaignTotals[]> {
+    try {
+      const where = (col: string, idCol: string, params: unknown[]): string => {
+        const parts: string[] = [`${idCol} IS NOT NULL`];
+        if (range) {
+          parts.push(`${col} >= ?`, `${col} <= ?`);
+          params.push(range.from, range.to);
+        }
+        if (campaignId) {
+          parts.push(`${idCol} = ?`);
+          params.push(campaignId);
+        }
+        return parts.join(' AND ');
+      };
+      const orderParams: unknown[] = [];
+      const orders = this.db
+        .prepare(
+          `SELECT campaign_id, COUNT(*) AS order_count,
+                  COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) AS gross,
+                  COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) AS net,
+                  COALESCE(SUM(donation_cents), 0) AS donations
+             FROM orders WHERE ${where('created_at', 'campaign_id', orderParams)} GROUP BY campaign_id`
+        )
+        .all(...orderParams) as DbRow[];
+      const refundParams: unknown[] = [];
+      const refunds = this.db
+        .prepare(
+          `SELECT o.campaign_id, COALESCE(SUM(r.total_cents), 0) AS refunded,
+                  COALESCE(SUM((SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri
+                                 WHERE ri.return_id = r.id AND ri.product_id = '${DONATION_LINE_ID}')), 0) AS donation_refunded
+             FROM returns r JOIN orders o ON o.id = r.original_order_id
+            WHERE r.status = 'completed' AND ${where('r.created_at', 'o.campaign_id', refundParams)} GROUP BY o.campaign_id`
+        )
+        .all(...refundParams) as DbRow[];
+      return totalsFromRows(orders, refunds);
+    } catch (error) {
+      logger.error('Error getting campaign totals:', error);
+      throw new DatabaseError('Failed to get campaign totals');
     }
   }
 
@@ -3435,6 +4290,7 @@ export class SQLiteAdapter {
           email: u.email,
           name: u.name,
           status: u.status,
+          identityId: u.identity_id ?? null,
           roleIds: roleIds.map((r: Record<string, unknown>) => r.role_id as string),
           roles,
           pinSetAt: u.pin_set_at == null ? null : Number(u.pin_set_at),
@@ -5052,8 +5908,8 @@ export class SQLiteAdapter {
   async createMessageLog(entry: MessageLogEntry): Promise<void> {
     try {
       this.db.prepare(
-        `INSERT INTO message_log (id, channel, template, recipient, status, provider_message_id, error, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO message_log (id, channel, template, recipient, status, provider_message_id, error, created_at, via)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         crypto.randomUUID(),
         entry.channel,
@@ -5062,11 +5918,24 @@ export class SQLiteAdapter {
         entry.status,
         entry.providerMessageId ?? null,
         entry.error ?? null,
-        Date.now()
+        Date.now(),
+        entry.via ?? null
       );
     } catch (error) {
       logger.error('Error writing message log:', error);
       throw new DatabaseError('Failed to write message log');
+    }
+  }
+
+  async countPlatformMessagesSince(channel: 'email' | 'sms', since: Date): Promise<number> {
+    try {
+      const row = this.db
+        .prepare(`SELECT COUNT(*) AS n FROM message_log WHERE channel = ? AND via = 'platform' AND status = 'sent' AND created_at >= ?`)
+        .get(channel, since.getTime()) as { n: number };
+      return row.n;
+    } catch (error) {
+      logger.error('Error counting platform messages:', error);
+      throw new DatabaseError('Failed to count platform messages');
     }
   }
 
@@ -5243,6 +6112,11 @@ export class SQLiteAdapter {
       } else if (filters.source) {
         query += ' AND o.external_source = ?';
         params.push(filters.source);
+      }
+
+      if (filters.campaignId) {
+        query += ' AND o.campaign_id = ?';
+        params.push(filters.campaignId);
       }
 
       query += ' ORDER BY o.created_at DESC';
@@ -5915,7 +6789,8 @@ export class SQLiteAdapter {
   private registerFilterSQL(
     filter: RegisterFilter | undefined,
     registerCol: string,
-    cashierCol?: string
+    cashierCol?: string,
+    orderIdCol?: string
   ): { clause: string; params: unknown[] } {
     const parts: string[] = [];
     const params: unknown[] = [];
@@ -5936,6 +6811,11 @@ export class SQLiteAdapter {
       parts.push(`${cashierCol} IN (${filter.cashierUserIds.map(() => '?').join(',')})`);
       params.push(...filter.cashierUserIds);
     }
+    // A refund follows the campaign of the sale it came from.
+    if (orderIdCol && filter?.campaignId) {
+      parts.push(`${orderIdCol} IN (SELECT id FROM orders WHERE campaign_id = ?)`);
+      params.push(filter.campaignId);
+    }
 
     return { clause: parts.length ? ` AND ${parts.join(' AND ')}` : '', params };
   }
@@ -5945,17 +6825,19 @@ export class SQLiteAdapter {
       const { clause, params: filterParams } = this.registerFilterSQL(
         filter,
         'register_id',
-        'cashier_user_id'
+        'cashier_user_id',
+        'id'
       );
       const row = this.db
         .prepare(
           `SELECT
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
              COALESCE(SUM(discount_total_cents), 0) as discounts,
              COALESCE(SUM(tax_total_cents), 0) as tax,
-             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net,
-             COALESCE(SUM(tip_cents), 0) as tips
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net,
+             COALESCE(SUM(tip_cents), 0) as tips,
+             COALESCE(SUM(donation_cents), 0) as donations
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}`
         )
@@ -5968,6 +6850,7 @@ export class SQLiteAdapter {
         tax: centsToDollars(row.tax ?? 0),
         net: centsToDollars(row.net ?? 0),
         tips: centsToDollars(row.tips ?? 0),
+        donations: centsToDollars(row.donations ?? 0),
       };
     } catch (error) {
       logger.error('Error getting sales totals:', error);
@@ -5987,8 +6870,8 @@ export class SQLiteAdapter {
           `SELECT
              strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') as date,
              COUNT(*) as order_count,
-             COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
-             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net
+             COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
+             COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
            FROM orders
            WHERE created_at >= ? AND created_at <= ?${clause}
            GROUP BY 1
@@ -6064,7 +6947,7 @@ export class SQLiteAdapter {
              COALESCE(SUM(oi.line_total_cents), 0) as revenue
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id <> '${GIFT_CARD_LINE_ID}'${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
            GROUP BY oi.product_id
            ORDER BY revenue DESC, quantity DESC
            LIMIT ?`
@@ -6096,7 +6979,7 @@ export class SQLiteAdapter {
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            LEFT JOIN product_variants pv ON pv.id = oi.variant_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id <> '${GIFT_CARD_LINE_ID}'
+           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
            GROUP BY oi.product_id
            ORDER BY revenue_cents DESC`
         )
@@ -6122,19 +7005,19 @@ export class SQLiteAdapter {
       );
       const rows = this.db
         .prepare(
-          `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+          `SELECT MAX(method) as method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
            FROM (
-             SELECT LOWER(p.method) as method, p.amount_cents as amount
+             SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
              FROM payments p
              JOIN orders o ON o.id = p.order_id
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
              UNION ALL
-             SELECT LOWER(o.payment_method) as method, o.total_cents as amount
+             SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
              FROM orders o
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
                AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
            )
-           GROUP BY method
+           GROUP BY gkey
            ORDER BY amount DESC, method`
         )
         .all(
@@ -6162,7 +7045,8 @@ export class SQLiteAdapter {
       const { clause, params: filterParams } = this.registerFilterSQL(
         filter,
         'register_id',
-        'cashier_user_id'
+        'cashier_user_id',
+        'original_order_id'
       );
       const row = this.db
         .prepare(
@@ -6170,7 +7054,8 @@ export class SQLiteAdapter {
              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as return_count,
              COALESCE(SUM(CASE WHEN status = 'completed' THEN total_cents ELSE 0 END), 0) as refunded_cents,
              SUM(CASE WHEN status IN ('pending', 'approved') THEN 1 ELSE 0 END) as pending_count,
-             COALESCE(SUM(CASE WHEN status IN ('pending', 'approved') THEN total_cents ELSE 0 END), 0) as pending_amount_cents
+             COALESCE(SUM(CASE WHEN status IN ('pending', 'approved') THEN total_cents ELSE 0 END), 0) as pending_amount_cents,
+             COALESCE(SUM(CASE WHEN status = 'completed' THEN (SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri WHERE ri.return_id = returns.id AND ri.product_id = '${DONATION_LINE_ID}') ELSE 0 END), 0) as donation_refunded_cents
            FROM returns
            WHERE created_at >= ? AND created_at <= ?${clause}`
         )
@@ -6181,6 +7066,7 @@ export class SQLiteAdapter {
         refunded: centsToDollars(row.refunded_cents ?? 0),
         pendingCount: Number(row.pending_count ?? 0),
         pendingAmount: centsToDollars(row.pending_amount_cents ?? 0),
+        donationRefunded: centsToDollars(row.donation_refunded_cents ?? 0),
       };
     } catch (error) {
       logger.error('Error getting returns totals:', error);
@@ -6261,10 +7147,10 @@ export class SQLiteAdapter {
              r.has_cash_drawer as has_cash_drawer,
              r.status as status,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
              COALESCE(SUM(o.discount_total_cents), 0) as discounts,
              COALESCE(SUM(o.tax_total_cents), 0) as tax,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM registers r
            JOIN locations l ON l.id = r.location_id
            JOIN orders o ON o.register_id = r.id
@@ -6319,8 +7205,8 @@ export class SQLiteAdapter {
              COALESCE(o.cashier_user_id, 'unknown') as cashier_user_id,
              COALESCE(u.name, 'Unknown') as cashier_name,
              COUNT(*) as order_count,
-             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM orders o
            LEFT JOIN users u ON u.id = o.cashier_user_id
            WHERE o.created_at >= ? AND o.created_at <= ?${clause}
@@ -6376,7 +7262,7 @@ export class SQLiteAdapter {
              l.name as location_name,
              COUNT(DISTINCT o.register_id) as register_count,
              COUNT(o.id) as order_count,
-             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+             COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM locations l
            JOIN registers r ON r.location_id = l.id
            JOIN orders o ON o.register_id = r.id
@@ -6629,6 +7515,21 @@ export class SQLiteAdapter {
     }
   }
 
+  /** The oldest unsettled card attempt for a pickup order, or null; what stops a second charge. */
+  async findOpenPickupAttempt(orderId: string): Promise<PaymentAttempt | null> {
+    try {
+      const row = this.db.prepare(
+        `SELECT * FROM payment_attempts
+         WHERE json_extract(cart_snapshot, '$.pickupOrderId') = ? AND order_id IS NULL AND status IN ('pending', 'authorized')
+         ORDER BY created_at ASC, id ASC LIMIT 1`
+      ).get(orderId) as DbRow | undefined;
+      return row ? mapPaymentAttempt(row) : null;
+    } catch (error) {
+      logger.error('Error finding open pickup attempt:', error);
+      throw new DatabaseError('Failed to load the payment attempt');
+    }
+  }
+
   async getPaymentAttemptByChargeId(chargeId: string): Promise<PaymentAttempt | null> {
     try {
       const row = this.db.prepare(
@@ -6814,6 +7715,19 @@ export class SQLiteAdapter {
     } catch (error) {
       logger.error('Error computing expected drawer cash:', error);
       throw new DatabaseError('Failed to compute expected cash');
+    }
+  }
+
+  /** Donations taken on this session's sales, in dollars: shown as their own total; they stay inside expected cash like any sale. */
+  async getDrawerDonations(sessionId: string): Promise<number> {
+    try {
+      const row = this.db
+        .prepare('SELECT COALESCE(SUM(donation_cents), 0) AS cents FROM orders WHERE drawer_session_id = ?')
+        .get(sessionId) as DbRow;
+      return centsToDollars(row.cents);
+    } catch (error) {
+      logger.error('Error computing drawer donations:', error);
+      throw new DatabaseError('Failed to compute donations');
     }
   }
 
@@ -7516,6 +8430,7 @@ export class SQLiteAdapter {
 
       // Nullable columns: an explicit null clears them.
       if (has('placement')) assign('placement', payload.placement ?? null);
+      if (has('default_campaign_id')) assign('default_campaign_id', payload.default_campaign_id ?? null);
       if (has('terminal_provider')) assign('terminal_provider', payload.terminal_provider ?? null);
       if (has('terminal_device_id')) {
         assign('terminal_device_id', payload.terminal_device_id ?? null);

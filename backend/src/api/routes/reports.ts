@@ -4,11 +4,14 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { ValidationError } from '../../utils/errors';
 import * as reports from '../../services/reports';
+import { campaignFiguresToCsv, getCampaignFigures, requireCampaign } from '../../services/campaigns';
+import { cell } from '../../services/journal';
 
 /**
  * Reporting API.
  *
  * GET /api/reports/sales-summary               - gross, discounts, tax, net, refunds, avg ticket
+ * GET /api/reports/campaigns, /campaigns.csv  - what each fundraiser raised, ?campaignId= for one
  * GET /api/reports/sales-by-day                 - the same takings as a daily series
  * GET /api/reports/tax-by-rate                 - tax collected per rate
  * GET /api/reports/ar-aging                    - open invoices by days past due, ?asOf=YYYY-MM-DD
@@ -51,6 +54,12 @@ const rangeSchema = z.object({
   cashierUserIds: idListParam,
 });
 
+/** The sales summary alone also narrows to one campaign (T-70). */
+const salesSummarySchema = rangeSchema.extend({ campaignId: z.string().max(64).optional() });
+
+/** The campaign report: a range and, optionally, one campaign; the till filters do not apply to it. */
+const campaignReportSchema = salesSummarySchema.omit({ registerIds: true, locationIds: true, cashierUserIds: true });
+
 const topProductsSchema = rangeSchema.extend({
   limit: z.string().optional(),
 });
@@ -82,10 +91,44 @@ router.get(
   requirePermission('reports', 'read'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const query = rangeSchema.parse(req.query);
+      const query = salesSummarySchema.parse(req.query);
       const range = reports.parseRange(query);
       const filter = reports.parseRegisterFilter(query);
-      res.json({ success: true, data: await reports.getSalesSummary(range, filter) });
+      const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
+      res.json({ success: true, data: await reports.getSalesSummary(range, { ...filter, campaignId: campaign?.id }) });
+    } catch (error) {
+      next(badRequest(error));
+    }
+  }
+);
+
+router.get(
+  '/campaigns',
+  requirePermission('reports', 'read'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const query = campaignReportSchema.parse(req.query);
+      const range = reports.parseRange(query);
+      const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
+      res.json({ success: true, data: { ...range, campaigns: await getCampaignFigures(range, campaign?.id) } });
+    } catch (error) {
+      next(badRequest(error));
+    }
+  }
+);
+
+router.get(
+  '/campaigns.csv',
+  requirePermission('reports', 'read'),
+  async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+      const query = campaignReportSchema.parse(req.query);
+      const range = reports.parseRange(query);
+      const campaign = query.campaignId ? await requireCampaign(query.campaignId) : undefined;
+      const csv = campaignFiguresToCsv(await getCampaignFigures(range, campaign?.id), cell);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="campaigns.csv"');
+      res.send(csv);
     } catch (error) {
       next(badRequest(error));
     }

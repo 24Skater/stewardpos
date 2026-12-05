@@ -124,6 +124,6 @@ export const purchaseOrdersApi = {
   receive: (id: string, lines: ReceiveLine[]) =>
     apiClient.post<PurchaseOrderDetail & { receivedInFull: boolean }>(`/api/purchase-orders/${id}/receive`, { lines }),
   /** Emails the PDF to the vendor; the order's status does not change. */
-  email: (id: string) => apiClient.post<{ emailStatus: string }>(`/api/purchase-orders/${id}/email`),
+  email: (id: string) => apiClient.post<{ emailStatus: string; emailDetail?: string }>(`/api/purchase-orders/${id}/email`),
   downloadPdf: (id: string) => apiClient.getBlob(`/api/purchase-orders/${id}/pdf`),
 };

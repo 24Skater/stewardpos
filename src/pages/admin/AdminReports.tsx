@@ -5,8 +5,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { quotesApi, type ReportRangeQuery } from '@/lib/api';
-import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift, Clock } from 'lucide-react';
+import { campaignsApi, quotesApi, type ReportRangeQuery } from '@/lib/api';
+import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift, Clock, Heart } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import ReportRangePicker from '@/components/ReportRangePicker';
 import SalesReport, { money } from '@/components/reports/SalesReport';
@@ -17,6 +17,7 @@ import TaxByRateReport from '@/components/reports/TaxByRateReport';
 import MarginReport from '@/components/reports/MarginReport';
 import GiftCardLiabilityReport from '@/components/reports/GiftCardLiabilityReport';
 import ArAgingReport from '@/components/reports/ArAgingReport';
+import CampaignReport from '@/components/reports/CampaignReport';
 import {
   useSalesReport,
   useRegisterReport,
@@ -26,6 +27,7 @@ import {
   useGiftCardLiabilityReport,
   useArAgingReport,
   useMarginReport,
+  useCampaignReport,
   useSettings,
   useRegisters,
   useLocations,
@@ -92,6 +94,16 @@ export default function AdminReports() {
   // Receivables are as of the period's end date; an open-ended range means today on the server.
   const arAgingReport = useArAgingReport(range.to ?? '');
   const marginReport = useMarginReport(range);
+  // Fundraisers are not tied to a till, so the register and location narrowing does not apply.
+  const campaignReport = useCampaignReport(range);
+  const downloadCampaigns = async () => {
+    const url = URL.createObjectURL(await campaignsApi.reportCsv(range));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'campaigns.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -277,11 +289,24 @@ export default function AdminReports() {
                 Gift Cards
               </TabsTrigger>
             )}
+            <TabsTrigger value="campaigns" className="flex items-center gap-2">
+              <Heart className="w-4 h-4" />
+              Campaigns
+            </TabsTrigger>
             <TabsTrigger value="services" className="flex items-center gap-2">
               <Briefcase className="w-4 h-4" />
               Services
             </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="campaigns" className="space-y-6">
+            <CampaignReport
+              data={campaignReport.data?.campaigns ?? null}
+              loading={campaignReport.isLoading}
+              error={campaignReport.error ? getErrorMessage(campaignReport.error, 'The report could not be loaded') : null}
+              onDownload={() => void downloadCampaigns()}
+            />
+          </TabsContent>
 
           {/* Product Sales Tab */}
           <TabsContent value="sales" className="space-y-6">

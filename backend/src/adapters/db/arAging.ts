@@ -33,6 +33,8 @@ export interface ArAging {
   asOf: string;
   buckets: BucketTotals;
   totalCents: number;
+  /** Open invoices behind `totalCents`. */
+  invoiceCount: number;
   customers: ArAgingCustomer[];
 }
 
@@ -75,7 +77,7 @@ export function buildArAging(rows: OpenInvoiceRow[], asOf: string): ArAging {
   const customers = [...byCustomer.values()].sort(
     (a, b) => b.totalCents - a.totalCents || String(a.customerName).localeCompare(String(b.customerName))
   );
-  return { asOf, buckets, totalCents, customers };
+  return { asOf, buckets, totalCents, invoiceCount: rows.length, customers };
 }
 
 export function openInvoiceFromRow(r: DbRow): OpenInvoiceRow {

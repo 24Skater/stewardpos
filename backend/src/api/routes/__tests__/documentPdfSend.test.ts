@@ -144,6 +144,18 @@ describe('POST invoice send', () => {
     expect(markInvoiceSent).not.toHaveBeenCalled();
   });
 
+  it('reports the not-set-up reason when a hosted org has no provider', async () => {
+    sendEmail.mockResolvedValue({ status: 'failed', detail: 'Email is not set up for this organization' });
+    const res = await send();
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({
+      status: 'draft',
+      emailStatus: 'failed',
+      emailDetail: 'Email is not set up for this organization',
+    });
+    expect(markInvoiceSent).not.toHaveBeenCalled();
+  });
+
   it('sends nothing and reports suppressed when the template is switched off', async () => {
     getMessageTemplates.mockResolvedValue([{ key: 'invoice', channel: 'email', subject: 's', body: 'b', enabled: false }]);
     const res = await send();
