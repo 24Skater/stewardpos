@@ -1,8 +1,8 @@
 # Multi-stage build for production
 FROM node:26-alpine AS builder
 
-# Install pnpm (v9 matches pnpm-lock.yaml lockfileVersion 9.0)
-RUN corepack enable && corepack prepare pnpm@9 --activate
+# Install pnpm (v9 matches pnpm-lock.yaml lockfileVersion 9.0); Node 25+ images no longer bundle corepack
+RUN npm install -g pnpm@9
 
 # Set working directory
 WORKDIR /app
