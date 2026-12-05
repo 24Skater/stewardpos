@@ -10,6 +10,8 @@ export interface PickupPayment {
   /** Dollars; the server checks the tender adds up to the stored order total. */
   amount: number;
   reference?: string;
+  /** The shop's own payment type, for method 'custom'. */
+  tenderTypeId?: string;
 }
 
 /**

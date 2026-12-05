@@ -53,7 +53,8 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
-  TENDER_LABEL_SQL,
+  ORDER_GROUP_SQL,
+  TENDER_GROUP_SQL,
   TENDER_TYPE_COLUMNS,
   tenderTypeFromRow,
   tenderTypePatchColumns,
@@ -3350,9 +3351,9 @@ export class PostgresAdapter {
       if (!before) throw new NotFoundError('Invoice');
       assertPayable(before, input.amountCents);
       const inserted = await client.query(
-        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
+        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by, tender_type_id, tender_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId, input.tenderTypeId ?? null, input.tenderName ?? null]
       );
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3497,10 +3498,10 @@ export class PostgresAdapter {
   async createTenderType(input: NewTenderType): Promise<TenderType> {
     try {
       const r = await this.pool.query(
-        `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label)
-         VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), $3, $4)
+        `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label, cashier_note)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), $3, $4, $5)
          RETURNING ${TENDER_TYPE_COLUMNS}`,
-        [input.name, input.enabled, input.referenceMode, input.referenceLabel]
+        [input.name, input.enabled, input.referenceMode, input.referenceLabel, input.cashierNote ?? null]
       );
       return tenderTypeFromRow(r.rows[0]);
     } catch (error) {
@@ -3530,7 +3531,7 @@ export class PostgresAdapter {
   async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
     try {
       const r = await this.pool.query(
-        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) RETURNING t.id',
+        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = t.id) RETURNING t.id',
         [id]
       );
       if (r.rows.length > 0) return 'deleted';
@@ -3545,12 +3546,15 @@ export class PostgresAdapter {
   async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
     try {
       const r = await this.pool.query(
-        `SELECT ${TENDER_LABEL_SQL} AS name, COUNT(*) AS count, SUM(p.amount_cents) AS cents
-         FROM cash_drawer_sessions s
-         JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
-                        AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
-         WHERE s.id = $1
-         GROUP BY 1 ORDER BY 3 DESC, 1`,
+        `SELECT MAX(glabel) AS name, COUNT(*) AS count, SUM(cents) AS cents
+         FROM (
+           SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+           FROM cash_drawer_sessions s
+           JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                          AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+           WHERE s.id = $1
+         ) t
+         GROUP BY gkey ORDER BY 3 DESC, 1`,
         [sessionId]
       );
       return r.rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
@@ -7206,21 +7210,21 @@ export class PostgresAdapter {
         3
       );
       const result = await this.pool.query(
-        `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+        `SELECT MAX(method) as method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
          FROM (
-           SELECT ${TENDER_LABEL_SQL} as method, p.amount_cents as amount
+           SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
            FROM payments p
            JOIN orders o ON o.id = p.order_id
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
            UNION ALL
-           SELECT LOWER(o.payment_method) as method, o.total_cents as amount
+           SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
            FROM orders o
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
              AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
          ) mix
-         GROUP BY method
+         GROUP BY gkey
          ORDER BY amount DESC, method`,
         [range.from, range.to, ...filterParams]
       );

@@ -64,7 +64,7 @@ import {
   toDiscountRequests as discountRequestsOf,
   withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
+import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
 import DonationDialog from "@/components/DonationDialog";
@@ -414,7 +414,6 @@ export default function POS() {
 
     return {
       cash: { enabled: true, ...configured?.cash },
-      zelle: { enabled: false, ...configured?.zelle },
       card: { enabled: false, provider: 'square', ...configured?.card },
     };
   }, [settings]);
@@ -479,7 +478,6 @@ export default function POS() {
   useEffect(() => {
     const enabled: Array<[string, boolean | undefined]> = [
       ['Cash', paymentMethods.cash?.enabled !== false],
-      ['Zelle', paymentMethods.zelle?.enabled],
       ['Card', paymentMethods.card?.enabled],
       ...tenderTypes.map((type): [string, boolean] => [`${CUSTOM_TENDER_PREFIX}${type.id}`, true]),
     ];
@@ -1102,7 +1100,6 @@ export default function POS() {
     setAppliedDiscounts([]);
     setTenderReference('');
     if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-    else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
     else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
     setCheckoutOpen(false);
   };
@@ -1200,7 +1197,6 @@ export default function POS() {
       // Reset to first enabled payment method for next sale
       setTenderReference('');
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setCheckoutOpen(false);
       setReceiptDialogOpen(true);
@@ -1266,7 +1262,7 @@ export default function POS() {
   const handleChargeCard = async () => {
     // No adapter reports offline card support, so a card is refused rather than queued.
     if (!navigator.onLine || !isServerReachable()) {
-      setTerminalState({ phase: 'error', errorMessage: 'Card payments need a connection. Take cash or Zelle, or wait until you are back online.' });
+      setTerminalState({ phase: 'error', errorMessage: 'Card payments need a connection. Take cash or another payment type, or wait until you are back online.' });
       return;
     }
     setTerminalState({ phase: 'charging' });
@@ -1447,7 +1443,6 @@ export default function POS() {
       setTaxExemption(null);
       setAppliedDiscounts([]);
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setTerminalState({ phase: 'idle' });
       setCheckoutOpen(false);
@@ -2123,20 +2118,6 @@ export default function POS() {
                   <span className="text-xs font-medium">Cash</span>
                 </Button>
               )}
-              {paymentMethods.zelle?.enabled && (
-                <Button
-                  data-testid="pay-zelle"
-                  variant={selectedPaymentMethod === 'Zelle' ? 'default' : 'outline'}
-                  className="flex flex-col h-auto py-3 gap-1"
-                  onClick={() => setSelectedPaymentMethod('Zelle')}
-                >
-                  <Smartphone className="w-5 h-5" />
-                  <span className="text-xs font-medium">Zelle</span>
-                  {paymentMethods.zelle.destination && (
-                    <span className="text-xs opacity-70 truncate max-w-full px-1">{paymentMethods.zelle.destination}</span>
-                  )}
-                </Button>
-              )}
               {paymentMethods.card?.enabled && (
                 <Button
                   data-testid="pay-card"
@@ -2162,6 +2143,7 @@ export default function POS() {
                 >
                   <Wallet className="w-5 h-5" />
                   <span className="text-xs font-medium truncate max-w-full px-1">{type.name}</span>
+                  {type.cashierNote && <span className="text-xs opacity-70 whitespace-normal px-1">{type.cashierNote}</span>}
                 </Button>
               ))}
             </div>

@@ -522,40 +522,42 @@ describe('completing a cash sale', () => {
 });
 
 describe('payment methods', () => {
-  it('falls back to the first method the store accepts when cash is off', async () => {
-    settingsQuery.data = {
-      ...DEFAULT_SETTINGS,
-      config: { paymentMethods: { cash: { enabled: false }, zelle: { enabled: true, destination: 'pay@corner.store' } } },
-    };
+  it('falls back to the first payment type the store accepts when cash is off', async () => {
+    const zelle = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #' };
+    settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [zelle], config: { paymentMethods: { cash: { enabled: false } } } };
     const dialog = await openCheckout();
 
     expect(within(dialog).queryByTestId('pay-cash')).not.toBeInTheDocument();
-    expect(within(dialog).getByTestId('pay-zelle')).toHaveTextContent('pay@corner.store');
+    expect(within(dialog).getByTestId('pay-custom-t-zelle')).toHaveTextContent('Zelle');
     expect(within(dialog).queryByPlaceholderText('Amount received')).not.toBeInTheDocument();
     completeSale(dialog);
 
     await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
-    expect(submittedOrder().body.paymentMethod).toBe('Zelle');
+    expect(submittedOrder().body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-zelle' }]);
     expect(submittedOrder().body).not.toHaveProperty('cashTendered');
   });
 
-  it('records Zelle when the cashier switches to it', async () => {
-    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { paymentMethods: { zelle: { enabled: true } } } };
+  it('has no separate Zelle button, even when an old settings row still has the switch on', async () => {
+    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { paymentMethods: { zelle: { enabled: true, destination: 'pay@corner.store' } } } as never };
     const dialog = await openCheckout();
 
-    fireEvent.click(within(dialog).getByTestId('pay-zelle'));
-    fireEvent.click(within(dialog).getByTestId('pay-cash'));
-    fireEvent.click(within(dialog).getByTestId('pay-zelle'));
-    completeSale(dialog);
-
-    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
-    expect(submittedOrder().body.paymentMethod).toBe('Zelle');
+    expect(within(dialog).queryByTestId('pay-zelle')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('pay@corner.store')).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('pay-cash')).toBeInTheDocument();
   });
 
   describe('the shops own payment types', () => {
     const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 0, referenceMode: 'required', referenceLabel: 'Check #' };
     const VENMO = { id: 't-venmo', name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: null };
     const NONE = { id: 't-none', name: 'Cash', enabled: true, sortOrder: 2, referenceMode: 'none', referenceLabel: null };
+
+    it('shows a type cashier note under its button, and nothing for a type with none', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [{ ...CHECK, cashierNote: 'Send to 555-0100' }, { ...VENMO, cashierNote: null }] };
+      const dialog = await openCheckout();
+
+      expect(within(dialog).getByTestId('pay-custom-t-check')).toHaveTextContent('Send to 555-0100');
+      expect(within(dialog).getByTestId('pay-custom-t-venmo')).not.toHaveTextContent('555');
+    });
 
     it('offers each enabled type as a button after the built-in ones', async () => {
       settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK, VENMO] };

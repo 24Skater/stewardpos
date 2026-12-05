@@ -16,7 +16,7 @@ A plan can carry benefits, edited in the plan dialog (**Member benefits**): a me
 - **Free items.** Up to `perPeriod` units of each product per subscription period are free (their price is a discount, so tax is computed on what remains). Use is recorded in `membership_benefit_usage` inside the order transaction, under a row lock, so two registers selling the last free item cannot both get it: the loser is refused and prices the cart again. A new period starts from zero.
 - **Prepaid credit.** Granted once per renewed period, in the same transaction as the renewal (a period is never granted twice). It is a ledger (`membership_credit_ledger`): the balance is the sum of grants and spends. A sale spends it with the `membership_credit` payment method; the server binds the payment to the customer's active subscription and refuses more than the balance. Unused credit carries over. At the register, the payment screen shows **Membership credit** when the picked customer has credit left; **Use credit** applies the lower of the balance and the amount due (after any store credit or gift card), the rest goes to the chosen method, and the badge balance refreshes after the sale.
 - **Returns.** Processing a return's refund (`POST /api/returns/:id/process-refund`) gives benefits back inside one transaction, once per return (a repeat is a no-op). Free items: the sale remembers which units were free (`orders.membership_use`); a return restores up to that many units of the returned product, over all its returns, by lowering the usage row (never below zero), but only while the sale's period is still the subscription's current period. An ended period is not reopened. Credit: when the refund method is `original_payment` and the sale was paid with `membership_credit`, the credit share of the refund goes back as a positive `refund` ledger row linked to the return (`return_id`, one per return). The share is the credit paid times the refund over the sale total, rounded down, never more than the credit still unrefunded; the rest of the refund goes to the card as before (a sale paid wholly with credit needs no card). Other refund methods restore free items only.
-- **Not yet.** The register offers the credit tender for cash, Zelle and other methods but not for card (the card reader charge is priced without it).
+- **Not yet.** The register offers the credit tender for cash, your own payment types and other methods but not for card (the card reader charge is priced without it).
 
 `benefits` is stored with the plan as `discountBps`, `freeItems: [{ productId, perPeriod }]` and `prepaidCreditCents`.
 
@@ -44,7 +44,7 @@ A past-due member is not billed again while the invoice is open. When the renewa
 
 ## Taking payment
 
-**Record payment** on the Memberships screen pays the open renewal invoice in full through the normal invoice payment path (`POST /api/admin/memberships/subscriptions/:id/payments`), so it is audited and counted like any invoice payment. Paying the invoice from the Invoices screen works too.
+**Record payment** on the Memberships screen pays the open renewal invoice in full through the normal invoice payment path (`POST /api/admin/memberships/subscriptions/:id/payments`), so it is audited and counted like any invoice payment. The payment can be cash, card, other or one of your payment types (see [payments.md](./payments.md)); a type can ask for a reference. Paying the invoice from the Invoices screen works too.
 
 ## Card renewals
 

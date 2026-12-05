@@ -6,7 +6,7 @@ export type PlanInterval = 'month' | 'quarter' | 'year';
 export type SubscriptionStatus = 'active' | 'paused' | 'cancelled' | 'past_due';
 export type SubscriptionAction = 'pause' | 'resume' | 'cancel';
 /** Same tenders as invoice payments. */
-export type MembershipPaymentMethod = 'cash' | 'card' | 'zelle' | 'other';
+export type MembershipPaymentMethod = 'cash' | 'card' | 'zelle' | 'other' | 'custom';
 
 /** Stored with the plan; `prepaidCreditCents` is cents, the one money field that keeps its unit. */
 export interface PlanBenefits {
@@ -68,6 +68,8 @@ export interface MembershipPaymentRequest {
   method: MembershipPaymentMethod;
   amountCents?: number;
   reference?: string;
+  /** The shop's own payment type, for method 'custom'. */
+  tenderTypeId?: string;
 }
 
 const base = '/api/admin/memberships';

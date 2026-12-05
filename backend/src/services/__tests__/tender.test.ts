@@ -20,6 +20,11 @@ describe('singleTender', () => {
     expect(singleTender('Zelle', 10).summaryMethod).toBe('Zelle');
   });
 
+  it('labels a legacy zelle payment "Zelle" however the caller spelled it', () => {
+    expect(singleTender('zelle', 10)).toMatchObject({ payments: [{ method: 'zelle' }], summaryMethod: 'Zelle' });
+    expect(singleTender(' ZELLE ', 10).summaryMethod).toBe('Zelle');
+  });
+
   it('falls back to `other` for an unrecognised method', () => {
     expect(singleTender('Cheque', 10).payments[0].method).toBe('other');
   });

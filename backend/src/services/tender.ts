@@ -110,7 +110,7 @@ export function singleTender(method: string, totalDollars: number): ValidatedTen
     payments: [{ method: known, amount: totalDollars }],
     // The caller's own wording is kept: a store may label a tender "Zelle" or
     // something of its own, and a receipt should say what they call it.
-    summaryMethod: method,
+    summaryMethod: known === 'zelle' ? METHOD_LABELS.zelle : method,
   };
 }
 

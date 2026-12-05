@@ -145,7 +145,7 @@ export function buildPayments(
   } else if (amountDue > 0) {
     const lowered = method.toLowerCase();
     payments.push({
-      method: lowered === 'card' ? 'card' : lowered === 'zelle' ? 'zelle' : 'cash',
+      method: lowered === 'card' ? 'card' : 'cash',
       amount: amountDue,
     });
   }

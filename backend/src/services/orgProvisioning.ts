@@ -97,7 +97,7 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
 
         // Every org starts with the Zelle payment type, off (migration 075 does the same for existing orgs).
         await client.query(
-          "INSERT INTO tender_types (name, enabled, reference_mode, reference_label) VALUES ('Zelle', FALSE, 'optional', 'Confirmation #') ON CONFLICT DO NOTHING"
+          "INSERT INTO tender_types (name, enabled, reference_mode, reference_label, legacy_method) VALUES ('Zelle', FALSE, 'optional', 'Confirmation #', 'zelle') ON CONFLICT DO NOTHING"
         );
 
         const owner: OwnerOutcome = request.ownerEmail

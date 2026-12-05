@@ -14,7 +14,7 @@ vi.mock('@/lib/api', () => ({ tenderTypesApi: { list, create, update, remove } }
 const { default: TenderTypesManager } = await import('../TenderTypesManager');
 
 const type = (over: Partial<TenderType>): TenderType => ({
-  id: 't1', name: 'Zelle', enabled: false, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #', ...over,
+  id: 't1', name: 'Zelle', enabled: false, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #', cashierNote: null, ...over,
 });
 const TYPES = [type({}), type({ id: 't2', name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'none', referenceLabel: null })];
 
@@ -62,7 +62,7 @@ describe('TenderTypesManager', () => {
     fireEvent.click(add);
 
     await waitFor(() =>
-      expect(create).toHaveBeenCalledWith({ name: 'Check', enabled: true, referenceMode: 'required', referenceLabel: 'Check #' })
+      expect(create).toHaveBeenCalledWith({ name: 'Check', enabled: true, referenceMode: 'required', referenceLabel: 'Check #', cashierNote: null })
     );
     await waitFor(() => expect(screen.getByLabelText('New payment type')).toHaveValue(''));
   });
@@ -77,7 +77,28 @@ describe('TenderTypesManager', () => {
     expect(save).toBeEnabled();
     fireEvent.click(save);
 
-    await waitFor(() => expect(update).toHaveBeenCalledWith('t2', { name: 'Venmo Business', referenceMode: 'none', referenceLabel: null }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith('t2', { name: 'Venmo Business', referenceMode: 'none', referenceLabel: null, cashierNote: null }));
+  });
+
+  it('edits the note shown to the cashier, with an 80 character limit, and clears it when emptied', async () => {
+    renderManager();
+    const note = await screen.findByLabelText('Note shown to the cashier', { selector: '#tender-t2-note' });
+    expect(note).toHaveAttribute('maxlength', '80');
+    expect(note).toHaveAttribute('placeholder', 'e.g. Send to 555-0100');
+    const save = note.closest('li')!.querySelector('button') as HTMLButtonElement;
+    expect(save).toBeDisabled();
+
+    fireEvent.change(note, { target: { value: '  Send to 555-0100 ' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(update).toHaveBeenCalledWith('t2', { name: 'Venmo', referenceMode: 'none', referenceLabel: null, cashierNote: 'Send to 555-0100' }));
+  });
+
+  it('sends the note with a new type', async () => {
+    renderManager();
+    fireEvent.change(await screen.findByLabelText('New payment type'), { target: { value: 'Wire' } });
+    fireEvent.change(screen.getByLabelText('Note shown to the cashier', { selector: '#tender-new-note' }), { target: { value: 'Call first' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Wire', cashierNote: 'Call first' })));
   });
 
   it('switches a type on and off', async () => {

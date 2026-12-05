@@ -16,7 +16,7 @@ const MODES: Array<{ value: ReferenceMode; label: string }> = [
   { value: 'optional', label: 'Reference optional' },
   { value: 'required', label: 'Reference required' },
 ];
-const BLANK: TenderTypeInput = { name: '', enabled: true, referenceMode: 'none', referenceLabel: null };
+const BLANK: TenderTypeInput = { name: '', enabled: true, referenceMode: 'none', referenceLabel: null, cashierNote: null };
 
 type Patch = Partial<TenderTypeInput & { sortOrder: number }>;
 
@@ -45,6 +45,16 @@ function Fields({ value, onChange, idPrefix, nameLabel }: FieldsProps) {
         >
           {MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
         </select>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${idPrefix}-note`} className="text-xs">Note shown to the cashier</Label>
+        <Input
+          id={`${idPrefix}-note`}
+          value={value.cashierNote ?? ''}
+          maxLength={80}
+          placeholder="e.g. Send to 555-0100"
+          onChange={(e) => onChange({ ...value, cashierNote: e.target.value })}
+        />
       </div>
       {value.referenceMode !== 'none' && (
         <div className="space-y-1">
@@ -78,11 +88,13 @@ function TenderTypeRow({ type, isFirst, isLast, onSave, onMove, onDelete, busy }
     enabled: type.enabled,
     referenceMode: type.referenceMode,
     referenceLabel: type.referenceLabel,
+    cashierNote: type.cashierNote,
   });
   const changed =
     draft.name.trim() !== type.name ||
     draft.referenceMode !== type.referenceMode ||
-    (draft.referenceLabel?.trim() || null) !== type.referenceLabel;
+    (draft.referenceLabel?.trim() || null) !== type.referenceLabel ||
+    (draft.cashierNote?.trim() || null) !== type.cashierNote;
 
   return (
     <li className="flex flex-wrap items-end justify-between gap-3 rounded-md border p-3" data-testid={`tender-type-${type.id}`}>
@@ -96,6 +108,7 @@ function TenderTypeRow({ type, isFirst, isLast, onSave, onMove, onDelete, busy }
               name: draft.name,
               referenceMode: draft.referenceMode,
               referenceLabel: draft.referenceMode === 'none' ? null : draft.referenceLabel,
+              cashierNote: draft.cashierNote?.trim() || null,
             })
           }
         >
@@ -148,6 +161,7 @@ export default function TenderTypesManager() {
         ...adding,
         name: adding.name.trim(),
         referenceLabel: adding.referenceMode === 'none' ? null : adding.referenceLabel?.trim() || null,
+        cashierNote: adding.cashierNote?.trim() || null,
       }),
     onSuccess: async () => {
       setAdding(BLANK);
@@ -191,7 +205,7 @@ export default function TenderTypesManager() {
       <ul className="space-y-2">
         {list.map((type, index) => (
           <TenderTypeRow
-            key={`${type.id}-${type.name}-${type.referenceMode}-${type.referenceLabel ?? ''}`}
+            key={`${type.id}-${type.name}-${type.referenceMode}-${type.referenceLabel ?? ''}-${type.cashierNote ?? ''}`}
             type={type}
             isFirst={index === 0}
             isLast={index === list.length - 1}

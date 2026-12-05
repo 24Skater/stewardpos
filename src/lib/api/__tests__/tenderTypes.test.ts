@@ -14,7 +14,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const input = { name: 'Venmo', enabled: true, referenceMode: 'optional' as const, referenceLabel: 'Handle' };
+const input = { name: 'Venmo', enabled: true, referenceMode: 'optional' as const, referenceLabel: 'Handle', cashierNote: null };
 
 const cases: Array<[string, () => Promise<unknown>, string, string, unknown]> = [
   ['list', () => tenderTypesApi.list(), 'GET', '/api/tender-types', undefined],

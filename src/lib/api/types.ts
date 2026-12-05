@@ -689,7 +689,6 @@ export interface User {
 /** Which tenders the register offers, and how the card one is wired. */
 export interface PaymentMethodsConfig {
   cash?: { enabled: boolean };
-  zelle?: { enabled: boolean; destination?: string };
   card?: { enabled: boolean; provider?: string };
 }
 

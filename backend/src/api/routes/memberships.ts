@@ -60,9 +60,10 @@ const listSchema = z.object({
 });
 
 const paymentSchema = z.object({
-  method: z.enum(['cash', 'card', 'zelle', 'other']),
+  method: z.enum(['cash', 'card', 'zelle', 'other', 'custom']),
   amountCents: z.number().int().min(1).optional(),
-  reference: z.string().min(1).max(255).optional(),
+  reference: z.string().trim().max(255).optional(),
+  tenderTypeId: z.string().uuid().optional(),
 });
 
 const cardSchema = z.object({ setupToken: z.string().trim().min(1).max(255) });

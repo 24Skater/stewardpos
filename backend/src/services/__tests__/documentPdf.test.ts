@@ -127,3 +127,25 @@ describe('builders', () => {
     expect(data).toMatchObject({ number: 'Q-ABCDEF12', taxLines: [], party: { name: null, lines: [] }, dates: [{ label: 'Issued', value: '' }] });
   });
 });
+
+describe('invoicePdfData payment labels', () => {
+  const payment = (over: Record<string, unknown>) => ({
+    id: 'p', invoiceId: 'i', method: 'cash', amountCents: 100, reference: null, tenderTypeId: null, tenderName: null,
+    orderId: null, registerId: null, drawerSessionId: null, recordedBy: null, createdAt: Date.parse('2026-01-02T12:00:00Z'), ...over,
+  });
+  const labels = (payments: unknown[]) =>
+    pdf.invoicePdfData(
+      { id: 'i', number: 1, displayNumber: 'INV-000001', customerId: null, customerName: null, quoteId: null, status: 'sent', issueDate: '2026-01-01',
+        dueDate: '2026-01-31', subtotalCents: 0, taxCents: 0, totalCents: 0, paidCents: 0, balanceCents: 0, notes: null, createdAt: 1, lines: [], payments } as never,
+      null
+    ).payments?.map((p) => p.label);
+
+  it('names a custom type and its reference, shows legacy zelle as Zelle, and keeps other methods as they are', () => {
+    expect(labels([
+      payment({ method: 'custom', tenderName: 'Venmo', reference: '@shop' }),
+      payment({ method: 'custom', tenderName: null }),
+      payment({ method: 'zelle', reference: 'Z-1' }),
+      payment({ method: 'cash' }),
+    ])).toEqual(['2026-01-02 Venmo (@shop)', '2026-01-02 Payment', '2026-01-02 Zelle (Z-1)', '2026-01-02 cash']);
+  });
+});
