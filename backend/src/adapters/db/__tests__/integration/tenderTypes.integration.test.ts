@@ -71,6 +71,7 @@ describe('a custom tender on a sale', () => {
     const facts = (await a.getJournalFacts(Date.now() - 60_000, Date.now() + 60_000)).filter((f) => f.kind === 'tender');
     expect(facts).toContainEqual(expect.objectContaining({ ref: `custom:${type.id}`, cents: 1000 }));
     const mix = await a.getPaymentMix({ from: Date.now() - 60_000, to: Date.now() + 60_000 });
-    expect(mix).toContainEqual({ method: `${mark} Check`, count: 1, amount: 10 });
+    // Reports group by the type and show its current name (T-71); the order above keeps the name it was paid under.
+    expect(mix).toContainEqual({ method: `${mark} Check Renamed`, count: 1, amount: 10 });
   });
 });
