@@ -3337,7 +3337,7 @@ export class SQLiteAdapter {
     }
   }
 
-  /** What a drawer session's register took since it opened, by tender; a custom tender by the name it was rung under. */
+  /** What a drawer session took, by tender (register sales since it opened, plus invoice payments taken on it); a custom tender by the name it was rung under. */
   async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
     try {
       const rows = this.db
@@ -3349,10 +3349,14 @@ export class SQLiteAdapter {
              JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
                             AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
              WHERE s.id = ?
+             UNION ALL
+             SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+             FROM invoice_payments p
+             WHERE p.drawer_session_id = ?
            )
            GROUP BY gkey ORDER BY 3 DESC, 1`
         )
-        .all(sessionId) as DbRow[];
+        .all(sessionId, sessionId) as DbRow[];
       return rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
     } catch (error) {
       logger.error('Error reading drawer tender totals:', error);

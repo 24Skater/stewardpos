@@ -79,9 +79,13 @@ afterAll(async () => {
     cashier,
     registerId,
   ]);
+  await h.query('DELETE FROM invoice_payments WHERE org_id = $1', [orgId]);
+  await h.query('DELETE FROM invoices WHERE org_id = $1', [orgId]);
   await h.query('DELETE FROM registers WHERE id = $1', [registerId]);
   await h.query('DELETE FROM locations WHERE id = $1', [locationId]);
   await h.query('DELETE FROM users WHERE id = $1', [cashier]);
+  await h.query('DELETE FROM tender_types WHERE org_id = $1', [orgId]);
+  await h.query('DELETE FROM campaigns WHERE org_id = $1', [orgId]);
   await h.query('DELETE FROM organizations WHERE id = $1', [orgId]);
   await h.close();
 });
@@ -193,6 +197,36 @@ describe('drawer history', () => {
     const sessions = await h.adapter.getDrawerSessions(1);
 
     expect(sessions).toHaveLength(1);
+  });
+});
+
+describe('drawer tender breakdown', () => {
+  it('counts invoice payments taken on the session with the sales, by tender, and no others', async () => {
+    const session = await openDrawer(0);
+    const venmo = await h.adapter.createTenderType({ name: `${mark} Venmo`, enabled: true, referenceMode: 'none', referenceLabel: null });
+    const now = Date.now();
+    const { invoice } = await h.adapter.createInvoice({
+      status: 'sent', issueDate: '2026-01-01', dueDate: '2026-01-31', notes: null, actorId: null, nowMs: now,
+      source: { kind: 'lines', customerId: null, subtotalCents: 3000, taxCents: 0, totalCents: 3000, lines: [{ description: 'Work', quantity: 1, unitPriceCents: 3000, lineTotalCents: 3000 }] },
+    });
+    const pay = (method: 'cash' | 'custom', amountCents: number, drawerSessionId: string | null) =>
+      h.adapter.recordInvoicePayment({
+        invoiceId: invoice.id, method, amountCents, reference: null, registerId, drawerSessionId, actorId: null, nowMs: now,
+        ...(method === 'custom' ? { tenderTypeId: venmo.id, tenderName: `${mark} Venmo` } : {}),
+      });
+    const sale = await h.adapter.createOrder({
+      items: [], subtotal: 3, total: 3, paymentMethod: 'Cash', payments: [{ method: 'cash', amount: 3 }], registerId, cashierUserId: cashier, drawerSessionId: session.id,
+    });
+    orderIds.push(String(sale.id));
+    await pay('cash', 500, String(session.id));
+    await pay('custom', 700, String(session.id));
+    await pay('cash', 900, null);
+
+    expect(await h.adapter.getDrawerTenderTotals(String(session.id))).toEqual([
+      { name: 'cash', count: 2, amountCents: 800 },
+      { name: `${mark} Venmo`, count: 1, amountCents: 700 },
+    ]);
+    await h.adapter.closeDrawerSession(String(session.id), 0, 0, cashier);
   });
 });
 
