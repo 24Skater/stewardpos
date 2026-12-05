@@ -42,4 +42,6 @@ A sale rung offline may use any type the register had cached. When it syncs, a t
 
 The sales report's payment mix and the drawer's tender breakdown (`tenders` on `GET /api/drawer/current` and on the close response) group payments by payment type and label each line with the type's current name, so renaming a type (for example "Zelle - Youth Fund") keeps one line for old and new sales. Older payments with method `zelle` fold into the Zelle type's line; where a shop has no such type they stay a "Zelle" line. The name saved on each payment is kept for receipts and history. A refund to the original payment goes back to the same type.
 
+Invoice payments and manual membership payments taken at a register while its drawer is open (by any method) also count in the drawer's tender breakdown, on the same line as a sale in that tender. Expected cash is unchanged: it already includes cash invoice payments.
+
 Check your local rules on recording and keeping payment references.

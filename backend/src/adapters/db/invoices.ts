@@ -120,7 +120,7 @@ export interface NewInvoicePayment {
   tenderTypeId?: string | null;
   tenderName?: string | null;
   registerId: string | null;
-  /** Set only for a cash payment taken at a register whose drawer is open. */
+  /** Set for a payment taken at a register whose drawer is open. */
   drawerSessionId: string | null;
   actorId: string | null;
   nowMs: number;

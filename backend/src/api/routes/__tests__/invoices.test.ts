@@ -230,10 +230,9 @@ describe('payments', () => {
     expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ registerId: 'r9', drawerSessionId: null }));
   });
 
-  it('keeps a card payment at a register off the drawer', async () => {
+  it('attaches a card payment at a register to its open drawer session, for the tender breakdown', async () => {
     await post({ method: 'card', amountCents: 100 }, { 'X-Register-Id': 'r9' });
-    expect(getOpenDrawerSession).not.toHaveBeenCalled();
-    expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ registerId: 'r9', drawerSessionId: null }));
+    expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ method: 'card', registerId: 'r9', drawerSessionId: 'ds1' }));
   });
 
   it('refuses cash at a register that does not take it, and never guesses a register', async () => {

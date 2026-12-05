@@ -137,6 +137,38 @@ describeSqlite('tender types on SQLite', () => {
     expect(await h.adapter.getDrawerTenderTotals('missing')).toEqual([]);
   });
 
+  it('counts invoice payments taken on the session with the sales, and not those on another session or none, leaving expected cash alone', async () => {
+    const venmo = await h.adapter.createTenderType(NEW_TYPE);
+    const first = await h.adapter.openDrawerSession({ registerId: MAIN_REGISTER, openingFloat: 0 });
+    const sessionId = String(first.id);
+    const total = 10_000;
+    const { invoice } = await h.adapter.createInvoice({
+      status: 'sent', issueDate: '2026-01-01', dueDate: '2026-01-31', notes: null, actorId: null, nowMs: Date.now(),
+      source: { kind: 'lines', customerId: null, lines: [{ description: 'Work', quantity: 1, unitPriceCents: total, lineTotalCents: total }], subtotalCents: total, taxCents: 0, totalCents: total },
+    });
+    const pay = (method: 'cash' | 'custom', amountCents: number, drawerSessionId: string | null) =>
+      h.adapter.recordInvoicePayment({
+        invoiceId: invoice.id, method, amountCents, reference: null, registerId: MAIN_REGISTER, drawerSessionId, actorId: null, nowMs: Date.now(),
+        ...(method === 'custom' ? { tenderTypeId: venmo.id, tenderName: 'Venmo' } : {}),
+      });
+    await h.adapter.createOrder({
+      items: [], subtotal: 3, total: 3, paymentMethod: 'Cash', registerId: MAIN_REGISTER, payments: [{ method: 'cash', amount: 3 }], drawerSessionId: sessionId,
+    });
+    const cashBefore = await h.adapter.getExpectedDrawerCash(sessionId);
+    await pay('cash', 500, sessionId);
+    await pay('custom', 700, sessionId);
+    await pay('cash', 900, null);
+    await h.adapter.closeDrawerSession(sessionId, 0, 0);
+    const next = await h.adapter.openDrawerSession({ registerId: MAIN_REGISTER, openingFloat: 0 });
+    await pay('cash', 100, String(next.id));
+
+    expect(await h.adapter.getDrawerTenderTotals(sessionId)).toEqual([
+      { name: 'cash', count: 2, amountCents: 800 },
+      { name: 'Venmo', count: 1, amountCents: 700 },
+    ]);
+    expect(await h.adapter.getExpectedDrawerCash(sessionId)).toBe(cashBefore + 5);
+  });
+
   it('gives the journal one source per type, stable across a rename', async () => {
     const venmo = await h.adapter.createTenderType(NEW_TYPE);
     await sellOn(h, venmo.id, 'Venmo');

@@ -174,7 +174,8 @@ const REGISTER_HEADERS = ['x-register-token', 'x-register-id'];
 /**
  * A payment can be taken at a register. It carries one only when the request names it (the same
  * headers checkout uses), never by guessing a default: a back-office payment must not land in
- * somebody's till. A cash payment at a register with an open drawer is attached to that session.
+ * somebody's till. A payment at a register with an open drawer is attached to that session, so the drawer
+ * close lists it by tender; only cash is refused where the register takes none.
  */
 async function registerContext(
   req: AuthRequest,
@@ -182,8 +183,7 @@ async function registerContext(
 ): Promise<{ registerId: string | null; drawerSessionId: string | null }> {
   if (!REGISTER_HEADERS.some((name) => req.headers[name])) return { registerId: null, drawerSessionId: null };
   const register = await resolveCallerRegister(req);
-  if (method !== 'cash') return { registerId: register.id, drawerSessionId: null };
-  if (!register.acceptsCash) {
+  if (method === 'cash' && !register.acceptsCash) {
     throw new ConflictError(`Register ${register.displayCode} does not accept cash`);
   }
   const session = await db.getAdapter().getOpenDrawerSession(register.id);
