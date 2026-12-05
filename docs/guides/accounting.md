@@ -14,7 +14,7 @@ A day is a calendar day in the store time zone (Settings), so a sale at 23:30 lo
 | Tips payable | credit | Refunded tips reduce it |
 | Gift card liability (sold) | credit | Revenue is recognized when the card is spent |
 | Donations | credit | Donation lines are not sales; a refunded donation reverses it. See [donations.md](./donations.md) |
-| Tender (cash, card, gift_card, store_credit, membership_credit, zelle, other, and one source per payment type you add) | debit | Gift card and store credit tenders are liability redeemed; a refund to a tender credits it |
+| Tender (cash, card, gift_card, store_credit, membership_credit, zelle (older payments only), other, and one source per payment type you add, including Zelle, for register sales, pickup pay, invoice payments and membership payments) | debit | Gift card and store credit tenders are liability redeemed; a refund to a tender credits it |
 | Invoice payments | credit | Money collected against invoices, including membership renewals; the tender is debited |
 | Refunds and returns | debit | Value of returned items |
 | Tax included in prices | debit | Only for stores whose prices include tax |

@@ -54,7 +54,10 @@ export function tenderTypePatchColumns(patch: TenderTypePatch): Array<[string, s
 }
 
 /** The label a payment `p` is reported under: a custom tender by the name it was rung under, others by method. */
-export const TENDER_LABEL_SQL = "CASE WHEN p.method = 'custom' THEN COALESCE(p.tender_name, 'custom') ELSE LOWER(p.method) END";
+export const TENDER_LABEL_SQL = "CASE WHEN p.method = 'custom' THEN COALESCE(p.tender_name, 'custom') WHEN LOWER(p.method) = 'zelle' THEN 'Zelle' ELSE LOWER(p.method) END";
+
+/** The same label for an order that predates the payments table and only has its own method text. */
+export const ORDER_METHOD_LABEL_SQL = "CASE WHEN LOWER(o.payment_method) = 'zelle' THEN 'Zelle' ELSE LOWER(o.payment_method) END";
 
 /** One tender's takings over a drawer session, by the name the sale was rung under. */
 export interface TenderTotal {

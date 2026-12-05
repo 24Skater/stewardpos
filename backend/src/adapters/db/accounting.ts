@@ -159,7 +159,7 @@ export function journalFactsSql(d: JournalDialect): string {
     // Orders from before split tender have no payments rows; their own method stands for the whole total.
     sale('tender', 'LOWER(o.payment_method)', 'o.total_cents',
       `NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)`),
-    `SELECT ${d.ts('ip.created_at')} AS ts, 'tender' AS kind, LOWER(ip.method) AS ref, ip.amount_cents AS cents, '' AS campaign
+    `SELECT ${d.ts('ip.created_at')} AS ts, 'tender' AS kind, ${tenderRef('ip')} AS ref, ip.amount_cents AS cents, '' AS campaign
      FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,
     `SELECT ${d.ts('ip.created_at')} AS ts, 'invoice_payment' AS kind, '' AS ref, ip.amount_cents AS cents, '' AS campaign
      FROM invoice_payments ip WHERE ${d.within('ip.created_at')}`,

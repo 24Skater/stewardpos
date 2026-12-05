@@ -9,10 +9,11 @@ import type { TerminalPort } from '../terminal/TerminalPort';
 
 export const CANCEL_IN_PROGRESS = 'CANCEL_IN_PROGRESS';
 const CANCELLED_NOTE = 'Order cancelled';
-const RECORDED_TENDERS = ['cash', 'card', 'zelle', 'other'];
+const RECORDED_TENDERS = ['cash', 'card', 'zelle', 'other', 'custom'];
 
 type Order = Record<string, unknown> & { id: string; paid?: boolean; externalPaidCents?: number | null; total?: number; payments?: unknown[] };
 type Refunded = { method: string; cents: number; refundId?: string; status: string };
+// A refund recorded against a custom payment type goes back to it, so its row carries the type's name.
 
 export interface CancelOutcome {
   order: Order;
@@ -75,7 +76,7 @@ async function settleOpenAttempt(adapter: DatabaseAdapter, terminal: TerminalPor
 
 /** What each recorded payment returns to the customer. Anything this store cannot return automatically refuses before money moves. */
 async function refundPayments(adapter: DatabaseAdapter, terminal: TerminalPort, order: Order): Promise<Refunded[]> {
-  const payments = (order.payments ?? []) as Array<{ method: string; amount: number; reference: string | null }>;
+  const payments = (order.payments ?? []) as Array<{ method: string; amount: number; reference: string | null; tenderName?: string | null }>;
   const unsupported = payments.find((p) => !RECORDED_TENDERS.includes(p.method));
   if (unsupported) {
     throw new UnprocessableEntityError(`Part of this order was paid with ${unsupported.method.replace('_', ' ')}, which cannot be refunded here. Refund it from the returns desk.`);
@@ -88,7 +89,7 @@ async function refundPayments(adapter: DatabaseAdapter, terminal: TerminalPort, 
   for (const payment of payments) {
     const cents = toCents(Number(payment.amount));
     if (payment.method !== 'card') {
-      refunded.push({ method: payment.method, cents, status: 'completed' });
+      refunded.push({ method: payment.method === 'custom' ? (payment.tenderName ?? 'custom') : payment.method, cents, status: 'completed' });
       continue;
     }
     const attempt = payment.reference ? await adapter.getPaymentAttemptByChargeId(payment.reference) : null;

@@ -15,7 +15,23 @@ A type a sale has used cannot be deleted; switch it off instead. Changing a type
 
 A sale records the payment as method `custom` with the type's id and a copy of its name, so renaming or switching off a type never relabels an old sale. Split tender works as usual: a custom type can take the rest of a sale after store credit, a gift card or membership credit.
 
-A Zelle type (reference optional, label "Confirmation #") is created for every shop, switched off. The register's original Zelle button, driven by the Zelle switch above it, is unchanged; to record confirmation numbers, turn the Zelle type on and the old Zelle switch off. Existing Zelle and Other payments are not rewritten and keep their labels in reports.
+## Zelle
+
+Zelle is one of your payment types, not a separate switch. Every shop has a Zelle type (reference optional, label "Confirmation #"); turn it on under Settings > Payments > Other payment types. The register no longer has its own Zelle button, and Settings no longer has a Zelle switch or destination field.
+
+When this changed, a shop that had the old Zelle switch on got its Zelle type turned on, and an account mapped to the old `zelle` tender was copied to the type's source (unless the type already had one). The old Zelle phone or email text is no longer shown anywhere; put it in the type's name or your receipt footer if customers need it.
+
+The server still accepts method `zelle` (older registers with queued sales, API clients). Those payments, and every earlier one, are not rewritten; reports, the drawer breakdown, the journal and receipts show them as "Zelle", and a type named Zelle is counted on the same line.
+
+## Where else payment types work
+
+Besides register sales, the same enabled types, with the same reference rules, are offered as buttons on:
+
+- **Pickup pay** (Take payment on an unpaid pickup order): `POST /api/pickup/orders/:id/pay` accepts `{ method: 'custom', tenderTypeId, reference?, amount }`. Cancelling a paid pickup order records the refund against the same type's name.
+- **Invoice payments** (Record payment on an invoice, and the counter payment screen): `POST /api/invoices/:id/payments` accepts `{ method: 'custom', tenderTypeId, reference?, amountCents }`. The payment stores the type id and a copy of its name; the invoice screen, its PDF and the payment history show the name and reference. Invoice payments post to the same journal source as register sales of that type, so the account mapping applies.
+- **Membership payments** (Record payment on the Memberships screen, which pays the renewal invoice): `POST /api/admin/memberships/subscriptions/:id/payments` accepts the same fields. Card-on-file renewals stay card.
+
+An unknown type, another shop's type or a switched-off type is refused with the same 400 as at the register; a required reference left blank is refused. A type used by any of these payments cannot be deleted.
 
 ## Offline
 

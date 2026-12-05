@@ -53,6 +53,7 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
+  ORDER_METHOD_LABEL_SQL,
   TENDER_LABEL_SQL,
   TENDER_TYPE_COLUMNS,
   tenderTypeFromRow,
@@ -3350,9 +3351,9 @@ export class PostgresAdapter {
       if (!before) throw new NotFoundError('Invoice');
       assertPayable(before, input.amountCents);
       const inserted = await client.query(
-        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
+        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by, tender_type_id, tender_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId, input.tenderTypeId ?? null, input.tenderName ?? null]
       );
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3530,7 +3531,7 @@ export class PostgresAdapter {
   async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
     try {
       const r = await this.pool.query(
-        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) RETURNING t.id',
+        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = t.id) RETURNING t.id',
         [id]
       );
       if (r.rows.length > 0) return 'deleted';
@@ -7214,7 +7215,7 @@ export class PostgresAdapter {
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
            UNION ALL
-           SELECT LOWER(o.payment_method) as method, o.total_cents as amount
+           SELECT ${ORDER_METHOD_LABEL_SQL} as method, o.total_cents as amount
            FROM orders o
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}

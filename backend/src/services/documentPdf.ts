@@ -155,7 +155,7 @@ export function invoicePdfData(invoice: InvoiceDetail, customer: CustomerLike | 
     taxLines: taxLinesOf(invoice.taxCents),
     totalCents: invoice.totalCents,
     payments: invoice.payments.map((p) => ({
-      label: `${dateOnly(p.createdAt)} ${p.method}${p.reference ? ` (${p.reference})` : ''}`.trim(),
+      label: `${dateOnly(p.createdAt)} ${p.method === 'custom' ? (p.tenderName ?? 'Payment') : p.method === 'zelle' ? 'Zelle' : p.method}${p.reference ? ` (${p.reference})` : ''}`.trim(),
       cents: p.amountCents,
     })),
     balanceDueCents: invoice.balanceCents,

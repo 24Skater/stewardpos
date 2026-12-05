@@ -237,6 +237,23 @@ describeSqlite('journal', () => {
       expect(day.debitCents).toBe(day.creditCents);
     });
 
+    it('posts an invoice payment taken in a type to that type, mapped like a sale, and labels legacy zelle', async () => {
+      const venmo = await h.adapter.createTenderType({ name: 'Venmo', enabled: true, referenceMode: 'none', referenceLabel: null });
+      const { invoice } = await h.adapter.createInvoice({
+        status: 'sent', issueDate: '2026-01-01', dueDate: '2026-02-01', notes: null, actorId: null, nowMs: at('2026-01-15T15:00:00Z'),
+        source: { kind: 'lines', customerId: null, subtotalCents: 900, taxCents: 0, totalCents: 900, lines: [{ description: 'Work', quantity: 1, unitPriceCents: 900, lineTotalCents: 900 }] },
+      });
+      const base = { invoiceId: invoice.id, registerId: null, drawerSessionId: null, actorId: null, nowMs: at('2026-01-15T16:00:00Z'), reference: null };
+      await h.adapter.recordInvoicePayment({ ...base, method: 'custom', amountCents: 600, tenderTypeId: venmo.id, tenderName: 'Venmo' });
+      await h.adapter.recordInvoicePayment({ ...base, method: 'zelle', amountCents: 300 });
+      await h.adapter.setAccountMapping('tender', `custom:${venmo.id}`, '1110 Venmo clearing');
+      const day = await buildDailySummary('2026-01-15');
+
+      expect(line(day, 'tender', `custom:${venmo.id}`)).toMatchObject({ side: 'debit', cents: 600, label: 'Tender: Venmo', accountRef: '1110 Venmo clearing' });
+      expect(line(day, 'tender', 'zelle')).toMatchObject({ cents: 300, label: 'Tender: Zelle' });
+      expect(day.debitCents).toBe(day.creditCents);
+    });
+
     it('names a type it cannot find rather than showing its id', async () => {
       const orderId = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 100]], pay: [] });
       h.db.prepare("INSERT INTO payments (id, order_id, method, amount_cents, created_at) VALUES (?, ?, 'custom', 100, ?)").run(id(), orderId, at('2026-01-15T15:00:00Z'));

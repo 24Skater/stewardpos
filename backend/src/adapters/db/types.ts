@@ -363,7 +363,7 @@ export interface PickupSearch {
 
 /** What the counter records when it takes payment for an order that arrived unpaid. */
 export interface PickupPaymentInput {
-  payments: Array<{ method: string; amount: number; reference?: string }>;
+  payments: Array<{ method: string; amount: number; reference?: string; tenderTypeId?: string; tenderName?: string }>;
   paymentMethod: string;
   amountTendered?: number;
   changeGiven?: number;

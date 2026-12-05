@@ -91,6 +91,7 @@ type TenderNames = ReadonlyMap<string, string>;
 function labelFor(kind: JournalSourceKind, id: string | null, tenderNames: TenderNames = new Map()): string {
   const base = KIND_LABELS[kind];
   if (kind === 'tender' && id?.startsWith(CUSTOM_REF_PREFIX)) return `${base}: ${tenderNames.get(id) ?? 'custom payment type'}`;
+  if (kind === 'tender' && id === 'zelle') return `${base}: Zelle`;
   if (kind === 'tender' && id === 'gift_card') return 'Tender: gift card (liability redeemed)';
   if (kind === 'tender' && id === 'store_credit') return 'Tender: store credit (liability)';
   return id ? `${base}: ${id}` : base;

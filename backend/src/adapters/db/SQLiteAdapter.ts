@@ -54,6 +54,7 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
+  ORDER_METHOD_LABEL_SQL,
   TENDER_LABEL_SQL,
   TENDER_TYPE_COLUMNS,
   tenderTypeFromRow,
@@ -3150,12 +3151,12 @@ export class SQLiteAdapter {
       const inserted = this.db
         .prepare(
           `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id,
-                                         drawer_session_id, recorded_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
+                                         drawer_session_id, recorded_by, created_at, tender_type_id, tender_name)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`
         )
         .get(
           INVOICE_ORG_ID, input.invoiceId, input.method, input.amountCents, input.reference, input.registerId,
-          input.drawerSessionId, input.actorId, input.nowMs
+          input.drawerSessionId, input.actorId, input.nowMs, input.tenderTypeId ?? null, input.tenderName ?? null
         ) as DbRow;
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3326,7 +3327,7 @@ export class SQLiteAdapter {
   async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
     try {
       const deleted = this.db
-        .prepare('DELETE FROM tender_types WHERE id = ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = tender_types.id)')
+        .prepare('DELETE FROM tender_types WHERE id = ? AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = tender_types.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = tender_types.id)')
         .run(id);
       if (deleted.changes > 0) return 'deleted';
       return (await this.getTenderType(id)) ? 'in_use' : 'missing';
@@ -7004,7 +7005,7 @@ export class SQLiteAdapter {
              JOIN orders o ON o.id = p.order_id
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
              UNION ALL
-             SELECT LOWER(o.payment_method) as method, o.total_cents as amount
+             SELECT ${ORDER_METHOD_LABEL_SQL} as method, o.total_cents as amount
              FROM orders o
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
                AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)

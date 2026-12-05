@@ -11,7 +11,7 @@ export const INVOICE_ORG_ID = '00000000-0000-0000-0000-000000000001';
 
 export type InvoiceStatus = 'draft' | 'sent' | 'partly_paid' | 'paid' | 'void' | 'overdue';
 /** store_credit and gift_card are not accepted: they need ledger redemption (see docs/guides/quotes-invoices.md). */
-export type InvoicePaymentMethod = 'cash' | 'card' | 'zelle' | 'other';
+export type InvoicePaymentMethod = 'cash' | 'card' | 'zelle' | 'other' | 'custom';
 
 /** Statuses a new invoice may start in; the rest are reached by payments, voiding and the overdue job. */
 export type InvoiceStartStatus = 'draft' | 'sent';
@@ -57,6 +57,9 @@ export interface InvoicePayment {
   method: InvoicePaymentMethod;
   amountCents: number;
   reference: string | null;
+  /** The shop's payment type for a 'custom' payment, with its name as it stood then. */
+  tenderTypeId: string | null;
+  tenderName: string | null;
   orderId: string | null;
   registerId: string | null;
   drawerSessionId: string | null;
@@ -114,6 +117,8 @@ export interface NewInvoicePayment {
   method: InvoicePaymentMethod;
   amountCents: number;
   reference: string | null;
+  tenderTypeId?: string | null;
+  tenderName?: string | null;
   registerId: string | null;
   /** Set only for a cash payment taken at a register whose drawer is open. */
   drawerSessionId: string | null;
@@ -182,6 +187,8 @@ export function invoicePaymentFromRow(r: DbRow): InvoicePayment {
     method: r.method,
     amountCents: Number(r.amount_cents),
     reference: r.reference ?? null,
+    tenderTypeId: r.tender_type_id ?? null,
+    tenderName: r.tender_name ?? null,
     orderId: r.order_id ?? null,
     registerId: r.register_id ?? null,
     drawerSessionId: r.drawer_session_id ?? null,
