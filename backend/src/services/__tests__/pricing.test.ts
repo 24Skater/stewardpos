@@ -308,8 +308,15 @@ describe('a donation in a sale', () => {
     expect(priced.items[1].taxCents).toBe(0);
   });
 
-  it('does not make a cart of its own: an order still needs an item', () => {
-    expect(() => repriceOrder([], catalog, { ...tax, donation })).toThrow(/at least one item/);
+  it('can stand alone: subtotal is the donation, no tax, a discount has nothing to apply to', () => {
+    const priced = repriceOrder([], catalog, { ...tax, donation, requestedDiscount: 3 });
+    expect(priced).toMatchObject({ subtotal: 5, discountTotal: 0, taxTotal: 0, total: 5, donationCents: 500 });
+    expect(priced.items).toHaveLength(1);
+    expect(priced.items[0].kind).toBe('donation');
+  });
+
+  it('still refuses a sale with neither an item nor a donation', () => {
+    expect(() => repriceOrder([], catalog, tax)).toThrow(/at least one item/);
   });
 
   it('reports no donation when none was given', () => {

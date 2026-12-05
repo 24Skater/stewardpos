@@ -161,10 +161,10 @@ describe('a donation on a sale', () => {
     expect(createOrder).not.toHaveBeenCalled();
   });
 
-  it('does not make a sale by itself', async () => {
-    const response = await request(app)
-      .post('/api/orders/quote').set(auth()).send({ items: [], donation: { amountCents: 500 } });
+  it('still refuses a sale with neither items nor a donation', async () => {
+    const response = await request(app).post('/api/orders/quote').set(auth()).send({ items: [] });
     expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/at least one item/);
   });
 });
 
@@ -214,5 +214,70 @@ describe('a donation on a queued offline sale', () => {
       orgId: DEFAULT_ORG_ID,
     });
     expect(response.status).toBe(400);
+  });
+});
+
+describe('a donation-only sale (T-72)', () => {
+  const ONLY = { items: [] as unknown[], donation: { amountCents: 500 } };
+  const payOnly = (body: Record<string, unknown> = {}) =>
+    request(app).post('/api/orders').set(auth()).send({ ...ONLY, paymentMethod: 'Cash', ...body });
+
+  it('quotes subtotal = donation, tax 0, no discount', async () => {
+    const response = await request(app).post('/api/orders/quote').set(auth()).send(ONLY);
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ subtotal: 5, taxTotal: 0, discountTotal: 0, total: 5, donationCents: 500 });
+  });
+
+  it('records one donation line, tax 0, paid in cash', async () => {
+    const response = await payOnly({ cashTendered: 10 });
+    expect(response.status).toBe(201);
+    const order = stored();
+    expect(order).toMatchObject({ subtotal: 5, taxTotal: 0, total: 5, donationCents: 500 });
+    expect(order.items).toHaveLength(1);
+    expect(order.items[0]).toMatchObject({ productId: DONATION_LINE_ID, kind: 'donation', lineTotal: 5, taxCents: 0 });
+    expect(order.payments).toEqual([{ method: 'cash', amount: 5 }]);
+  });
+
+  it('ignores a discount that has nothing to apply to', async () => {
+    const response = await payOnly({
+      appliedDiscounts: [{ source: 'manual', type: 'percentage', value: 100, reason: 'test' }],
+    });
+    expect(response.status).toBe(201);
+    expect(stored()).toMatchObject({ discountTotal: 0, total: 5 });
+  });
+
+  it('has a tip base of 0, so a percentage tip is 0', async () => {
+    getSettings.mockResolvedValue({ ...ON, features: { donations: true, tips: true } });
+    const response = await request(app)
+      .post('/api/orders/quote').set(auth()).send({ ...ONLY, tip: { presetBps: 2000 } });
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ tip: 0, total: 5 });
+  });
+
+  it('charges the card for a donation alone', async () => {
+    const response = await request(app).post('/api/terminal/charge').set(auth()).send(ONLY);
+    expect(response.status).toBeLessThan(300);
+    expect(createCharge).toHaveBeenCalledWith(500, expect.any(String), expect.anything());
+  });
+
+  it('is repriced on sync when queued offline', async () => {
+    const response = await payOnly({
+      idempotencyKey: '3f6c1f0e-8f0b-4d57-9a43-0b6b3f2f2f12',
+      offlineCreatedAt: 1_700_000_000_000,
+      shownTotalCents: 500,
+      orgId: DEFAULT_ORG_ID,
+    });
+    expect(response.status).toBe(201);
+    expect(stored()).toMatchObject({ donationCents: 500, total: 5 });
+  });
+
+  it('is refused when donations are off, over the cap, or empty', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.1, features: {}, config: {} });
+    expect((await payOnly()).status).toBe(403);
+    getSettings.mockResolvedValue({ ...ON, config: { donationMaxCents: 100 } });
+    expect((await payOnly()).status).toBe(400);
+    getSettings.mockResolvedValue(ON);
+    expect((await payOnly({ donation: undefined })).status).toBe(400);
+    expect(createOrder).not.toHaveBeenCalled();
   });
 });

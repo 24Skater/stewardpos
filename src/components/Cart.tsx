@@ -180,7 +180,7 @@ export default function Cart({ items, onUpdateQuantity, onRemoveItem, onCheckout
         <Button 
           className="w-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold"
           size="lg"
-          disabled={items.length === 0 && giftCardsCents.length === 0}
+          disabled={items.length === 0 && giftCardsCents.length === 0 && donationCents === null}
           onClick={onCheckout}
         >
           Checkout

@@ -256,6 +256,16 @@ describeSqlite('journal', () => {
     expect(day.debitCents).toBe(500);
   });
 
+  it('books a donation-only sale as tender debit and donation credit, balanced', async () => {
+    sale({ when: '2026-01-16T15:00:00Z', lines: [], donation: 500, pay: [['cash', 500]] });
+    const day = await buildDailySummary('2026-01-16');
+
+    expect(line(day, 'donation', null)).toMatchObject({ side: 'credit', cents: 500 });
+    expect(line(day, 'tender', 'cash')).toMatchObject({ side: 'debit', cents: 500 });
+    expect(day.lines).toHaveLength(2);
+    expect(day.debitCents).toBe(day.creditCents);
+  });
+
   it('books a donation to its own source, unmapped by default, and reverses it on a refund', async () => {
     const o = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 1000]], donation: 500, tax: [['State', 40]], pay: [['cash', 1540]] });
     const day = await buildDailySummary('2026-01-15');

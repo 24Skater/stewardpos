@@ -122,9 +122,9 @@ export const appliedDiscountSchema = z.object({
  * no customer, and no totals to ignore, and asking for them would suggest they
  * mattered.
  */
-/** Catalog items and gift cards sold both count as something to sell; a cart needs at least one. */
-function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[] }): boolean {
-  return cart.items.length + cart.giftCards.length > 0;
+/** Items, gift cards sold and a donation all count as something to sell; a cart needs at least one. A donation can stand alone. */
+function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[]; donation?: unknown }): boolean {
+  return cart.items.length + cart.giftCards.length > 0 || cart.donation !== undefined;
 }
 
 /** One line of a cart to price: the same shape the quote and the customer display take. */

@@ -598,13 +598,8 @@ export default function POS() {
   );
   const calculateTotals = () => totals;
 
-  // A donation rides on a sale: emptying the cart takes it off.
   useEffect(() => {
-    if (cart.length === 0 && giftSales.length === 0) setDonation(null);
-  }, [cart.length, giftSales.length]);
-
-  useEffect(() => {
-    if (cart.length === 0 && giftSales.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
     let stale = false;
     const timer = setTimeout(() => {
       void (async () => {
@@ -1085,7 +1080,7 @@ export default function POS() {
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0 && giftSales.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
     setCheckoutOpen(true);
   };
 
@@ -1607,7 +1602,6 @@ export default function POS() {
               <Button
                 variant="outline"
                 onClick={() => setDonationOpen(true)}
-                disabled={cart.length === 0}
                 className="border-border"
                 size="sm"
               >
@@ -1820,7 +1814,7 @@ export default function POS() {
           className="rounded-full shadow-lg bg-primary hover:bg-primary/90 text-primary-foreground"
           onClick={handleCheckout}
         >
-          Cart ({cart.length + giftSales.length})
+          Cart ({cart.length + giftSales.length + (donation === null ? 0 : 1)})
         </Button>
       </div>
 

@@ -99,6 +99,17 @@ describe('POST /api/inbound/orders', () => {
     expect(priceCart.mock.calls[0][3]).toEqual({ donation: { amountCents: 500 } });
   });
 
+  it('accepts an order with only a donation, and refuses one with no lines and no donation (T-72)', async () => {
+    const ok = await post(body({ lines: [], donation: { amountCents: 500 } }));
+    expect(ok.status).toBe(201);
+    expect(priceCart.mock.calls[0][0]).toEqual([]);
+    expect(priceCart.mock.calls[0][3]).toEqual({ donation: { amountCents: 500 } });
+
+    const empty = await post(body({ lines: [] }));
+    expect(empty.status).toBe(400);
+    expect(empty.body.error).toMatch(/at least one line/);
+  });
+
   it('refuses a donation that is not whole cents or carries other keys', async () => {
     expect((await post(body({ donation: { amountCents: 0 } }))).status).toBe(400);
     expect((await post(body({ donation: { amountCents: 1.5 } }))).status).toBe(400);

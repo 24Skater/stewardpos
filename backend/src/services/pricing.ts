@@ -235,7 +235,7 @@ export function repriceOrder(
 ): PricedOrder {
   const giftCardCents = options.giftCardCents ?? [];
   const serviceLines = options.serviceLines ?? [];
-  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0) {
+  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0 && !options.donation) {
     throw new ValidationError('An order needs at least one item');
   }
 

@@ -125,11 +125,11 @@ vi.mock('../../../services/cartPricing', async (importOriginal) => {
   return {
     ...original,
     // One $10.00 coffee, $1.00 tax; the tip goes through the real tip rules.
-    priceCart: vi.fn(async (items: Array<{ quantity: number }>, _d: unknown, _a: unknown, options: { tip?: TipRequest }) => {
-      if (items.length === 0) throw new Error('priceCart called with no items');
+    priceCart: vi.fn(async (items: Array<{ quantity: number }>, _d: unknown, _a: unknown, options: { tip?: TipRequest; donation?: unknown }) => {
+      if (items.length === 0 && !options.donation) throw new Error('priceCart called with no items');
       const tipCents = resolveTipCents(options.tip, 1000, settings);
       return {
-        items: [{ nameSnapshot: 'Coffee', size: 'Large', color: undefined, modifiers: [{ optionId: 'o', name: 'Oat milk', priceDelta: 0 }], quantity: items[0].quantity, unitPrice: 10, lineTotal: 10, costCents: 400, taxCents: 100 }],
+        items: [{ nameSnapshot: 'Coffee', size: 'Large', color: undefined, modifiers: [{ optionId: 'o', name: 'Oat milk', priceDelta: 0 }], quantity: items[0]?.quantity ?? 1, unitPrice: 10, lineTotal: 10, costCents: 400, taxCents: 100 }],
         subtotal: 10, discountTotal: 0, taxTotal: 1, tip: tipCents / 100, total: 11 + tipCents / 100, netSalesCents: 1000,
       };
     }),
@@ -506,6 +506,14 @@ describe('stream', () => {
     } finally {
       stream.close();
     }
+  });
+
+  it('shows a donation-only cart instead of going idle (T-72)', async () => {
+    const put = await putCart({ items: [], donation: { amountCents: 500 } });
+
+    expect(put.status).toBe(200);
+    expect(put.body.data.lines).toHaveLength(1);
+    expect(put.body.data.paymentStatus).toBe('cart');
   });
 
   it('is closed when the display is revoked, and the token stops working', async () => {

@@ -15,9 +15,18 @@ Changing settings needs the same permission as the other checkout settings.
 
 ## At the register
 
-With a sale in the cart, **Add donation** offers the preset amounts, **Round up** (the amount that brings the total to the next whole dollar, shown only when the total is not whole) and a custom amount. There is one donation per sale: choosing again replaces it, and **Remove** (or the trash icon on its cart line) takes it off before payment. A donation cannot be rung on its own; the sale needs an item or a gift card.
-
+With a sale in the cart, **Add donation** offers the preset amounts, **Round up** (the amount that brings the total to the next whole dollar, shown only when the total is not whole) and a custom amount. There is one donation per sale: choosing again replaces it, and **Remove** (or the trash icon on its cart line) takes it off before payment.
 The amount is a whole number of cents, at least 1 and at most `donationMaxCents`. The register sends only the amount; the server checks it and prices the line, and never uses a total from the client (`donation: { amountCents }` on `POST /api/orders`, `/api/orders/quote`, `/api/terminal/charge` and the customer display cart). A tip is worked out on the sale without the donation.
+
+## A donation on its own
+
+Someone who only wants to give is rung up as a donation-only sale: **Add donation** works on an empty cart, the cart shows just the donation line and Checkout is on. A sale with neither an item, a gift card nor a donation is still refused ("A sale needs at least one item"). The same holds on `POST /api/orders`, `/api/orders/quote`, `/api/terminal/charge`, the customer display cart, queued offline sales and inbound orders (`lines` may be empty when `donation` is present).
+
+- Subtotal and total are the donation; tax is 0.
+- A discount has nothing to apply to (donations are never discounted), so it is ignored, as on any sale where it exceeds the discountable amount; it is not an error.
+- A tip is worked out on the sale without the donation, so a donation-only sale has a tip base of 0 and a percentage tip is 0.
+- Sales summary: the sale adds nothing to gross or net sales, item sales or margin, shows in **Donations** and in the drawer's **Donations taken**, and does count in the order count (it is a transaction).
+- Journal: tender debit and donation credit only. Refund: the donation line refunds in full. Webhook: `order.created` with a single line of `kind: "donation"`. Campaign tagging works as for any sale.
 
 ## Receipt, refunds and reports
 
