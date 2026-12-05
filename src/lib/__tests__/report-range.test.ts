@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeRange, endOfStoreDay, periodRange, shiftDay, startOfStoreDay, toDateInput } from '../report-range';
+import { describeRange, endOfStoreDay, isKnownTimeZone, periodRange, shiftDay, startOfStoreDay, toDateInput } from '../report-range';
 
 /**
  * The period presets.
@@ -114,5 +114,20 @@ describe('describeRange', () => {
 
   it('says so when there are no bounds', () => {
     expect(describeRange({})).toBe('All time');
+  });
+});
+
+describe('an unknown store time zone', () => {
+  it('is reported as unknown; a blank zone means UTC and is fine', () => {
+    expect(isKnownTimeZone('America/Los_Angeles')).toBe(true);
+    expect(isKnownTimeZone(undefined)).toBe(true);
+    expect(isKnownTimeZone('Not/A_Zone')).toBe(false);
+  });
+
+  it('counts days in UTC', () => {
+    const lateUtc = Date.parse('2026-12-05T23:30:00.000Z');
+    expect(toDateInput(lateUtc, 'Not/A_Zone')).toBe('2026-12-05');
+    expect(toDateInput(Number.NaN)).toBe('');
+    expect(startOfStoreDay('2026-12-05', 'Not/A_Zone')).toBe(Date.parse('2026-12-05T00:00:00.000Z'));
   });
 });
