@@ -23,7 +23,7 @@ function dataStep(): string {
 }
 
 const zelle = async (orgId: string) =>
-  (await h.query("SELECT id, enabled, reference_mode, reference_label FROM tender_types WHERE org_id = $1 AND lower(name) = 'zelle'", [orgId])).rows;
+  (await h.query("SELECT id, enabled, reference_mode, reference_label, cashier_note, legacy_method FROM tender_types WHERE org_id = $1 AND lower(name) = 'zelle'", [orgId])).rows;
 const tenderMappings = async (orgId: string) =>
   (await h.query("SELECT source_id, account_ref FROM account_mappings WHERE org_id = $1 AND source_kind = 'tender' ORDER BY source_id", [orgId])).rows;
 
@@ -45,6 +45,8 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
+  await h.query('DELETE FROM payments WHERE order_id IN (SELECT id FROM orders WHERE org_id = ANY($1))', [ORGS]);
+  await h.query('DELETE FROM orders WHERE org_id = ANY($1)', [ORGS]);
   await h.query('DELETE FROM invoice_payments WHERE org_id = ANY($1)', [ORGS]);
   await h.query('DELETE FROM invoices WHERE org_id = ANY($1)', [ORGS]);
   await h.query('DELETE FROM account_mappings WHERE org_id = ANY($1)', [ORGS]);
@@ -73,7 +75,12 @@ describe('migration 077 data step', () => {
     expect(await tenderMappings(ORG_OFF)).toEqual([{ source_id: 'zelle', account_ref: `${mark} 1210` }]);
 
     const config = (await h.query('SELECT config FROM settings WHERE org_id = $1', [ORG_ON])).rows[0].config as { paymentMethods: { zelle: unknown } };
-    expect(config.paymentMethods.zelle).toEqual({ enabled: false, destination: 'pay@shop.test' });
+    expect(config.paymentMethods.zelle).toEqual({ enabled: false });
+
+    // The old destination becomes the type's note, for a converted org and for one whose switch was off; the type is the legacy zelle one.
+    for (const orgId of ORGS) {
+      expect(await zelle(orgId)).toEqual([expect.objectContaining({ cashier_note: 'pay@shop.test', legacy_method: 'zelle' })]);
+    }
   });
 
   it('is idempotent: running it again leaves a type the owner switched off, and the mappings, alone', async () => {
@@ -83,6 +90,28 @@ describe('migration 077 data step', () => {
     expect(await zelle(ORG_ON)).toEqual([expect.objectContaining({ enabled: false })]);
     expect(await zelle(ORG_ON)).toHaveLength(1);
     expect(await tenderMappings(ORG_ON)).toEqual(before);
+  });
+});
+
+describe('reports group by payment type', () => {
+  it('keeps one line for a renamed Zelle type, folding legacy zelle rows in, and a Zelle line where the org has no type', async () => {
+    const a = h.as(ORG_ON);
+    const typeId = String((await zelle(ORG_ON))[0].id);
+    const type = { id: typeId };
+    const sale = (payments: Array<Record<string, unknown>>, total: number) =>
+      a.createOrder({ items: [], subtotal: total, total, paymentMethod: 'Zelle', payments });
+    await sale([{ method: 'custom', amount: 7, tenderTypeId: type.id, tenderName: 'Zelle' }], 7);
+    await a.updateTenderType(type.id, { name: `${mark} Zelle - Youth Fund` });
+    await sale([{ method: 'custom', amount: 5, tenderTypeId: type.id, tenderName: `${mark} Zelle - Youth Fund` }], 5);
+    await sale([{ method: 'zelle', amount: 3 }], 3);
+    const range = { from: Date.now() - 60_000, to: Date.now() + 60_000 };
+    expect(await a.getPaymentMix(range)).toContainEqual({ method: `${mark} Zelle - Youth Fund`, count: 3, amount: 15 });
+
+    // ORG_NEW's type is removed from play here: with no type holding the legacy method, zelle keeps its own line.
+    const b = h.as(ORG_NEW);
+    await h.query("UPDATE tender_types SET legacy_method = NULL WHERE org_id = $1", [ORG_NEW]);
+    await b.createOrder({ items: [], subtotal: 4, total: 4, paymentMethod: 'zelle', payments: [{ method: 'zelle', amount: 4 }] });
+    expect(await b.getPaymentMix(range)).toContainEqual({ method: 'Zelle', count: 1, amount: 4 });
   });
 });
 

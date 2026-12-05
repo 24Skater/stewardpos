@@ -17,6 +17,11 @@ Pickup pay, invoice payments and membership payments (a manual membership paymen
 - UI: enabled types as buttons with the reference box on the pickup pay screen, the invoice record-payment form and the membership payment form.
 - Refunds: cancelling a paid pickup order records the refund against the same type (by its name). A type used by an invoice payment cannot be deleted either.
 
+## C. Council follow-ups
+- **Cashier note.** `tender_types.cashier_note` (optional text, at most 80 characters, trimmed, empty becomes null), edited on the payment types screen ("Note shown to the cashier") and shown in small muted text under the type's button at the register and on the pickup, invoice and membership screens; not on receipts. The migration copies the old Zelle destination (`settings.config.paymentMethods.zelle.destination`) into the Zelle type's note when the note is empty, whether the old switch was on or off, then removes it from settings.
+- **One control.** The method select on the pickup, invoice and membership forms is replaced by one row of buttons: the built-in methods each form allows, then the enabled types, with the reference box for a type. One choice at a time: a built-in clears the type and reference; a type is method `custom` with its id.
+- **Reports group by type.** `tender_types.legacy_method` (unique per org when set) is 'zelle' on the Zelle type. The payment mix and the drawer breakdown group custom payments by `tender_type_id` and fold legacy rows whose method equals a type's `legacy_method` into that type, labelled with the type's current name; legacy `zelle` with no such type stays a "Zelle" line. Saved name snapshots and the accounting sources do not change.
+
 ## Not now
 Refunding invoice payments (none exist today); card-present processing for custom types; per-type fees.
 

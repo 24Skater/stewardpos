@@ -22,6 +22,7 @@ const router = Router();
 router.use(authenticate);
 
 const label = z.string().trim().max(40).nullable().transform((v) => v || null);
+const note = z.string().trim().max(80).nullable().transform((v) => v || null);
 // The built-in methods' names: the register, offline queue and reports key payments by these, so a custom type
 // called "Card" would be refused offline and read as a card sale. Zelle and Other are custom types now, so allowed.
 const RESERVED_NAMES = new Set(['cash', 'card', 'store credit', 'gift card', 'membership credit', 'split', 'payment']);
@@ -36,6 +37,7 @@ const createSchema = z.object({
   enabled: z.boolean().default(true),
   referenceMode: z.enum(['none', 'optional', 'required']).default('none'),
   referenceLabel: label.default(null),
+  cashierNote: note.default(null),
 });
 const updateSchema = partialUpdate(
   z.object({
@@ -44,6 +46,7 @@ const updateSchema = partialUpdate(
     sortOrder: z.number().int().min(0).max(10_000),
     referenceMode: z.enum(['none', 'optional', 'required']),
     referenceLabel: label,
+    cashierNote: note,
   })
 );
 const idSchema = z.string().uuid();

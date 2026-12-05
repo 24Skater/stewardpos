@@ -48,6 +48,7 @@ describeSqlite('migration 074 (one Zelle) on SQLite', () => {
     const config = enabled === undefined ? {} : { paymentMethods: { zelle: { enabled, destination: 'pay@shop.test' } } };
     db.prepare('INSERT OR REPLACE INTO settings (id, config) VALUES (1, ?)').run(JSON.stringify(config));
   };
+  const zelleRow = () => db.prepare("SELECT cashier_note, legacy_method FROM tender_types WHERE lower(name) = 'zelle'").get() as Record<string, unknown>;
   const zelle = () => db.prepare("SELECT id, enabled, reference_mode, reference_label FROM tender_types WHERE lower(name) = 'zelle'").all() as Array<Record<string, unknown>>;
   const mappings = () => db.prepare("SELECT source_id, account_ref FROM account_mappings WHERE source_kind = 'tender' ORDER BY source_id").all() as Array<Record<string, string>>;
   const mapLegacy = (ref: string) => db.prepare("INSERT INTO account_mappings (source_kind, source_id, account_ref) VALUES ('tender', 'zelle', ?)").run(ref);
@@ -63,7 +64,8 @@ describeSqlite('migration 074 (one Zelle) on SQLite', () => {
     expect(zelle()).toEqual([expect.objectContaining({ id: typeId, enabled: 1, reference_mode: 'optional' })]);
     expect(mappings()).toEqual([{ source_id: `custom:${typeId}`, account_ref: '1210' }, { source_id: 'zelle', account_ref: '1210' }]);
     const config = JSON.parse((db.prepare('SELECT config FROM settings WHERE id = 1').get() as { config: string }).config);
-    expect(config.paymentMethods.zelle).toEqual({ enabled: false, destination: 'pay@shop.test' });
+    expect(config.paymentMethods.zelle).toEqual({ enabled: false });
+    expect(zelleRow()).toMatchObject({ cashier_note: 'pay@shop.test', legacy_method: 'zelle' });
   });
 
   it.each([[false], [undefined]])('leaves the type off and copies nothing when the switch is %s', (state) => {
@@ -74,11 +76,41 @@ describeSqlite('migration 074 (one Zelle) on SQLite', () => {
     expect(mappings()).toEqual([{ source_id: 'zelle', account_ref: '1210' }]);
   });
 
+  it('copies the destination into the note of a Zelle type left off', () => {
+    setSwitch(false);
+    migrate();
+    expect(zelleRow()).toEqual({ cashier_note: 'pay@shop.test', legacy_method: 'zelle' });
+  });
+
+  it('keeps a note the type already has and drops the old destination either way', () => {
+    setSwitch(true);
+    migrate();
+    db.prepare("UPDATE tender_types SET cashier_note = 'Mine' WHERE lower(name) = 'zelle'").run();
+    setSwitch(true);
+    db.exec(dataStep());
+    expect(zelleRow().cashier_note).toBe('Mine');
+    const config = JSON.parse((db.prepare('SELECT config FROM settings WHERE id = 1').get() as { config: string }).config);
+    expect(config.paymentMethods.zelle).not.toHaveProperty('destination');
+  });
+
+  it('caps a long destination at 80 characters and leaves no note for a blank one', () => {
+    db.prepare('INSERT OR REPLACE INTO settings (id, config) VALUES (1, ?)').run(JSON.stringify({ paymentMethods: { zelle: { enabled: false, destination: `  ${'a'.repeat(100)} ` } } }));
+    migrate();
+    expect(String(zelleRow().cashier_note)).toHaveLength(80);
+
+    db.close();
+    open('blank.db');
+    db.prepare('INSERT OR REPLACE INTO settings (id, config) VALUES (1, ?)').run(JSON.stringify({ paymentMethods: { zelle: { enabled: false, destination: '   ' } } }));
+    migrate();
+    expect(zelleRow().cashier_note).toBeNull();
+  });
+
   it('creates the type when it is missing', () => {
     setSwitch(true);
     db.prepare("DELETE FROM tender_types WHERE lower(name) = 'zelle'").run();
     migrate();
     expect(zelle()).toEqual([expect.objectContaining({ enabled: 1, reference_mode: 'optional', reference_label: 'Confirmation #' })]);
+    expect(zelleRow().legacy_method).toBe('zelle');
   });
 
   it('does not overwrite an account the type already has', () => {

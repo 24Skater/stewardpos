@@ -54,8 +54,8 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
-  ORDER_METHOD_LABEL_SQL,
-  TENDER_LABEL_SQL,
+  ORDER_GROUP_SQL,
+  TENDER_GROUP_SQL,
   TENDER_TYPE_COLUMNS,
   tenderTypeFromRow,
   tenderTypePatchColumns,
@@ -3296,11 +3296,11 @@ export class SQLiteAdapter {
     try {
       const row = this.db
         .prepare(
-          `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label)
-           VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), ?, ?)
+          `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label, cashier_note)
+           VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), ?, ?, ?)
            RETURNING ${TENDER_TYPE_COLUMNS}`
         )
-        .get(input.name, input.enabled ? 1 : 0, input.referenceMode, input.referenceLabel) as DbRow;
+        .get(input.name, input.enabled ? 1 : 0, input.referenceMode, input.referenceLabel, input.cashierNote ?? null) as DbRow;
       return tenderTypeFromRow(row);
     } catch (error) {
       if ((error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') throw new ConflictError('A payment type with that name already exists');
@@ -3342,12 +3342,15 @@ export class SQLiteAdapter {
     try {
       const rows = this.db
         .prepare(
-          `SELECT ${TENDER_LABEL_SQL} AS name, COUNT(*) AS count, SUM(p.amount_cents) AS cents
-           FROM cash_drawer_sessions s
-           JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
-                          AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
-           WHERE s.id = ?
-           GROUP BY 1 ORDER BY 3 DESC, 1`
+          `SELECT MAX(glabel) AS name, COUNT(*) AS count, SUM(cents) AS cents
+           FROM (
+             SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+             FROM cash_drawer_sessions s
+             JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                            AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+             WHERE s.id = ?
+           )
+           GROUP BY gkey ORDER BY 3 DESC, 1`
         )
         .all(sessionId) as DbRow[];
       return rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
@@ -6998,19 +7001,19 @@ export class SQLiteAdapter {
       );
       const rows = this.db
         .prepare(
-          `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+          `SELECT MAX(method) as method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
            FROM (
-             SELECT ${TENDER_LABEL_SQL} as method, p.amount_cents as amount
+             SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
              FROM payments p
              JOIN orders o ON o.id = p.order_id
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
              UNION ALL
-             SELECT ${ORDER_METHOD_LABEL_SQL} as method, o.total_cents as amount
+             SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
              FROM orders o
              WHERE o.created_at >= ? AND o.created_at <= ?${clause}
                AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
            )
-           GROUP BY method
+           GROUP BY gkey
            ORDER BY amount DESC, method`
         )
         .all(

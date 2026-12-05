@@ -72,7 +72,7 @@ describeSqlite('tender types on SQLite', () => {
     ]);
   });
 
-  it('reports each custom type under the name it was rung under, beside the built-in methods', async () => {
+  it('reports each custom type on one line under its current name, beside the built-in methods', async () => {
     const venmo = await h.adapter.createTenderType(NEW_TYPE);
     await sellOn(h, venmo.id, 'Venmo');
     await h.adapter.updateTenderType(venmo.id, { name: 'Venmo Business' });
@@ -81,10 +81,44 @@ describeSqlite('tender types on SQLite', () => {
 
     const range = { from: Date.now() - DAY, to: Date.now() + DAY };
     expect(await h.adapter.getPaymentMix(range)).toEqual([
-      { method: 'Venmo', count: 1, amount: 10 },
-      { method: 'Venmo Business', count: 1, amount: 10 },
+      { method: 'Venmo Business', count: 2, amount: 20 },
       { method: 'cash', count: 1, amount: 4 },
     ]);
+  });
+
+  it('keeps a cashier note, trims nothing itself, and clears it with null', async () => {
+    const note = await h.adapter.createTenderType({ ...NEW_TYPE, cashierNote: 'Send to 555-0100' });
+    expect(note.cashierNote).toBe('Send to 555-0100');
+    expect((await h.adapter.createTenderType({ ...NEW_TYPE, name: 'Plain' })).cashierNote).toBeNull();
+    expect((await h.adapter.updateTenderType(note.id, { cashierNote: null }))?.cashierNote).toBeNull();
+    expect((await h.adapter.updateTenderType(note.id, { cashierNote: 'Pay @shop' }))?.cashierNote).toBe('Pay @shop');
+  });
+
+  it('folds legacy zelle rows into the Zelle type under its current name, whatever the case, and keeps old and new on one line', async () => {
+    const [zelle] = await h.adapter.listTenderTypes();
+    await h.adapter.updateTenderType(zelle.id, { name: 'Zelle - Youth Fund', enabled: true });
+    const legacy = (method: string, amount: number) =>
+      h.adapter.createOrder({ items: [], subtotal: amount, total: amount, paymentMethod: method, registerId: MAIN_REGISTER, payments: [{ method: method as 'zelle', amount }] });
+    await legacy('zelle', 5);
+    await sellOn(h, zelle.id, 'Zelle');
+    await sellOn(h, zelle.id, 'Zelle - Youth Fund');
+    // A row whose method was stored in capitals still folds in.
+    h.db.prepare("UPDATE payments SET method = 'ZELLE' WHERE method = 'zelle'").run();
+    // An order from before the payments table has only its method text.
+    const old = await legacy('Zelle', 3);
+    h.db.prepare('DELETE FROM payments WHERE order_id = ?').run(String(old.id));
+
+    const range = { from: Date.now() - DAY, to: Date.now() + DAY };
+    expect(await h.adapter.getPaymentMix(range)).toEqual([{ method: 'Zelle - Youth Fund', count: 4, amount: 28 }]);
+  });
+
+  it('keeps a Zelle line for legacy zelle rows when the org has no such type, and never folds a type with no legacy method', async () => {
+    const [zelle] = await h.adapter.listTenderTypes();
+    await h.adapter.updateTenderType(zelle.id, { name: 'Wire' });
+    h.db.prepare('UPDATE tender_types SET legacy_method = NULL WHERE id = ?').run(zelle.id);
+    await h.adapter.createOrder({ items: [], subtotal: 5, total: 5, paymentMethod: 'zelle', registerId: MAIN_REGISTER, payments: [{ method: 'zelle', amount: 5 }] });
+    const range = { from: Date.now() - DAY, to: Date.now() + DAY };
+    expect(await h.adapter.getPaymentMix(range)).toEqual([{ method: 'Zelle', count: 1, amount: 5 }]);
   });
 
   it('totals a drawer session by tender, custom types by name', async () => {

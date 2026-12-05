@@ -49,11 +49,22 @@ describe('tender type routes', () => {
     expect((await request(app).get(base).set(auth())).status).toBe(403);
   });
 
+  it('trims a cashier note, stores an empty one as null, and refuses one over 80 characters', async () => {
+    createTenderType.mockImplementation(async (input) => ({ id: 't1', sortOrder: 0, ...input }));
+    const send = (cashierNote: unknown) => request(app).post(base).set(auth()).send({ name: 'Zelle', cashierNote });
+    expect((await send('  Send to 555-0100 ')).status).toBe(201);
+    expect(createTenderType).toHaveBeenLastCalledWith(expect.objectContaining({ cashierNote: 'Send to 555-0100' }));
+    expect((await send('   ')).status).toBe(201);
+    expect(createTenderType).toHaveBeenLastCalledWith(expect.objectContaining({ cashierNote: null }));
+    expect((await send('x'.repeat(80))).status).toBe(201);
+    expect((await send('x'.repeat(81))).status).toBe(400);
+  });
+
   it('creates a type, trimming and defaulting, and audits it', async () => {
     const response = await request(app).post(base).set(auth()).send({ name: '  Venmo ', referenceMode: 'optional', referenceLabel: '  ' });
 
     expect(response.status).toBe(201);
-    expect(createTenderType).toHaveBeenCalledWith({ name: 'Venmo', enabled: true, referenceMode: 'optional', referenceLabel: null });
+    expect(createTenderType).toHaveBeenCalledWith({ name: 'Venmo', enabled: true, referenceMode: 'optional', referenceLabel: null, cashierNote: null });
     expect(createAuditLog).toHaveBeenCalled();
   });
 
