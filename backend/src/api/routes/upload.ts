@@ -9,7 +9,7 @@ import multer from 'multer';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import logger from '../../utils/logger';
-import { ValidationError } from '../../utils/errors';
+import { AppError, ValidationError } from '../../utils/errors';
 import { storage as store } from '../../storage';
 import { matchesDeclaredType } from './imageSignature';
 import { currentOrgId, DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
@@ -102,6 +102,14 @@ function handleUploadErrors(
         error.code === 'LIMIT_FILE_SIZE' ? 'That file is larger than 5MB' : error.message
       )
     );
+    return;
+  }
+  // This runs straight after the multer step, so anything that is not already one of ours is the
+  // body parser rejecting a malformed multipart request (truncated body, missing boundary). multer 2
+  // raises those as plain Errors; they are the caller's fault, not a 500.
+  if (!(error instanceof AppError)) {
+    logger.warn(`Rejected malformed upload: ${error instanceof Error ? error.message : String(error)}`);
+    next(new ValidationError('Malformed upload request'));
     return;
   }
   next(error);
