@@ -17,7 +17,16 @@ Everything an operator needs, in the order they need it.
 | Guide | What it covers |
 |-------|----------------|
 | [register-management.md](./register-management.md) | Running more than one till: locations, pairing, cashier PINs, manager overrides, loss prevention |
+| [payments.md](./payments.md) | Your own payment types (Venmo, Cash App, checks) and payment references |
+| [offline.md](./offline.md) | What the register does with no connection: offline shell, cached prices, what is still online-only |
+| [user-accounts.md](./user-accounts.md) | Adding staff, roles, deactivating, lockout protection, and how Google/OIDC sign-in will fit |
 | [api-keys.md](./api-keys.md) | Machine access: scopes, storage, revocation |
+| [inbound-orders.md](./inbound-orders.md) | Taking pickup orders from a web shop or delivery app |
+| [donations.md](./donations.md) | Adding an untaxed donation line at checkout: settings, receipt, refunds, reports |
+| [campaigns.md](./campaigns.md) | Tagging sales with a fundraiser: register default, per-campaign reports, journal class, webhook |
+| [memberships.md](./memberships.md) | Membership plans, subscriptions, the renewal job, reminders and recording payment |
+| [quickbooks-setup.md](./quickbooks-setup.md) | Connecting your own Intuit app and QuickBooks company, and what each error means |
+| [pickup.md](./pickup.md) | The counter pickup screen: finding an order, status steps, taking payment, customer messages |
 | [component-management.md](./component-management.md) | Managing the UI component set |
 | [demo.md](./demo.md) | The demo profile, and how it differs from a real install |
 

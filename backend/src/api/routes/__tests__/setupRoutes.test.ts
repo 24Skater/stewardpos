@@ -22,10 +22,14 @@ import request from 'supertest';
  */
 const getUserByEmail = vi.fn();
 const getAllUsers = vi.fn();
-const query = vi.fn();
-
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getAllUsers, pool: { query } }) },
+  default: { getAdapter: () => ({ getUserByEmail, getAllUsers }) },
+}));
+
+const readPostgresSetupState = vi.fn();
+vi.mock('../../../services/setupState', () => ({
+  readPostgresSetupState: () => readPostgresSetupState(),
+  createFirstAdmin: vi.fn(),
 }));
 
 const { default: app } = await import('../../../app');
@@ -40,10 +44,7 @@ const { default: app } = await import('../../../app');
  * guard through. Answering per query is what makes this test mean anything.
  */
 function provisioned(yes: boolean) {
-  query.mockImplementation(async (sql: string) => {
-    if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
-    return { rows: [{ count: yes ? '1' : '0' }] };
-  });
+  readPostgresSetupState.mockResolvedValue({ isInitialized: true, hasAdminUser: yes });
 }
 
 beforeEach(() => {
@@ -72,6 +73,14 @@ describe('GET /api/setup/status', () => {
     expect(response.body.data.hasAdminUser).toBe(false);
   });
 
+  it('answers 503 rather than "needs setup" when the database cannot be read', async () => {
+    readPostgresSetupState.mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const response = await request(app).get('/api/setup/status');
+
+    expect(response.status).toBe(503);
+  });
+
   it('does not leak account details, only whether one exists', async () => {
     // The status endpoint is public. Listing admin addresses here would hand an
     // attacker the usernames to spray against the login endpoint.
@@ -94,20 +103,18 @@ describe('rejectIfAlreadySetUp', () => {
     expect(response.body.error).toMatch(/already been completed/i);
   });
 
-  it('is mounted on /test-database too', async () => {
-    // Otherwise it is an unauthenticated port scanner: point it at any host and
-    // the error message reports whether a database answered.
+  it('has no /test-database probe any more, so it cannot be used as a port scanner', async () => {
     const response = await request(app)
       .post('/api/setup/test-database')
       .send({ adapter: 'postgres', host: '10.0.0.1', port: 5432, name: 'x', user: 'y', password: 'z' });
 
-    expect(response.status).toBe(409);
+    expect(response.status).toBe(404);
   });
 
   it('lets a genuinely fresh instance through to validation', async () => {
     provisioned(false);
 
-    const response = await request(app).post('/api/setup/test-database').send({});
+    const response = await request(app).post('/api/setup/complete').send({});
 
     // Past the guard, so this is the schema's complaint rather than the
     // guard's — which is what distinguishes "not allowed" from "not valid".

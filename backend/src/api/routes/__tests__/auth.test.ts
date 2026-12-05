@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 // The auth routes reach the database through this service. Stubbing it keeps these
 // as route tests — no Postgres, no SQLite native bindings, no seeded fixtures.
@@ -12,12 +13,14 @@ const updateUserLastLogin = vi.fn();
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -34,9 +37,11 @@ async function activeUser(overrides: Record<string, unknown> = {}) {
   return {
     id: 'user-1',
     email: 'test@example.com',
+    identityId: 'identity-1',
     passwordHash: await bcrypt.hash(KNOWN_PASSWORD, 4),
     name: 'Test User',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     // Back-office role by default: this file exercises the password form
     // itself, not the till-vs-back-office split (see loginPolicy.test.ts for
     // that). A till-only or roleless user would now be correctly refused with
@@ -110,14 +115,67 @@ describe('POST /api/auth/login', () => {
     expect(JSON.stringify(response.body)).not.toContain('$2');
   });
 
-  it('refuses a user whose account is not active', async () => {
-    getUserByEmail.mockResolvedValue(await activeUser({ status: 'disabled' }));
+  describe('an account that is not active', () => {
+    const NOT_ACTIVE = 'This account is not active. Ask an administrator to reactivate it.';
 
-    const response = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'test@example.com', password: KNOWN_PASSWORD });
+    it('tells the right password that the account is not active, with no token or last-login update', async () => {
+      getUserByEmail.mockResolvedValue(await activeUser({ status: 'disabled' }));
 
-    expect(response.status).toBe(401);
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'test@example.com', password: KNOWN_PASSWORD });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error).toBe(NOT_ACTIVE);
+      expect(JSON.stringify(response.body)).not.toContain('token');
+      expect(updateUserLastLogin).not.toHaveBeenCalled();
+    });
+
+    it('treats the right password as a success for the lockout counter', async () => {
+      getUserByEmail.mockResolvedValue(await activeUser({ status: 'disabled', passwordFailedCount: 3 }));
+
+      await request(app).post('/api/auth/login').send({ email: 'test@example.com', password: KNOWN_PASSWORD });
+
+      expect(identityStore.clearPasswordFailures).toHaveBeenCalledWith('identity-1');
+    });
+
+    it('gives a wrong password the generic 401 and counts it toward the lockout', async () => {
+      getUserByEmail.mockResolvedValue(await activeUser({ status: 'disabled' }));
+
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'test@example.com', password: 'not-the-password' });
+
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('Invalid credentials');
+      expect(identityStore.recordPasswordFailure).toHaveBeenCalledWith('identity-1', 1, null);
+    });
+
+    it('answers a missing email exactly as a wrong password on an inactive account', async () => {
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'nobody@example.com', password: KNOWN_PASSWORD });
+
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('Invalid credentials');
+    });
+
+    it('still refuses with the same message if the row is deactivated between the lookup and the read', async () => {
+      const user = await activeUser();
+      getUserByEmail.mockResolvedValue({ ...user, status: 'disabled' });
+      identityStore.findLoginIdentity.mockResolvedValueOnce({
+        id: 'identity-1', email: 'test@example.com', passwordHash: user.passwordHash, passwordFailedCount: 0,
+        passwordLockedUntil: null, mustChangePassword: false, sessionVersion: 0,
+        memberships: [{ orgId: user.orgId, userId: 'user-1' }], inactiveMemberships: [],
+      });
+
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'test@example.com', password: KNOWN_PASSWORD });
+
+      expect(response.status).toBe(403);
+      expect(response.body.error).toBe(NOT_ACTIVE);
+    });
   });
 
   it('fails closed when the stored password hash is not a string', async () => {

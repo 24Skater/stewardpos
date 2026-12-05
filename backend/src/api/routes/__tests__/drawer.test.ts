@@ -8,6 +8,8 @@ const getOpenDrawerSession = vi.fn();
 const openDrawerSession = vi.fn();
 const closeDrawerSession = vi.fn();
 const getExpectedDrawerCash = vi.fn();
+const getDrawerDonations = vi.fn();
+const getDrawerTenderTotals = vi.fn();
 const getDrawerSessions = vi.fn();
 const getRegisterById = vi.fn();
 const getRegisters = vi.fn();
@@ -24,6 +26,8 @@ vi.mock('../../../services/database', () => ({
       openDrawerSession,
       closeDrawerSession,
       getExpectedDrawerCash,
+      getDrawerDonations,
+      getDrawerTenderTotals,
       getDrawerSessions,
       getRegisterById,
       getRegisters,
@@ -50,6 +54,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'staff@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Standard', systemRole: 'standard', permissions }],
   };
@@ -92,6 +97,8 @@ beforeEach(() => {
   getUserByEmail.mockResolvedValue(actor({ orders: { read: true, write: true }, reports: { read: true } }));
   getOpenDrawerSession.mockResolvedValue({ ...OPEN_SESSION });
   getExpectedDrawerCash.mockResolvedValue(250.5);
+  getDrawerDonations.mockResolvedValue(0);
+  getDrawerTenderTotals.mockResolvedValue([]);
   getDrawerSessions.mockResolvedValue([]);
   createAuditLog.mockResolvedValue({});
   // No X-Register-Id sent in most tests, so resolution falls back to the
@@ -114,6 +121,26 @@ describe('GET /api/drawer/current', () => {
     expect(response.body.data.openingFloat).toBe(100);
     expect(response.body.data.expectedCash).toBe(250.5);
     expect(getOpenDrawerSession).toHaveBeenCalledWith('reg-1');
+  });
+
+  it('shows donations taken as their own total', async () => {
+    getDrawerDonations.mockResolvedValue(12);
+
+    const response = await request(app)
+      .get('/api/drawer/current')
+      .set('Authorization', `Bearer ${token()}`);
+
+    expect(response.body.data.donationsTotal).toBe(12);
+    expect(getDrawerDonations).toHaveBeenCalledWith('ds-1');
+  });
+
+  it('lists what each tender took, a custom payment type by its name', async () => {
+    getDrawerTenderTotals.mockResolvedValue([{ name: 'Venmo', count: 2, amountCents: 3000 }]);
+
+    const response = await request(app).get('/api/drawer/current').set('Authorization', `Bearer ${token()}`);
+
+    expect(getDrawerTenderTotals).toHaveBeenCalledWith('ds-1');
+    expect(response.body.data.tenders).toEqual([{ name: 'Venmo', count: 2, amountCents: 3000 }]);
   });
 
   it('answers null when no drawer is open, rather than erroring', async () => {
@@ -329,6 +356,21 @@ describe('POST /api/drawer/close', () => {
     expect(response.body.data.variance).toBe(-2.5);
   });
 
+  it('reports donations and the tender breakdown on the closed session', async () => {
+    getDrawerDonations.mockResolvedValue(7.5);
+    closeDrawerSession.mockResolvedValue({ ...OPEN_SESSION, status: 'closed', variance: 0 });
+    getDrawerTenderTotals.mockResolvedValue([{ name: 'Check', count: 1, amountCents: 1200 }]);
+
+    const response = await request(app)
+      .post('/api/drawer/close')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ countedCash: 250.5 });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.donationsTotal).toBe(7.5);
+    expect(response.body.data.tenders).toEqual([{ name: 'Check', count: 1, amountCents: 1200 }]);
+  });
+
   it('404s when nothing is open on the resolved register', async () => {
     getOpenDrawerSession.mockResolvedValue(null);
 
@@ -361,6 +403,45 @@ describe('POST /api/drawer/close', () => {
     expect(response.status).toBe(400);
     expect(closeDrawerSession).not.toHaveBeenCalled();
   });
+});
+
+describe('POST /api/drawer/close — offline sales gate', () => {
+  const close = (headers: Record<string, string>) =>
+    request(app)
+      .post('/api/drawer/close')
+      .set('Authorization', `Bearer ${token()}`)
+      .set(headers)
+      .send({ countedCash: 250.5 });
+
+  beforeEach(() => {
+    closeDrawerSession.mockResolvedValue({ ...OPEN_SESSION, status: 'closed', countedCash: 250.5, expectedCash: 250.5, variance: 0 });
+  });
+
+  it('refuses with 409 OFFLINE_SALES_PENDING and says how many wait and how many were refused', async () => {
+    const response = await close({ 'X-Offline-Queue': '3', 'X-Offline-Refused': '1' });
+
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('OFFLINE_SALES_PENDING');
+    expect(response.body.error ?? response.body.message).toMatch(/3 offline sales .*2 waiting, 1 refused/);
+    expect(closeDrawerSession).not.toHaveBeenCalled();
+  });
+
+  it('uses the singular for one sale and ignores a refused count above the total', async () => {
+    const response = await close({ 'X-Offline-Queue': '1', 'X-Offline-Refused': '9' });
+
+    expect(response.status).toBe(409);
+    expect(response.body.error ?? response.body.message).toMatch(/1 offline sale that has .*0 waiting, 1 refused/);
+  });
+
+  it.each([['missing', {}], ['zero', { 'X-Offline-Queue': '0' }], ['junk', { 'X-Offline-Queue': 'abc' }], ['negative', { 'X-Offline-Queue': '-2' }], ['fractional', { 'X-Offline-Queue': '1.5' }]])(
+    'allows the close when the header is %s',
+    async (_name, headers) => {
+      const response = await close(headers as Record<string, string>);
+
+      expect(response.status).toBe(200);
+      expect(closeDrawerSession).toHaveBeenCalled();
+    }
+  );
 });
 
 describe('POST /api/drawer/close — variance override', () => {

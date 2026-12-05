@@ -18,6 +18,9 @@ vi.mock('../../../services/database', () => ({
       restockReturnItems,
       createRefundTransaction,
       updateReturnRefundStatus,
+      getMembershipCreditRefundRoom: () => Promise.resolve(null),
+      restoreMembershipBenefitsForReturn: () => Promise.resolve({ restoredUnits: 0, creditCents: 0 }),
+      getOrderById: () => Promise.resolve({ id: 'o1', total: 12.5, cardTransactionId: null }),
       createStoreCredit,
       createAuditLog,
     }),
@@ -51,6 +54,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'staff@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });

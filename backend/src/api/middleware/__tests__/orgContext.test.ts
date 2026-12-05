@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
+import { identityStoreOver } from '../../routes/__tests__/identityStoreMock';
 
 /**
  * Tenant context on a request.
@@ -20,11 +21,13 @@ const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 
 const createAuditLog = vi.fn();
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       getAllProducts,
       updateUserLastLogin,
       createAuditLog,
@@ -53,6 +56,7 @@ function user(overrides: Record<string, unknown> = {}) {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
     ...overrides,
@@ -84,12 +88,13 @@ async function resolvedOrgId(bearer: string): Promise<string | undefined> {
 }
 
 describe('req.orgId', () => {
-  it('falls back to the default org when the user has none', async () => {
-    // Every row predating migration 014 has a null org_id. Leaving `orgId`
-    // undefined would push that decision onto every future consumer.
+  it('refuses a user that has none', async () => {
+    // org_id is NOT NULL in Postgres, and SQLite's mapper supplies the default, so none is a bug.
     getUserByEmail.mockResolvedValue(user({ orgId: null }));
 
-    expect(await resolvedOrgId(token())).toBe(DEFAULT_ORG_ID);
+    const response = await request(app).post('/api/auth/refresh').set('Authorization', `Bearer ${token()}`);
+
+    expect(response.status).toBe(401);
   });
 
   it('accepts a token minted before orgs existed', async () => {
@@ -97,18 +102,22 @@ describe('req.orgId', () => {
     expect(await resolvedOrgId(token())).toBe(DEFAULT_ORG_ID);
   });
 
-  it('prefers the stored org over the token claim', async () => {
-    // Same reason roles are reloaded per request: a token outlives a change,
-    // and moving a user between orgs should not wait for it to expire.
+  it('uses the token claim, which the stored org must match', async () => {
     getUserByEmail.mockResolvedValue(user({ orgId: OTHER_ORG }));
 
-    expect(await resolvedOrgId(token({ orgId: DEFAULT_ORG_ID }))).toBe(OTHER_ORG);
+    expect(await resolvedOrgId(token({ orgId: OTHER_ORG }))).toBe(OTHER_ORG);
   });
 
-  it('uses the token claim when the user record carries none', async () => {
-    getUserByEmail.mockResolvedValue(user({ orgId: null }));
+  it('refuses a token whose org the user has since left', async () => {
+    // The org is chosen from the token before the user is read in it, so a user
+    // moved between orgs signs in again rather than acting in the old one.
+    getUserByEmail.mockResolvedValue(user({ orgId: OTHER_ORG }));
 
-    expect(await resolvedOrgId(token({ orgId: OTHER_ORG }))).toBe(OTHER_ORG);
+    const response = await request(app)
+      .post('/api/auth/refresh')
+      .set('Authorization', `Bearer ${token({ orgId: DEFAULT_ORG_ID })}`);
+
+    expect(response.status).toBe(401);
   });
 });
 
@@ -116,7 +125,7 @@ describe('POST /api/auth/login', () => {
   it('carries the org into the token', async () => {
     const { default: bcrypt } = await import('bcryptjs');
     getUserByEmail.mockResolvedValue(
-      user({ passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: OTHER_ORG })
+      user({ identityId: 'identity-1', passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: OTHER_ORG })
     );
 
     const response = await request(app)
@@ -131,7 +140,7 @@ describe('POST /api/auth/login', () => {
   it('defaults the claim when the user has no org', async () => {
     const { default: bcrypt } = await import('bcryptjs');
     getUserByEmail.mockResolvedValue(
-      user({ passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: null })
+      user({ identityId: 'identity-1', passwordHash: await bcrypt.hash('DemoPass!1', 4), orgId: null })
     );
 
     const response = await request(app)

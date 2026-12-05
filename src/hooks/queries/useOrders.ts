@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ordersApi, type CreateOrderRequest } from '@/lib/api';
+import { placeOrder, type PlaceOrderOptions } from '@/lib/offline/saleQueue';
 import { queryKeys } from './keys';
 
 export function useOrders() {
@@ -31,11 +32,12 @@ export function useCreateOrder() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ body, overrideToken }: { body: CreateOrderRequest; overrideToken?: string }) =>
-      ordersApi.create(body, overrideToken),
+    mutationFn: ({ body, ...opts }: { body: CreateOrderRequest } & PlaceOrderOptions) => placeOrder(body, opts),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.orders.all });
       queryClient.invalidateQueries({ queryKey: queryKeys.products.all });
+      // The sale may have spent membership credit; refresh the register badge.
+      queryClient.invalidateQueries({ queryKey: queryKeys.memberships.all });
     },
   });
 }

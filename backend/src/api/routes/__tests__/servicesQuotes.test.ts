@@ -23,6 +23,10 @@ const updateQuote = vi.fn();
 const updateQuoteStatus = vi.fn();
 const deleteQuote = vi.fn();
 const createAuditLog = vi.fn();
+const getProductById = vi.fn();
+const getSettings = vi.fn();
+const listTaxClasses = vi.fn();
+const listTaxRates = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
@@ -41,6 +45,10 @@ vi.mock('../../../services/database', () => ({
       updateQuoteStatus,
       deleteQuote,
       createAuditLog,
+      getProductById,
+      getSettings,
+      listTaxClasses,
+      listTaxRates,
     }),
   },
 }));
@@ -51,11 +59,11 @@ const { default: app } = await import('../../../app');
 const SERVICE = { id: 's1', name: 'Repair', category: 'Bench', basePrice: 40, isActive: true };
 const QUOTE = { id: 'q1', total: 80, status: 'draft', items: [] };
 
+// Lines name what is sold; the server prices them (2 x 40.00 at 10% tax).
 const QUOTE_BODY = {
-  items: [{ description: 'Bench repair', quantity: 2, unitPrice: 40, lineTotal: 80 }],
-  subtotal: 80,
-  total: 80,
+  items: [{ serviceId: 's1', quantity: 2 }],
 };
+const PRICED_80 = { subtotal: 80, taxTotal: 8, total: 88 };
 
 function token(): string {
   return jwt.sign({ id: 'u1', email: 'admin@example.com', roleIds: ['r1'] }, config.jwt.secret, {
@@ -68,6 +76,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Bench', systemRole: 'standard', permissions }],
   };
@@ -91,6 +100,10 @@ beforeEach(() => {
   updateQuoteStatus.mockResolvedValue({ ...QUOTE, status: 'sent' });
   deleteQuote.mockResolvedValue(true);
   createAuditLog.mockResolvedValue({});
+  getProductById.mockResolvedValue({ id: 'p1', name: 'Gasket', basePrice: 5, variants: [] });
+  getSettings.mockResolvedValue({ taxRateDefault: 0.1 });
+  listTaxClasses.mockResolvedValue([]);
+  listTaxRates.mockResolvedValue([]);
 });
 
 describe('services', () => {
@@ -183,6 +196,66 @@ describe('quotes', () => {
     expect(response.status).toBe(201);
   });
 
+  it('stores the server-priced figures and ignores client prices and totals', async () => {
+    const response = await request(app)
+      .post('/api/quotes')
+      .set(auth())
+      .send({
+        items: [{ serviceId: 's1', quantity: 2, unitPrice: 0.01, lineTotal: 0.02 }],
+        subtotal: 0.02,
+        taxTotal: 0,
+        total: 0.02,
+      });
+
+    expect(response.status).toBe(201);
+    const stored = createQuote.mock.calls[0][0];
+    expect(stored).toMatchObject(PRICED_80);
+    expect(stored.items).toEqual([
+      { serviceId: 's1', description: 'Repair', quantity: 2, unitPrice: 40, lineTotal: 80 },
+    ]);
+  });
+
+  it('keeps a client description as display text without letting it change the price', async () => {
+    await request(app)
+      .post('/api/quotes')
+      .set(auth())
+      .send({ items: [{ serviceId: 's1', quantity: 1, description: 'Repair - Main Hall' }] });
+
+    expect(createQuote.mock.calls[0][0].items[0]).toMatchObject({ description: 'Repair - Main Hall', lineTotal: 40 });
+  });
+
+  it('prices a product and a service together and keeps the product line ids', async () => {
+    await request(app)
+      .post('/api/quotes')
+      .set(auth())
+      .send({ items: [{ productId: 'p1', quantity: 2, notes: 'boxed' }, { serviceId: 's1', quantity: 1 }] });
+
+    const stored = createQuote.mock.calls[0][0];
+    expect(stored).toMatchObject({ subtotal: 50, taxTotal: 5, total: 55 });
+    expect(stored.items[0]).toMatchObject({ productId: 'p1', notes: 'boxed', unitPrice: 5, lineTotal: 10 });
+    expect(stored.items[1]).toMatchObject({ serviceId: 's1', lineTotal: 40 });
+  });
+
+  it.each([
+    ['an open price', { items: [{ productId: 'p1', quantity: 1, openPriceCents: 1 }] }],
+    ['a gift card', { ...QUOTE_BODY, giftCards: [{ amountCents: 5000 }] }],
+    ['a line with neither product nor service', { items: [{ quantity: 1 }] }],
+    ['a line with both product and service', { items: [{ productId: 'p1', serviceId: 's1', quantity: 1 }] }],
+    ['modifiers on a service', { items: [{ serviceId: 's1', quantity: 1, modifierOptionIds: ['o1'] }] }],
+  ])('refuses %s', async (_name, body) => {
+    const response = await request(app).post('/api/quotes').set(auth()).send(body);
+
+    expect(response.status).toBe(400);
+    expect(createQuote).not.toHaveBeenCalled();
+  });
+
+  it('refuses a line for a service that does not exist', async () => {
+    getServiceById.mockResolvedValue(null);
+
+    expect((await request(app).post('/api/quotes').set(auth()).send(QUOTE_BODY)).status).toBe(400);
+    expect(createQuote).not.toHaveBeenCalled();
+  });
+
   it('refuses a quote with no lines', async () => {
     // An empty quote has nothing to price and nothing to accept.
     const response = await request(app)
@@ -198,7 +271,7 @@ describe('quotes', () => {
     const response = await request(app)
       .post('/api/quotes')
       .set(auth())
-      .send({ ...QUOTE_BODY, items: [{ description: 'x', quantity: 0, unitPrice: 1, lineTotal: 0 }] });
+      .send({ ...QUOTE_BODY, items: [{ serviceId: 's1', quantity: 0 }] });
 
     expect(response.status).toBe(400);
   });
@@ -207,12 +280,12 @@ describe('quotes', () => {
     const response = await request(app)
       .post('/api/quotes')
       .set(auth())
-      .send({
-        ...QUOTE_BODY,
-        items: [{ description: 'Diagnosis', quantity: 0.5, unitPrice: 80, lineTotal: 40 }],
-      });
+      .send({ ...QUOTE_BODY, items: [{ serviceId: 's1', quantity: 0.5 }] });
 
     expect(response.status).toBe(201);
+    expect(createQuote).toHaveBeenCalledWith(
+      expect.objectContaining({ subtotal: 20, taxTotal: 2, total: 22 })
+    );
   });
 
   it('moves a quote through its statuses', async () => {
@@ -257,6 +330,24 @@ describe('quotes', () => {
     await request(app).put('/api/quotes/q1').set(auth()).send({ notes: 'revised' });
 
     expect(updateQuote).toHaveBeenCalledWith('q1', expect.objectContaining({ notes: 'revised' }));
+  });
+
+  it('keeps the frozen totals when an update sends none of the lines, whatever totals it claims', async () => {
+    await request(app).put('/api/quotes/q1').set(auth()).send({ notes: 'revised', total: 1, subtotal: 1, taxTotal: 1 });
+
+    const sent = updateQuote.mock.calls[0][1];
+    expect(sent).not.toHaveProperty('total');
+    expect(sent).not.toHaveProperty('subtotal');
+    expect(sent).not.toHaveProperty('taxTotal');
+  });
+
+  it('reprices on the server when an update replaces the lines', async () => {
+    await request(app)
+      .put('/api/quotes/q1')
+      .set(auth())
+      .send({ items: [{ serviceId: 's1', quantity: 2, unitPrice: 1 }], total: 1 });
+
+    expect(updateQuote).toHaveBeenCalledWith('q1', expect.objectContaining(PRICED_80));
   });
 
   it('404s when updating one that does not exist', async () => {

@@ -1,6 +1,9 @@
 import { ValidationError } from '../utils/errors';
 import { toCents, toDollars } from './pricing';
 import db from './database';
+import { liabilityToDollars } from './giftCards';
+import { storeToday } from './invoices';
+import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
   DrawerVarianceByRegister,
   NoSaleCount,
@@ -12,6 +15,7 @@ import type {
   ReturnsTotals,
   SalesByCashier,
   SalesByDay,
+  TaxByRateRow,
   SalesByLocation,
   SalesByRegister,
   TopProduct,
@@ -153,6 +157,10 @@ export interface SalesSummary extends ReportRange {
   discounts: number;
   tax: number;
   net: number;
+  /** Tips collected; never part of `net`. */
+  tips: number;
+  /** Donations taken less donations refunded; never part of `net`. */
+  donations: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   /** `net - refunds`: what the shop actually kept. */
@@ -181,7 +189,8 @@ export async function getSalesSummary(
   ]);
 
   const netCents = toCents(totals.net);
-  const refundCents = toCents(returns.refunded);
+  // A refunded donation never reduced net sales, so it does not come off them either.
+  const refundCents = toCents(returns.refunded) - toCents(returns.donationRefunded);
 
   return {
     ...range,
@@ -190,6 +199,8 @@ export async function getSalesSummary(
     discounts: totals.discounts,
     tax: totals.tax,
     net: totals.net,
+    tips: totals.tips,
+    donations: toDollars(toCents(totals.donations) - toCents(returns.donationRefunded)),
     refunds: returns.refunded,
     netAfterRefunds: toDollars(netCents - refundCents),
     // Rounded to the cent rather than left as a repeating fraction: it is
@@ -204,6 +215,13 @@ export async function getSalesByDay(
   filter: RegisterFilter = {}
 ): Promise<SalesByDay[]> {
   return db.getAdapter().getSalesByDay(range, filter);
+}
+
+export async function getTaxByRate(
+  range: ReportRange,
+  filter: RegisterFilter = {}
+): Promise<TaxByRateRow[]> {
+  return db.getAdapter().getTaxByRate(range, filter);
 }
 
 export async function getTopProducts(
@@ -355,6 +373,97 @@ export async function getRegisterCapabilitySplit(
       registerCount: nonDrawerCapable.registerCount,
       orderCount: nonDrawerCapable.orderCount,
       net: toDollars(nonDrawerCapable.netCents),
+    },
+  };
+}
+
+const toDollarBuckets = (b: BucketTotals): BucketTotals =>
+  Object.fromEntries(AGING_BUCKETS.map((k) => [k, toDollars(b[k])])) as BucketTotals;
+
+/**
+ * Accounts-receivable aging as of a date (default: today in the store's timezone), in dollars.
+ * Open invoices are bucketed by days past their due date; see `adapters/db/arAging`.
+ */
+export async function getArAging(asOf?: string) {
+  if (asOf !== undefined && (!DATE_ONLY.test(asOf) || Number.isNaN(Date.parse(`${asOf}T00:00:00Z`)))) {
+    throw new ValidationError('"asOf" must be a real date as YYYY-MM-DD');
+  }
+  const aging = await db.getAdapter().getArAging(asOf ?? (await storeToday()));
+  return {
+    asOf: aging.asOf,
+    buckets: toDollarBuckets(aging.buckets),
+    total: toDollars(aging.totalCents),
+    customers: aging.customers.map((c) => ({
+      customerId: c.customerId,
+      customerName: c.customerName,
+      buckets: toDollarBuckets(c.buckets),
+      total: toDollars(c.totalCents),
+    })),
+  };
+}
+
+/** Gift card liability: outstanding as of `range.to`, and movement within the range, in dollars. */
+export async function getGiftCardLiability(range: ReportRange) {
+  return liabilityToDollars(await db.getAdapter().getGiftCardLiability(range));
+}
+
+export interface MarginProduct {
+  productId: string;
+  name: string;
+  quantity: number;
+  /** All sales of the product, dollars. */
+  revenue: number;
+  /** False when no unit sold had a recorded cost: the margin is unknown, not 100%. */
+  hasCost: boolean;
+  /** Revenue of the costed units only; the margin below is measured against it. */
+  costedRevenue: number | null;
+  cost: number | null;
+  margin: number | null;
+  marginPercent: number | null;
+}
+
+export interface MarginReport {
+  products: MarginProduct[];
+  /** Costed units only; products with no cost are left out of every total here. */
+  totals: { costedRevenue: number; cost: number; margin: number; marginPercent: number | null; productsWithoutCost: number };
+}
+
+/** Percent to two places from integer cents; null when there is nothing to divide by. */
+const percentOf = (part: number, whole: number): number | null => (whole > 0 ? Math.round((part * 10000) / whole) / 100 : null);
+
+/**
+ * Margin per product: sale revenue less `unit_cost_cents` (the last received cost) times units sold.
+ * Units whose variant has no cost are excluded from cost, margin and the totals; a product with no costed
+ * unit reports null cost, margin and percent. Refunds are not netted out.
+ */
+export async function getMarginByProduct(range: ReportRange): Promise<MarginReport> {
+  const rows = await db.getAdapter().getMarginRows(range);
+  const products = rows.map((r): MarginProduct => {
+    const hasCost = r.costedQuantity > 0;
+    const marginCents = r.costedRevenueCents - r.costCents;
+    return {
+      productId: r.productId,
+      name: r.name,
+      quantity: r.quantity,
+      revenue: toDollars(r.revenueCents),
+      hasCost,
+      costedRevenue: hasCost ? toDollars(r.costedRevenueCents) : null,
+      cost: hasCost ? toDollars(r.costCents) : null,
+      margin: hasCost ? toDollars(marginCents) : null,
+      marginPercent: hasCost ? percentOf(marginCents, r.costedRevenueCents) : null,
+    };
+  });
+  const costed = rows.filter((r) => r.costedQuantity > 0);
+  const costedRevenue = costed.reduce((s, r) => s + r.costedRevenueCents, 0);
+  const cost = costed.reduce((s, r) => s + r.costCents, 0);
+  return {
+    products,
+    totals: {
+      costedRevenue: toDollars(costedRevenue),
+      cost: toDollars(cost),
+      margin: toDollars(costedRevenue - cost),
+      marginPercent: percentOf(costedRevenue - cost, costedRevenue),
+      productsWithoutCost: rows.length - costed.length,
     },
   };
 }

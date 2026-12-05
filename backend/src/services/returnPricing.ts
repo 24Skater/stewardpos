@@ -1,5 +1,8 @@
 import { ValidationError } from '../utils/errors';
-import { toCents, toDollars } from './pricing';
+import { toCents, toDollars, type LineTaxDetail } from './pricing';
+import type { OrderTaxLineInput } from '../adapters/db/types';
+import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../adapters/db/donations';
 
 /**
  * Server-side repricing for a return.
@@ -25,13 +28,19 @@ export interface OriginalOrderItem {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  /** Cents of tax charged on this line; null/absent on lines sold before the snapshot existed. */
+  taxCents?: number | null;
+  taxDetail?: LineTaxDetail[] | null;
 }
 
 export interface OriginalOrder {
   id: string;
   subtotal: number;
+  discountTotal?: number;
   taxTotal: number;
   total: number;
+  /** Included in `total`. */
+  tip?: number;
   items?: OriginalOrderItem[];
 }
 
@@ -69,7 +78,20 @@ export interface PricedReturn {
   items: PricedReturnLine[];
   subtotal: number;
   taxTotal: number;
+  /** The share of the order's tip going back, in dollars. */
+  tip: number;
   total: number;
+  /** Negative per-rate rows for order_tax_lines; empty for legacy orders. */
+  taxLines: OrderTaxLineInput[];
+}
+
+/**
+ * Cumulative share of `amount` after `k` of `n` units: the refund for a slice is
+ * share(after) - share(before). Slices telescope, so any split of the units sums to
+ * exactly `amount` and the last unit takes the rounding remainder.
+ */
+function share(amount: number, k: number, n: number): number {
+  return Math.round((amount * k) / n);
 }
 
 /**
@@ -138,6 +160,12 @@ export function repriceReturn(
 
   const items: PricedReturnLine[] = [];
   let subtotalCents = 0;
+  let donationReturnCents = 0;
+  // Stored per-line tax exists only if every line carries it (a sale writes all or none).
+  const hasLineTax = orderLines.every((l) => l.taxCents !== null && l.taxCents !== undefined);
+  const refundByRate = new Map<string, OrderTaxLineInput>();
+  const running = new Map(used);
+  let lineTaxCents = 0;
 
   for (const line of requested) {
     if (!Number.isInteger(line.returnQuantity) || line.returnQuantity < 1) {
@@ -151,6 +179,9 @@ export function repriceReturn(
     const sold = byId.get(line.originalOrderItemId);
     if (!sold) {
       throw new ValidationError('That item was not part of this order');
+    }
+    if (sold.productId === GIFT_CARD_LINE_ID) {
+      throw new ValidationError('A gift card that was sold cannot be returned. Void the card instead.');
     }
 
     const remaining = sold.quantity - (used.get(sold.id) ?? 0);
@@ -170,6 +201,27 @@ export function repriceReturn(
     const unitCents = toCents(sold.unitPrice);
     const lineCents = unitCents * line.returnQuantity;
     subtotalCents += lineCents;
+    if (sold.productId === DONATION_LINE_ID) donationReturnCents += lineCents;
+
+    if (hasLineTax) {
+      const before = running.get(sold.id) ?? 0;
+      const after = before + line.returnQuantity;
+      for (const d of sold.taxDetail ?? []) {
+        const cents = share(d.cents, after, sold.quantity) - share(d.cents, before, sold.quantity);
+        const taxable = share(d.taxableCents, after, sold.quantity) - share(d.taxableCents, before, sold.quantity);
+        const key = `${d.rateId ?? ''}|${d.name}|${d.rateBps}`;
+        const row = refundByRate.get(key) ?? {
+          rateId: d.rateId, name: d.name, rateBps: d.rateBps, taxableCents: 0, taxCents: 0,
+        };
+        refundByRate.set(key, {
+          ...row,
+          taxableCents: row.taxableCents - taxable,
+          taxCents: row.taxCents - cents,
+        });
+        lineTaxCents += cents;
+      }
+      running.set(sold.id, after);
+    }
 
     items.push({
       originalOrderItemId: sold.id,
@@ -187,24 +239,58 @@ export function repriceReturn(
     });
   }
 
-  // Tax apportioned by share of the order's subtotal, so a partial return gets
-  // back its share of the tax that was actually charged.
+  // Stored per-line tax when the sale recorded it; otherwise (legacy orders) the
+  // share of the order's tax by subtotal. Neither reads today's rates.
   const orderSubtotalCents = toCents(order.subtotal);
   const orderTaxCents = toCents(order.taxTotal);
-  const taxCents =
-    orderSubtotalCents > 0
+  const taxCents = hasLineTax
+    ? lineTaxCents
+    : orderSubtotalCents > 0
       ? Math.round((orderTaxCents * subtotalCents) / orderSubtotalCents)
       : 0;
 
+  // Inclusive prices already contain the tax, so it is reported but not added on top.
+  const isInclusive =
+    hasLineTax &&
+    orderTaxCents > 0 &&
+    toCents(order.total) - toCents(order.tip ?? 0) ===
+      orderSubtotalCents - toCents(order.discountTotal ?? 0);
+  const taxToPayCents = isInclusive ? 0 : taxCents;
+
+  // Tip follows the same telescoping rule on cumulative returned value.
+  // A donation is outside the tip's base (tips are on the sale, not the gift), so it takes no tip share back.
+  const tipCents = refundedTipCents(
+    order,
+    orderLines.filter((l) => l.productId !== DONATION_LINE_ID),
+    used,
+    subtotalCents - donationReturnCents
+  );
+
   const feeCents = Math.min(
     Math.max(toCents(options.restockingFee ?? 0), 0),
-    subtotalCents + taxCents
+    subtotalCents + taxToPayCents + tipCents
   );
 
   return {
     items,
     subtotal: toDollars(subtotalCents),
     taxTotal: toDollars(taxCents),
-    total: toDollars(subtotalCents + taxCents - feeCents),
+    tip: toDollars(tipCents),
+    total: toDollars(subtotalCents + taxToPayCents + tipCents - feeCents),
+    taxLines: [...refundByRate.values()],
   };
+}
+
+/** tip x returned value / order value, cumulative across returns, so the last return takes the remainder. */
+function refundedTipCents(
+  order: OriginalOrder,
+  orderLines: OriginalOrderItem[],
+  used: Map<string, number>,
+  returningCents: number
+): number {
+  const tipCents = toCents(order.tip ?? 0);
+  const orderCents = orderLines.reduce((sum, l) => sum + toCents(l.unitPrice) * l.quantity, 0);
+  if (tipCents === 0 || orderCents === 0) return 0;
+  const priorCents = orderLines.reduce((sum, l) => sum + toCents(l.unitPrice) * (used.get(l.id) ?? 0), 0);
+  return share(tipCents, priorCents + returningCents, orderCents) - share(tipCents, priorCents, orderCents);
 }

@@ -62,6 +62,7 @@ interface StripeConfig {
 }
 
 export class StripeTerminalAdapter implements TerminalPort {
+  readonly supportsOffline = false;
   private stripe: Stripe;
   private readerId: string;
 

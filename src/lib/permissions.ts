@@ -39,6 +39,8 @@ export interface RolePermissions {
    * also holding the payment credentials and tax rates that `settings` carries.
    */
   registers: Permission;
+  /** Everyone's hours (anyone can see their own) and supervised edits of punches. */
+  timeclock: Permission;
 }
 
 /** Every resource a role can be granted rights over, in display order. */
@@ -52,6 +54,7 @@ export const PERMISSION_RESOURCES = [
   'reports',
   'exports',
   'registers',
+  'timeclock',
   'users',
   'settings',
 ] as const satisfies readonly (keyof RolePermissions)[];

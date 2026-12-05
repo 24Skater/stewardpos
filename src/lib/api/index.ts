@@ -10,26 +10,128 @@ export { qs } from './qs';
 export * from './types';
 
 export { adminApi } from './admin';
+export { campaignsApi } from './campaigns';
+export type { Campaign, CampaignFigures, CampaignInput, CampaignReport, CampaignReportQuery, OpenCampaigns } from './campaigns';
 export { apiKeysApi } from './apiKeys';
 export { authApi } from './auth';
 export { componentsApi } from './components';
 export { customersApi } from './customers';
+export type { CustomerMembership } from './customers';
 export { discountsApi } from './discounts';
 export { drawerApi } from './drawer';
+export { timeClockApi } from './timeClock';
+export type {
+  EditEntryRequest,
+  HoursResponse,
+  PersonHours,
+  PunchAction,
+  PunchRequest,
+  PunchResponse,
+  TimeBreak,
+  TimeClockQuery,
+  TimeEntry,
+  WeekHours,
+} from './timeClock';
+export { purchaseOrdersApi, vendorsApi } from './purchaseOrders';
+export type {
+  NewPurchaseOrder,
+  PurchaseOrder,
+  PurchaseOrderAction,
+  PurchaseOrderDetail,
+  PurchaseOrderLine,
+  PurchaseOrderPage,
+  PurchaseOrderStatus,
+  ReceiveLine,
+  SuggestedLine,
+  SuggestedPurchaseOrder,
+  Vendor,
+  VendorInput,
+} from './purchaseOrders';
+export { modifiersApi } from './modifiers';
+export type { ModifierGroup, ModifierGroupInput, ModifierOptionInput, ProductModifierBinding } from './modifiers';
 export { ordersApi } from './orders';
+export { pickupApi } from './pickup';
+export type { PickupMove, PickupPayment } from './pickup';
 export { productsApi } from './products';
 export { categoriesApi } from './categories';
 export { registersApi, locationsApi } from './registers';
+export { displayApi } from './display';
+export type {
+  CustomerDisplay,
+  DisplayCartRequest,
+  DisplayPairingCode,
+  DisplaySnapshot,
+} from './display';
 export { quotesApi } from './quotes';
+export type { WithEmailStatus } from './quotes';
+export { invoicesApi, parseInvoiceNumber } from './invoices';
+export type {
+  Invoice,
+  InvoiceDetail,
+  InvoiceLine,
+  InvoicePayment,
+  InvoiceStatus,
+  InvoicePaymentMethod,
+  InvoicePage,
+  InvoiceListQuery,
+  FromQuoteRequest,
+  InvoicePaymentRequest,
+} from './invoices';
+export { tenderTypesApi } from './tenderTypes';
+export type { ReferenceMode, TenderType, TenderTypeInput } from './tenderTypes';
+export { accountingApi } from './accounting';
+export type {
+  AccountMapping,
+  AccountMappingInput,
+  DailySummary,
+  JournalLine,
+  JournalRange,
+  JournalFormat,
+  JournalSourceKind,
+  QboCredentialsInput,
+  QboEnvironment,
+  QboStatus,
+  UnmappedSource,
+} from './accounting';
+export { membershipsApi } from './memberships';
+export type {
+  EnrolRequest,
+  MembershipPaymentMethod,
+  MembershipPaymentRequest,
+  MembershipPlan,
+  MembershipPlanInput,
+  PlanBenefits,
+  PlanInterval,
+  Subscription,
+  SubscriptionAction,
+  SubscriptionQuery,
+  SubscriptionStatus,
+} from './memberships';
+export { quickKeysApi } from './quickKeys';
+export type { QuickKey } from './quickKeys';
 export { receiptsApi } from './receipts';
 export { reconciliationApi } from './reconciliation';
 export { reportsApi } from './reports';
 export { returnsApi } from './returns';
 export { servicesApi } from './services';
 export { storeCreditsApi } from './storeCredits';
+export { giftCardsApi, giftCardErrorMessage } from './giftCards';
+export { loyaltyApi, isInsufficientPointsError } from './loyalty';
+export type {
+  LoyaltyLookup,
+  LoyaltyMode,
+  LoyaltyProgram,
+  LoyaltyProgramInput,
+  LoyaltyProgramState,
+  LoyaltyRequest,
+  LoyaltyTier,
+} from './loyalty';
 export { setupApi } from './setup';
+export { taxApi } from './tax';
+export type { TaxJurisdiction, TaxRate, TaxClass, TaxClassKind, TaxRateInput, TaxClassInput } from './tax';
 export { terminalApi } from './terminal';
 export { uploadApi } from './upload';
+export { webhooksApi } from './webhooks';
 
 export type {
   CreateUserRequest,
@@ -39,8 +141,13 @@ export type {
   SetPinRequest,
   UserPinState,
   UserPinLockState,
+  MessageLogEntry,
+  MessageTemplate,
+  TemplateChannel,
+  TemplatePreview,
+  MailStatus,
 } from './admin';
-export type { AssumedTillSession, TillSession } from './auth';
+export type { AssumedTillSession, TillSession, PortfolioCard, PortfolioFigures } from './auth';
 export type {
   ApiAuthentication,
   ApiDocs,
@@ -52,6 +159,12 @@ export type {
   CreatedApiKey,
   UpdateApiKeyRequest,
 } from './apiKeys';
+export type {
+  WebhookDelivery,
+  WebhookDeliveryStatus,
+  WebhookSubscription,
+  WebhookSubscriptionWithSecret,
+} from './webhooks';
 export type {
   DiscountTypeInput,
   DiscountUsageQuery,
@@ -83,6 +196,12 @@ export type {
   ReturnsByReason,
   ReturnsSummary,
   SalesByDay,
+  TaxByRate,
+  GiftCardLiability,
+  ArAging,
+  ArAgingBuckets,
+  MarginProduct,
+  MarginReport,
   SalesByLocation,
   SalesByRegisterResult,
   SalesSummary,
@@ -130,6 +249,7 @@ export type {
 } from './registers';
 export type { CreateServiceRequest, UpdateServiceRequest } from './services';
 export type { StoreCredit, StoreCreditStatus } from './storeCredits';
+export type { GiftCard, GiftCardIssued, GiftCardLedgerEntry, GiftCardLedgerKind, GiftCardPage, GiftCardStatus } from './giftCards';
 export type { CreateQuoteRequest, QuoteItemInput, UpdateQuoteRequest } from './quotes';
 export type {
   AuthMethod,

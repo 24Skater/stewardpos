@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 const getUserByEmail = vi.fn();
 const updateUserLastLogin = vi.fn().mockResolvedValue(undefined);
@@ -10,12 +11,14 @@ const updateUserLastLogin = vi.fn().mockResolvedValue(undefined);
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -70,6 +73,8 @@ describe('POST /api/auth/login timing', () => {
       email: 'admin@example.com',
       name: 'Admin',
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
+      identityId: 'identity-1',
       passwordHash: hash,
       roleIds: ['r1'],
       roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
@@ -104,6 +109,8 @@ describe('POST /api/auth/login timing', () => {
       email: 'admin@example.com',
       name: 'Admin',
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
+      identityId: 'identity-1',
       passwordHash: hash,
       roleIds: ['r1'],
       roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],

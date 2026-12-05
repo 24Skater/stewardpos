@@ -14,6 +14,8 @@ type StoredStatus = 'pending' | 'approved' | 'cancelled';
 const chargeStore = new Map<string, StoredStatus>();
 
 export class ManualTerminalAdapter implements TerminalPort {
+  readonly supportsOffline = false;
+
   async createCharge(
     _amount: number,
     _currency: string,

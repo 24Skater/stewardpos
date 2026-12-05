@@ -50,6 +50,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Desk', systemRole: 'standard', permissions: { settings: { read: true } } }],
   });
@@ -145,6 +146,7 @@ describe('GET /api/admin/audit', () => {
       id: 'u1',
       email: 'admin@example.com',
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       roleIds: ['r1'],
       roles: [{ id: 'r1', name: 'Till', systemRole: 'standard', permissions: { orders: { read: true } } }],
     });

@@ -1,4 +1,5 @@
-import { AuthRequest, DEFAULT_ORG_ID } from './auth';
+import { AuthRequest } from './auth';
+import { currentOrgId } from '../../services/orgContext';
 import db from '../../services/database';
 import { ValidationError, AuthenticationError } from '../../utils/errors';
 import logger from '../../utils/logger';
@@ -14,6 +15,8 @@ export interface CallerRegister {
   acceptsCash: boolean;
   /** Whether this register may process a refund. */
   canRefund: boolean;
+  /** Whether this register may ring an open-price item at a cashier-entered amount (T-17). */
+  allowOpenPrice: boolean;
   status: string;
   /** Whether a cashier must have an open PIN shift before this register can ring a sale or a return. */
   requireSignIn: boolean;
@@ -33,6 +36,8 @@ export interface CallerRegister {
    */
   terminalProvider: string | null;
   terminalDeviceId: string | null;
+  /** The campaign every sale here is tagged with while it is open (T-70); null for none. */
+  defaultCampaignId: string | null;
 }
 
 function toCallerRegister(register: Record<string, unknown>): CallerRegister {
@@ -42,11 +47,13 @@ function toCallerRegister(register: Record<string, unknown>): CallerRegister {
     hasCashDrawer: Boolean(register.hasCashDrawer),
     acceptsCash: Boolean(register.acceptsCash),
     canRefund: Boolean(register.canRefund),
+    allowOpenPrice: Boolean(register.allowOpenPrice),
     status: String(register.status),
     requireSignIn: Boolean(register.requireSignIn),
     canOpenDrawerNoSale: Boolean(register.canOpenDrawerNoSale),
     terminalProvider: (register.terminalProvider as string | null) ?? null,
     terminalDeviceId: (register.terminalDeviceId as string | null) ?? null,
+    defaultCampaignId: (register.defaultCampaignId as string | null) ?? null,
   };
 }
 
@@ -98,7 +105,7 @@ export function readOverrideToken(req: AuthRequest): string | null {
  *    fallback is visible in the logs rather than invisible.
  */
 export async function resolveCallerRegister(req: AuthRequest): Promise<CallerRegister> {
-  const orgId = req.orgId ?? DEFAULT_ORG_ID;
+  const orgId = currentOrgId();
 
   const tokenValue = readHeader(req, 'x-register-token');
   if (tokenValue) {

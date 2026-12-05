@@ -1,4 +1,21 @@
+import { Pool } from 'pg';
 import { PostgresAdapter } from '../../PostgresAdapter';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../../../services/orgContext';
+
+/**
+ * Every adapter call made by a test runs as one org, the way a request runs as its own: the adapter
+ * refuses a statement with no org context, and row-level security (migration 057) shows it only that
+ * org's rows. The real adapter is still `instanceof` itself.
+ */
+function inOrg(adapter: PostgresAdapter, orgId: () => string): PostgresAdapter {
+  return new Proxy(adapter, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => runWithOrg(orgId(), () => value.apply(target, args));
+    },
+  });
+}
 
 /**
  * Integration-test harness: a real Postgres, real SQL, no mocks.
@@ -38,8 +55,17 @@ function assertTestDatabase(name: string | undefined): asserts name is string {
 }
 
 export interface Harness {
+  /** The adapter, acting as the default org until `actAs` names another. */
   adapter: PostgresAdapter;
-  /** Direct SQL, for arranging state the adapter has no method to create. */
+  /** Make `adapter` act as this org from now on: a file that arranges its own org works inside it. */
+  actAs: (orgId: string) => void;
+  /** The adapter acting as this org, for one call aimed at a second org. */
+  as: (orgId: string) => PostgresAdapter;
+  /**
+   * Direct SQL, for arranging state the adapter has no method to create. Runs as the database OWNER:
+   * the adapter itself connects as the unprivileged app role, so arranging through its pool would hide
+   * a missing grant and could not TRUNCATE or alter anything. Unnamed `org_id`s default to the acting org.
+   */
   query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>;
   close: () => Promise<void>;
 }
@@ -55,25 +81,52 @@ export async function connect(): Promise<Harness> {
   const name = process.env.DB_NAME;
   assertTestDatabase(name);
 
-  const adapter = new PostgresAdapter({
+  const connection = {
     host: process.env.DB_HOST ?? 'localhost',
     port: Number(process.env.DB_PORT ?? 5432),
     database: name,
-    user: process.env.DB_USER ?? 'postgres',
-    password: process.env.DB_PASSWORD ?? 'postgres',
+  };
+  // The adapter is the system under test, so it gets exactly the privileges production gives it.
+  const adapter = new PostgresAdapter({
+    ...connection,
+    user: process.env.DB_USER ?? 'stewardpos_app',
+    password: process.env.DB_PASSWORD ?? 'stewardpos_app',
+  });
+  const pool = new Pool({
+    ...connection,
+    user: process.env.DB_OWNER_USER ?? 'postgres',
+    password: process.env.DB_OWNER_PASSWORD ?? 'postgres',
   });
 
-  const pool = (adapter as unknown as { pool: { query: Harness['query']; end: () => Promise<void> } })
-    .pool;
+  // Arrange SQL names no org_id, and an insert with no org context is an error (migration 056), so the
+  // owner session acts as the adapter's current org. Session-wide (is_local = false): this pool is the
+  // harness's own. The owner is a superuser here, so its reads still see every org.
+  let acting = DEFAULT_ORG_ID;
+  const query = async (text: string, params?: unknown[]) => {
+    const client = await pool.connect();
+    try {
+      await client.query("SELECT set_config('app.org_id', $1, false)", [acting]);
+      return await client.query(text, params);
+    } finally {
+      client.release();
+    }
+  };
 
   // Fail here rather than inside the first test, so an unreachable database
   // reads as "no database" rather than as a broken query.
   await pool.query('SELECT 1');
+  await adapter.testConnection();
 
   return {
-    adapter,
-    query: (text, params) => pool.query(text, params),
-    close: () => pool.end(),
+    adapter: inOrg(adapter, () => acting),
+    actAs: (orgId) => {
+      acting = orgId;
+    },
+    as: (orgId) => inOrg(adapter, () => orgId),
+    query,
+    close: async () => {
+      await Promise.all([pool.end(), adapter.close()]);
+    },
   };
 }
 

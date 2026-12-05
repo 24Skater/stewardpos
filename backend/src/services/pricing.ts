@@ -1,4 +1,8 @@
 import { ValidationError } from '../utils/errors';
+import type { ProductModifierGroup, OrderItemModifier } from '../adapters/db/types';
+import { allocateCents, computeTax, type TaxContext, type TaxByRate } from './taxEngine';
+import { GIFT_CARD_LINE_ID } from '../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../adapters/db/donations';
 
 /**
  * Server-side repricing for a sale.
@@ -52,6 +56,13 @@ export interface PriceableProduct {
   id: string;
   name: string;
   basePrice: number;
+  taxClassId?: string | null;
+  soldOut?: boolean;
+  /** Groups bound to the product, overrides applied. Absent means none. */
+  modifierGroups?: ProductModifierGroup[];
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
   variants?: PriceableVariant[];
 }
 
@@ -61,10 +72,16 @@ export interface RequestedLine {
   variantId?: string;
   quantity: number;
   notes?: string;
+  /** Option ids only: names and deltas come from the catalog. */
+  modifierOptionIds?: string[];
+  /** Set only by `resolveOpenPrices` after its checks; replaces the catalog price. */
+  unitPriceCents?: number;
 }
 
 export interface PricedLine {
   productId: string;
+  /** 'donation' for the donation line, else 'item'. */
+  kind: 'donation' | 'item';
   variantId?: string;
   nameSnapshot: string;
   size?: string;
@@ -75,6 +92,23 @@ export interface PricedLine {
   lineDiscount: number;
   lineTotal: number;
   notes?: string;
+  /** Snapshot of the chosen options; their deltas are already in `unitPrice`. */
+  modifiers: OrderItemModifier[];
+  /** Set on a service line (documents only); `productId` is then empty. */
+  serviceId?: string;
+  /** This line's share of the order's tax, in cents; refunds read it back instead of today's rates. */
+  taxCents: number;
+  taxDetail: LineTaxDetail[];
+}
+
+/** One rate's tax on one line, snapshotted at the sale. */
+export interface LineTaxDetail {
+  rateId: string | null;
+  name: string;
+  rateBps: number;
+  cents: number;
+  /** The line's net (post-discount) value the rate was applied to. */
+  taxableCents: number;
 }
 
 export interface PricedOrder {
@@ -83,6 +117,12 @@ export interface PricedOrder {
   discountTotal: number;
   taxTotal: number;
   total: number;
+  /** Per-rate breakdown in cents, persisted as order_tax_lines. */
+  taxLines: TaxByRate[];
+  /** Gift cards sold in this order, in cents: in the total, but not revenue. */
+  giftCardSoldCents: number;
+  /** The donation on this order, in cents: in the total, but not revenue and never taxed. */
+  donationCents: number;
 }
 
 /**
@@ -104,9 +144,58 @@ export function variantPriceCents(product: PriceableProduct, variant?: Priceable
   return baseCents + toCents(variant.priceDelta ?? 0);
 }
 
+/**
+ * Check the chosen options against the groups bound to the product.
+ *
+ * Throws a 400 for an option the product does not offer, a sold-out option,
+ * a duplicate, or a group left under its minimum or over its maximum. A
+ * required group needs at least one choice even when its minimum is 0.
+ */
+export function resolveModifiers(product: PriceableProduct, optionIds: string[] = []): OrderItemModifier[] {
+  const groups = product.modifierGroups ?? [];
+  if (new Set(optionIds).size !== optionIds.length) {
+    throw new ValidationError('Each option can be chosen once');
+  }
+
+  const chosen = optionIds.map((id) => {
+    for (const group of groups) {
+      const option = group.options.find((candidate) => candidate.id === id);
+      if (option) return { group, option };
+    }
+    throw new ValidationError(`That option is not available for "${product.name}"`);
+  });
+
+  for (const { option } of chosen) {
+    if (option.soldOut) throw new ValidationError(`"${option.name}" is sold out`);
+  }
+
+  for (const group of groups) {
+    const count = chosen.filter((c) => c.group.groupId === group.groupId).length;
+    const min = group.isRequired ? Math.max(group.minSelections, 1) : group.minSelections;
+    if (count < min) throw new ValidationError(`Choose at least ${min} for "${group.name}" on "${product.name}"`);
+    if (group.maxSelections !== null && count > group.maxSelections) {
+      throw new ValidationError(`Choose at most ${group.maxSelections} for "${group.name}" on "${product.name}"`);
+    }
+  }
+
+  return chosen.map(({ option }) => ({ optionId: option.id, name: option.name, priceDelta: option.priceDelta }));
+}
+
+/** A service already resolved from the catalog by the document pricer; priced here only for tax. */
+export interface ServiceLine {
+  serviceId: string;
+  name: string;
+  /** May be fractional (hours); the line total is already rounded to cents. */
+  quantity: number;
+  unitCents: number;
+  lineCents: number;
+}
+
 export interface RepriceOptions {
   /** Fractional rate, e.g. 0.08 for 8%. Taken from store settings, never the client. */
   taxRate: number;
+  /** Configured tax rules; absent means the single `taxRate` applies to everything. */
+  tax?: TaxContext;
   /**
    * Discount the caller asks to apply, in dollars.
    *
@@ -116,6 +205,19 @@ export interface RepriceOptions {
    * ask for a full discount. Treat as "not yet authoritative".
    */
   requestedDiscount?: number;
+  /**
+   * Gift cards sold in this sale, one amount in cents each. Their lines follow the catalog lines;
+   * they are never taxed (`nonTaxable`) and never discounted, and the discount clamps to the
+   * catalog subtotal only.
+   */
+  giftCardCents?: number[];
+  /** A donation on this sale: one line, never taxed or discounted. The caller has validated the amount against the store's limits. */
+  donation?: { cents: number; label: string };
+  /**
+   * Services on a quote or invoice. They join the same tax pass as the products (default tax class,
+   * discountable), so rounding and rate grouping match a register sale of the same lines.
+   */
+  serviceLines?: ServiceLine[];
 }
 
 /**
@@ -131,7 +233,9 @@ export function repriceOrder(
   products: Map<string, PriceableProduct>,
   options: RepriceOptions
 ): PricedOrder {
-  if (requested.length === 0) {
+  const giftCardCents = options.giftCardCents ?? [];
+  const serviceLines = options.serviceLines ?? [];
+  if (requested.length === 0 && giftCardCents.length === 0 && serviceLines.length === 0 && !options.donation) {
     throw new ValidationError('An order needs at least one item');
   }
 
@@ -145,6 +249,7 @@ export function repriceOrder(
   }
 
   const items: PricedLine[] = [];
+  const lineCents: number[] = [];
   let subtotalCents = 0;
 
   for (const line of requested) {
@@ -155,6 +260,10 @@ export function repriceOrder(
     const product = products.get(line.productId);
     if (!product) {
       throw new ValidationError(`Product ${line.productId} is no longer available`);
+    }
+
+    if (product.soldOut) {
+      throw new ValidationError(`"${product.name}" is sold out`);
     }
 
     let variant: PriceableVariant | undefined;
@@ -175,12 +284,20 @@ export function repriceOrder(
       }
     }
 
-    const unitCents = variantPriceCents(product, variant);
-    const lineCents = unitCents * line.quantity;
-    subtotalCents += lineCents;
+    // Deltas join the unit price here, ahead of discounts and tax, so both see them.
+    const modifiers = resolveModifiers(product, line.modifierOptionIds);
+    const unitCents =
+      (line.unitPriceCents ?? variantPriceCents(product, variant)) + modifiers.reduce((sum, m) => sum + toCents(m.priceDelta), 0);
+    if (unitCents < 0) {
+      throw new ValidationError(`The chosen options make "${product.name}" cost less than nothing`);
+    }
+    const lineTotalCents = unitCents * line.quantity;
+    lineCents.push(lineTotalCents);
+    subtotalCents += lineTotalCents;
 
     items.push({
       productId: product.id,
+      kind: 'item',
       variantId: line.variantId,
       // Snapshotted from the catalog, not from the request: the receipt has to
       // name what was actually sold. Size and colour come from the variant for
@@ -192,24 +309,120 @@ export function repriceOrder(
       quantity: line.quantity,
       unitPrice: toDollars(unitCents),
       lineDiscount: 0,
-      lineTotal: toDollars(lineCents),
+      lineTotal: toDollars(lineTotalCents),
       notes: line.notes,
+      modifiers,
+      taxCents: 0,
+      taxDetail: [],
     });
   }
 
+  for (const service of serviceLines) {
+    lineCents.push(service.lineCents);
+    subtotalCents += service.lineCents;
+    items.push({
+      productId: '',
+      kind: 'item',
+      serviceId: service.serviceId,
+      nameSnapshot: service.name,
+      quantity: service.quantity,
+      unitPrice: toDollars(service.unitCents),
+      lineDiscount: 0,
+      lineTotal: toDollars(service.lineCents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+
+  const catalogSubtotalCents = subtotalCents;
+  for (const cents of giftCardCents) {
+    if (!Number.isInteger(cents) || cents < 1) {
+      throw new ValidationError('A gift card amount must be a whole number of cents of at least 1');
+    }
+    lineCents.push(cents);
+    subtotalCents += cents;
+    items.push({
+      productId: GIFT_CARD_LINE_ID,
+      kind: 'item',
+      variantId: GIFT_CARD_LINE_ID,
+      nameSnapshot: 'Gift card',
+      quantity: 1,
+      unitPrice: toDollars(cents),
+      lineDiscount: 0,
+      lineTotal: toDollars(cents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+  const giftSoldCents = subtotalCents - catalogSubtotalCents;
+  const donationCents = options.donation?.cents ?? 0;
+  if (options.donation) {
+    lineCents.push(donationCents);
+    subtotalCents += donationCents;
+    items.push({
+      productId: DONATION_LINE_ID,
+      kind: 'donation',
+      variantId: DONATION_LINE_ID,
+      nameSnapshot: options.donation.label,
+      quantity: 1,
+      unitPrice: toDollars(donationCents),
+      lineDiscount: 0,
+      lineTotal: toDollars(donationCents),
+      modifiers: [],
+      taxCents: 0,
+      taxDetail: [],
+    });
+  }
+  // Gift cards and the donation follow the catalog lines: neither is discounted or taxed.
+  const isGiftLine = (i: number) => i >= requested.length + serviceLines.length;
+
   const discountCents = Math.min(
     Math.max(toCents(options.requestedDiscount ?? 0), 0),
-    subtotalCents
+    catalogSubtotalCents
   );
   const taxableCents = subtotalCents - discountCents;
-  const taxCents = Math.round(taxableCents * options.taxRate);
+  // Discounts come off before tax, spread over the catalog lines in proportion to their value.
+  const discounts = allocateCents(discountCents, lineCents.map((c, i) => (isGiftLine(i) ? 0 : c)));
+  const ctx: TaxContext = options.tax ?? {
+    mode: 'exclusive',
+    rounding: 'order',
+    defaultTaxable: true,
+    classes: [],
+    rates: [],
+    legacyRateBps: 0,
+  };
+  const tax = computeTax(
+    items.map((item, i) => ({
+      lineId: String(i),
+      netCents: lineCents[i] - discounts[i],
+      taxClassId: products.get(item.productId)?.taxClassId,
+      nonTaxable: isGiftLine(i),
+    })),
+    { ...ctx, legacyRateBps: Math.round(options.taxRate * 10000) }
+  );
+
+  const applied = new Map(tax.byRate.map((r) => [r.rateId, r]));
+  tax.lines.forEach((result, i) => {
+    items[i].taxCents = result.taxCents;
+    items[i].taxDetail = result.rates.map((r) => {
+      // Every rate on a line is in byRate: the engine builds both from the same groups.
+      const { name, rateBps } = applied.get(r.rateId) as TaxByRate;
+      return { rateId: r.rateId, name, rateBps, cents: r.cents, taxableCents: lineCents[i] - discounts[i] };
+    });
+  });
 
   return {
     items,
     subtotal: toDollars(subtotalCents),
     discountTotal: toDollars(discountCents),
-    taxTotal: toDollars(taxCents),
-    total: toDollars(taxableCents + taxCents),
+    taxTotal: toDollars(tax.totalTaxCents),
+    // Inclusive prices already contain the tax.
+    total: toDollars(ctx.mode === 'inclusive' ? taxableCents : taxableCents + tax.totalTaxCents),
+    taxLines: tax.byRate,
+    giftCardSoldCents: giftSoldCents,
+    donationCents,
   };
 }
 

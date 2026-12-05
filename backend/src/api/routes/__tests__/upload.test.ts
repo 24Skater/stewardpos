@@ -14,13 +14,17 @@ const { default: config } = await import('../../../config');
 const { default: app } = await import('../../../app');
 
 const logosDir = path.join(process.cwd(), 'uploads', 'logos');
-const productsDir = path.join(process.cwd(), 'uploads', 'products');
+const DEFAULT_ORG = '00000000-0000-0000-0000-000000000001';
+const OTHER_ORG = '2b2b2b2b-0000-4000-8000-000000000002';
+const productsDir = path.join(process.cwd(), 'uploads', DEFAULT_ORG, 'products');
+const orgLogosDir = path.join(process.cwd(), 'uploads', DEFAULT_ORG, 'logos');
 
 function actor(permissions: Record<string, unknown>) {
   return {
     id: 'u1',
     email: 'stock@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Stock', systemRole: 'standard', permissions }],
   };
@@ -50,6 +54,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });
@@ -68,7 +73,7 @@ describe('POST /api/upload/:type', () => {
     expect(response.status).toBe(200);
     expect(response.body.data.filename).toMatch(/^[0-9a-f-]{36}\.png$/);
 
-    fs.rmSync(path.join(logosDir, response.body.data.filename), { force: true });
+    fs.rmSync(path.join(orgLogosDir, response.body.data.filename), { force: true });
   });
 
   it('ignores the extension the caller supplied', async () => {
@@ -87,7 +92,7 @@ describe('POST /api/upload/:type', () => {
     expect(response.body.data.filename).toMatch(/\.png$/);
     expect(response.body.data.filename).not.toMatch(/\.js$/);
 
-    fs.rmSync(path.join(logosDir, response.body.data.filename), { force: true });
+    fs.rmSync(path.join(orgLogosDir, response.body.data.filename), { force: true });
   });
 
   it('refuses a type that is not an accepted image, as a 400 not a 500', async () => {
@@ -149,7 +154,7 @@ describe('POST /api/upload/:type', () => {
         .attach('file', bytes, { filename, contentType });
 
       expect(response.status, `${contentType} should be accepted`).toBe(200);
-      fs.rmSync(path.join(logosDir, response.body.data.filename), { force: true });
+      fs.rmSync(path.join(orgLogosDir, response.body.data.filename), { force: true });
     }
   });
 
@@ -225,6 +230,78 @@ describe('DELETE /api/upload/:type/:filename', () => {
   });
 });
 
+describe('org-scoped uploads', () => {
+  it('refuses an upload with no authentication', async () => {
+    const response = await request(app).post('/api/upload/logo').attach('file', png(), attachment);
+
+    expect(response.status).toBe(401);
+  });
+
+  it('stores under the uploading org prefix, still known after multer has read the body', async () => {
+    getUserByEmail.mockResolvedValue({ ...actor({}), orgId: OTHER_ORG, roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }] });
+
+    const response = await request(app)
+      .post('/api/upload/logo')
+      .set('Authorization', `Bearer ${token()}`)
+      .attach('file', png(), attachment);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.url).toBe(`/uploads/${OTHER_ORG}/logos/${response.body.data.filename}`);
+    const stored = path.join(process.cwd(), 'uploads', OTHER_ORG, 'logos', response.body.data.filename);
+    expect(fs.existsSync(stored)).toBe(true);
+    const served = await request(app).get(response.body.data.url);
+    expect(served.status).toBe(200);
+    fs.rmSync(path.join(process.cwd(), 'uploads', OTHER_ORG), { recursive: true, force: true });
+  });
+
+  it('does not let one org delete a file under another org prefix', async () => {
+    fs.mkdirSync(logosDir, { recursive: true });
+    fs.writeFileSync(path.join(logosDir, 'legacy-only.png'), 'x');
+    getUserByEmail.mockResolvedValue({ ...actor({}), orgId: OTHER_ORG, roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }] });
+
+    const response = await request(app).delete('/api/upload/logo/legacy-only.png').set('Authorization', `Bearer ${token()}`);
+
+    expect(response.status).toBe(404);
+    expect(fs.existsSync(path.join(logosDir, 'legacy-only.png'))).toBe(true);
+    fs.rmSync(path.join(logosDir, 'legacy-only.png'), { force: true });
+  });
+});
+
+describe('org prefix handling', () => {
+  it('refuses to delete a file under another org prefix', async () => {
+    const dir = path.join(process.cwd(), 'uploads', OTHER_ORG, 'logos');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'theirs.png'), 'x');
+
+    const response = await request(app).delete('/api/upload/logo/theirs.png').set('Authorization', `Bearer ${token()}`);
+
+    expect(response.status).toBe(404);
+    expect(fs.existsSync(path.join(dir, 'theirs.png'))).toBe(true);
+    fs.rmSync(path.join(process.cwd(), 'uploads', OTHER_ORG), { recursive: true, force: true });
+  });
+
+  it('does not serve traversal through the two-segment prefix', async () => {
+    for (const url of [
+      `/uploads/${encodeURIComponent('..')}/logos/x.png`,
+      `/uploads/${OTHER_ORG}/${encodeURIComponent('../..')}/x.png`,
+      `/uploads/${OTHER_ORG}/${encodeURIComponent('a/../b')}/x.png`,
+    ]) {
+      expect((await request(app).get(url)).status, url).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it('serves an upload when the org id in the URL is upper-case', async () => {
+    const dir = path.join(process.cwd(), 'uploads', OTHER_ORG, 'logos');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'case.png'), png());
+
+    const response = await request(app).get(`/uploads/${OTHER_ORG.toUpperCase()}/logos/case.png`);
+
+    expect(response.status).toBe(200);
+    fs.rmSync(path.join(process.cwd(), 'uploads', OTHER_ORG), { recursive: true, force: true });
+  });
+});
+
 describe('product images', () => {
   it('accepts one and serves it from the products directory', async () => {
     const response = await request(app)
@@ -235,7 +312,7 @@ describe('product images', () => {
     expect(response.status).toBe(200);
     // The subdirectory comes from the same table multer wrote to. Re-deriving it
     // from the type sent a product image to the icons path.
-    expect(response.body.data.url).toMatch(/^\/uploads\/products\//);
+    expect(response.body.data.url).toMatch(/^\/uploads\/[0-9a-f-]{36}\/products\//);
     fs.unlinkSync(path.join(productsDir, response.body.data.filename));
   });
 

@@ -5,6 +5,7 @@ import { requirePermission } from '../middleware/authorize';
 import { resolveCallerRegister, readOverrideToken } from '../middleware/registerContext';
 import { SHIFT_REQUIRED, OVERRIDE_REQUIRED } from '../middleware/registerErrorCodes';
 import { ValidationError, NotFoundError, ConflictError, UnprocessableEntityError } from '../../utils/errors';
+import { normalizePhone } from '../../utils/phone';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
@@ -15,8 +16,27 @@ import {
   type AppliedDiscountRequest,
   type ValidatedDiscount,
 } from '../../services/discountPricing';
-import { cardPortion, cashPortion, singleTender, validateTender } from '../../services/tender';
-import { priceCart as priceCartService, type CartLine } from '../../services/cartPricing';
+import { cardPortion, cashPortion, resolveCustomTenders, singleTender, validateTender } from '../../services/tender';
+import {
+  priceCart as priceCartService,
+  taxExemptionSchema,
+  modifierOptionIds,
+  NOTES_MAX,
+  giftCardSalesSchema,
+  type CartLine,
+  type GiftCardSales,
+} from '../../services/cartPricing';
+import { tipRequestSchema, type TipRequest } from '../../services/tips';
+import { resolveSaleCampaign, retagOrder } from '../../services/campaigns';
+import { donationRequestSchema, type DonationRequest } from '../../services/donations';
+import { bindGiftCardPayments, actorOf as giftCardActorOf, emailGiftCards, prepareSales } from '../../services/giftCards';
+import { lockoutKeys } from '../../services/giftCardLockout';
+import { bindMembershipCredit, CUSTOMER_ID_PATTERN } from '../../services/membershipBenefits';
+import { DUPLICATE_IDEMPOTENCY_KEY } from '../../adapters/db/types';
+import { loyaltyRequestSchema, settleLoyaltySale, type LoyaltyRequest } from '../../loyalty';
+
+/** A queued sale named an org other than the signed-in one. */
+export const ORG_MISMATCH = 'ORG_MISMATCH';
 
 const router = Router();
 
@@ -61,6 +81,8 @@ const orderItemSchema = z.object({
     z.string().optional()
   ),
   quantity: z.number().int().min(1),
+  // The one price a client may send; openPrice.ts decides whether it is honored.
+  openPriceCents: z.number().int().min(1).optional(),
   // Accepted and discarded - the server prices the line. Optional because
   // requiring a figure that is then ignored forces every caller to compute
   // something it is not trusted on.
@@ -69,12 +91,13 @@ const orderItemSchema = z.object({
   lineTotal: z.number().min(0).optional(),
   notes: z.preprocess(
     (val) => (val === null || val === undefined || val === '' ? undefined : val),
-    z.string().optional()
+    z.string().max(NOTES_MAX).optional()
   ),
+  modifierOptionIds: modifierOptionIds.optional(),
 });
 
 /** A discount the register says it applied. Its value is resolved server-side. */
-const appliedDiscountSchema = z.object({
+export const appliedDiscountSchema = z.object({
   source: z.enum(['quick_discount', 'promo_code', 'manual', 'employee']),
   id: z.string().optional(),
   code: z.string().optional(),
@@ -99,30 +122,53 @@ const appliedDiscountSchema = z.object({
  * no customer, and no totals to ignore, and asking for them would suggest they
  * mattered.
  */
-const quoteSchema = z.object({
-  items: z
-    .array(
-      z.object({
-        productId: z.string(),
-        variantId: z.preprocess(
-          (val) => (val === null || val === undefined || val === '' ? undefined : val),
-          z.string().optional()
-        ),
-        quantity: z.number().int().min(1),
-        notes: z.string().optional(),
-      })
-    )
-    .min(1),
-  appliedDiscounts: z.array(appliedDiscountSchema).default([]),
+/** Items, gift cards sold and a donation all count as something to sell; a cart needs at least one. A donation can stand alone. */
+function hasSomethingToSell(cart: { items: unknown[]; giftCards: unknown[]; donation?: unknown }): boolean {
+  return cart.items.length + cart.giftCards.length > 0 || cart.donation !== undefined;
+}
+
+/** One line of a cart to price: the same shape the quote and the customer display take. */
+export const quoteItemSchema = z.object({
+  productId: z.string(),
+  variantId: z.preprocess(
+    (val) => (val === null || val === undefined || val === '' ? undefined : val),
+    z.string().optional()
+  ),
+  quantity: z.number().int().min(1),
+  notes: z.string().max(NOTES_MAX).optional(),
+  modifierOptionIds: modifierOptionIds.optional(),
+  openPriceCents: z.number().int().min(1).optional(),
 });
 
+const quoteSchema = z.object({
+  items: z.array(quoteItemSchema).default([]),
+  giftCards: giftCardSalesSchema.default([]),
+  donation: donationRequestSchema.optional(),
+  appliedDiscounts: z.array(appliedDiscountSchema).default([]),
+  tip: tipRequestSchema.optional(),
+  taxExemption: taxExemptionSchema.optional(),
+  /** Who earns, and points to spend; the server decides what the points are worth. */
+  loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
+}).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
+
 const createOrderSchema = z.object({
-  items: z.array(orderItemSchema).min(1),
+  items: z.array(orderItemSchema).default([]),
+  /** Gift cards sold in this order, `{ amountCents }` each; priced by the server, never taxed or discounted. */
+  giftCards: giftCardSalesSchema.default([]),
+  /** A donation on this order: only the amount is read; the server checks it and builds the line. */
+  donation: donationRequestSchema.optional(),
   subtotal: z.number().min(0).optional(),
   discountTotal: z.number().min(0).default(0),
   taxTotal: z.number().min(0).default(0),
   total: z.number().min(0).optional(),
   appliedDiscounts: z.array(appliedDiscountSchema).default([]),
+  tip: tipRequestSchema.optional(),
+  taxExemption: taxExemptionSchema.optional(),
+  loyalty: loyaltyRequestSchema.optional(),
+  /** The customer the register picked; an active membership prices from it. */
+  customerId: z.string().regex(CUSTOMER_ID_PATTERN).optional(),
   paymentMethod: z.string(),
   /** Cash handed over. The server computes the change and rejects a shortfall. */
   cashTendered: z.number().min(0).optional(),
@@ -133,9 +179,11 @@ const createOrderSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'card', 'store_credit', 'zelle', 'other']),
+        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'membership_credit', 'custom']),
         amount: z.number(),
         reference: z.string().optional(),
+        /** The shop's own payment type, for method 'custom'. */
+        tenderTypeId: z.string().uuid().optional(),
       })
     )
     .optional(),
@@ -144,8 +192,10 @@ const createOrderSchema = z.object({
     (val) => (val === '' || val === null || val === undefined ? undefined : val),
     z.string().email().optional()
   ),
+  // Normalised so it matches the customer record, but never rejected: a card
+  // may already be charged by the time the order is written.
   customerPhone: z.preprocess(
-    (val) => (val === '' || val === null || val === undefined ? undefined : val),
+    (val) => (val === '' || val === null || val === undefined ? undefined : normalizePhone(val) || undefined),
     z.string().optional()
   ),
   cardTransactionId: z.string().optional(),
@@ -156,7 +206,7 @@ const createOrderSchema = z.object({
    * field by field, and inventing or reformatting any of them would defeat the
    * point of printing them.
    */
-  cardReceipt: z.record(z.unknown()).optional(),
+  cardReceipt: z.record(z.string(), z.unknown()).optional(),
   /**
    * The payment attempt this sale is settling, from `POST /api/terminal/charge`.
    *
@@ -165,16 +215,29 @@ const createOrderSchema = z.object({
    * ones, and it is checked against the tender before the order is written.
    */
   attemptId: z.string().uuid().optional(),
-});
+  /** A till's client UUID for a queued sale: a replay returns the first order instead of creating a second. */
+  idempotencyKey: z.string().uuid().optional(),
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt: z.number().int().positive().optional(),
+  /** What the cashier was shown, in cents. Only compared with the repriced total; never used as one. */
+  shownTotalCents: z.number().int().min(0).optional(),
+  /** The org the till believed it was in; a queued sale replayed into another org is refused. */
+  orgId: z.string().optional(),
+  /** The campaign chosen at the register; null clears it, absent takes the register's default. A queued sale sends it explicitly. */
+  campaignId: z.string().max(64).nullable().optional(),
+}).refine(hasSomethingToSell, { message: 'A sale needs at least one item', path: ['items'] });
 
 /**
  * GET /api/orders
  * List all orders
  */
-router.get('/', requirePermission('orders', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/', requirePermission('orders', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const adapter = db.getAdapter();
-    const orders = await adapter.getAllOrders();
+    const all = await adapter.getAllOrders();
+    // shortcut: filters the full list in memory, add an indexed adapter query when order history gets large.
+    const orders =
+      req.query.offlinePriceDiff === 'true' ? all.filter((o) => o.offlinePriceDiffCents != null) : all;
 
     logger.info(`Retrieved ${orders.length} orders`);
 
@@ -203,6 +266,19 @@ router.get('/customer/:email', requirePermission('orders', 'read'), async (req: 
       success: true,
       data: orders,
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/orders/customer-phone/:phone
+ * Orders recorded with this phone, for customers who gave no email.
+ */
+router.get('/customer-phone/:phone', requirePermission('orders', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const orders = await db.getAdapter().getOrdersByCustomerPhone(req.params.phone);
+    res.json({ success: true, data: orders });
   } catch (error) {
     next(error);
   }
@@ -241,12 +317,21 @@ router.get('/:id', requirePermission('orders', 'read'), async (req: AuthRequest,
 function priceCart(
   req: AuthRequest,
   items: CartLine[],
-  appliedDiscounts: AppliedDiscountRequest[]
+  appliedDiscounts: AppliedDiscountRequest[],
+  tip: TipRequest | undefined,
+  taxExemption: z.infer<typeof taxExemptionSchema> | undefined,
+  registerAllowsOpenPrice: boolean,
+  giftCards: GiftCardSales,
+  donation: DonationRequest | undefined,
+  loyalty?: LoyaltyRequest,
+  customerId?: string
 ) {
-  return priceCartService(items, appliedDiscounts, {
-    actingUserId: req.user?.id,
-    mayGrantManualDiscount: grantsManualDiscount(req),
-  });
+  return priceCartService(
+    items,
+    appliedDiscounts,
+    { actingUserId: req.user?.id, mayGrantManualDiscount: grantsManualDiscount(req) },
+    { tip, taxExempt: taxExemption !== undefined, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId }
+  );
 }
 
 /**
@@ -255,13 +340,17 @@ function priceCart(
  */
 router.post('/quote', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const { items, appliedDiscounts } = quoteSchema.parse(req.body);
-    const priced = await priceCart(req, items, appliedDiscounts);
+    const { items, appliedDiscounts, tip, taxExemption, giftCards, donation, loyalty, customerId } = quoteSchema.parse(req.body);
+    // Only a cart carrying a manual price needs to know which register is asking.
+    const registerAllowsOpenPrice = items.some((item) => item.openPriceCents !== undefined)
+      ? (await resolveCallerRegister(req)).allowOpenPrice
+      : false;
+    const priced = await priceCart(req, items, appliedDiscounts, tip, taxExemption, registerAllowsOpenPrice, giftCards, donation, loyalty, customerId);
 
     res.json({ success: true, data: priced });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ')));
+      next(new ValidationError(error.issues.map((e) => `${e.path.join('.')}: ${e.message}`).join(', ')));
     } else {
       next(error);
     }
@@ -317,13 +406,42 @@ async function recordDiscountUsage(
 }
 
 /**
+ * PATCH /api/orders/:id/campaign
+ * An admin moves a sale to another campaign, or clears it, after the fact; audited with the old and new campaign.
+ */
+router.patch('/:id/campaign', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { campaignId } = z.object({ campaignId: z.string().max(64).nullable() }).parse(req.body);
+    await retagOrder(req, req.params.id, campaignId);
+    res.json({ success: true, data: { orderId: req.params.id, campaignId } });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
+  }
+});
+
+/**
  * POST /api/orders
  * Create new order
  */
 router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orderData = createOrderSchema.parse(req.body);
+    const { orgId: claimedOrgId, shownTotalCents, ...orderData } = createOrderSchema.parse(req.body);
     const adapter = db.getAdapter();
+
+    // A queued sale replayed under another org is refused before anything is written; the till keeps it.
+    if (claimedOrgId !== undefined && claimedOrgId !== req.orgId) {
+      throw new ConflictError('This sale belongs to a different organisation', ORG_MISMATCH);
+    }
+    // A replay returns the first order. The unique index below is what holds when two arrive at once.
+    const replay = async (): Promise<Response> =>
+      res.status(200).json({
+        success: true,
+        data: await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey!),
+        replayed: true,
+      });
+    if (orderData.idempotencyKey && (await adapter.getOrderByIdempotencyKey(req.orgId!, orderData.idempotencyKey))) {
+      return void (await replay());
+    }
 
     const register = await resolveCallerRegister(req);
     // resolveCallerRegister only ever returns an active register today: an
@@ -348,7 +466,10 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       );
     }
 
-    const priced = await priceCart(req, orderData.items, orderData.appliedDiscounts);
+    const priced = await priceCart(
+      req, orderData.items, orderData.appliedDiscounts, orderData.tip, orderData.taxExemption,
+      register.allowOpenPrice, orderData.giftCards, orderData.donation, orderData.loyalty, orderData.customerId
+    );
 
     // A discount whose catalog entry demands approval, or whose amount blew
     // past `approval_threshold` (migration 004, unenforced until now), needs
@@ -391,8 +512,37 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     // or five. A single `paymentMethod` becomes one payment covering the sale,
     // so existing callers are unchanged.
     const tender = orderData.payments
-      ? validateTender(orderData.payments, priced.total)
+      ? validateTender(
+          // A queued offline sale keeps a type the shop switched off since the register cached it.
+          await resolveCustomTenders(adapter, orderData.payments, orderData.offlineCreatedAt !== undefined),
+          priced.total
+        )
       : singleTender(orderData.paymentMethod, priced.total);
+
+    // Checked again here: the till capped gift card use offline from its cached settings, which may be stale.
+    if (orderData.offlineCreatedAt !== undefined) {
+      const giftCents = tender.payments
+        .filter((payment) => payment.method === 'gift_card')
+        .reduce((sum, payment) => sum + toCents(payment.amount), 0);
+      const cap = Number((await adapter.getSettings())?.config?.offlineGiftCardCapCents ?? 0);
+      if (giftCents > cap) {
+        throw new UnprocessableEntityError(
+          `This offline sale put $${toDollars(giftCents).toFixed(2)} on a gift card, over the $${toDollars(cap).toFixed(2)} offline limit. A manager needs to review it.`
+        );
+      }
+    }
+
+    // A gift card cannot buy a gift card: that would move value between cards with no money in.
+    if (orderData.giftCards.length > 0 && tender.payments.some((payment) => payment.method === 'gift_card')) {
+      throw new ValidationError('A gift card cannot be used to buy a gift card');
+    }
+    // Codes are resolved (under the lockout) here, before anything is written; the redemption itself
+    // happens inside the order transaction. From here a gift card payment carries the card id, never the code.
+    const payments = await bindMembershipCredit(
+      await bindGiftCardPayments(tender.payments, lockoutKeys(register.id, req.ip)),
+      orderData.customerId
+    );
+    const sold = await prepareSales(req, orderData.giftCards.map((sale) => sale.amountCents));
 
     // A card-only lane (accepts_cash = false) must refuse a cash leg of a split
     // tender, not just a wholly-cash sale - so this checks the tender's actual
@@ -453,12 +603,28 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       }
     }
 
-    const order = await adapter.createOrder({
+    // Repriced minus shown; recorded only when they differ.
+    const priceDiffCents = shownTotalCents === undefined ? 0 : toCents(priced.total) - shownTotalCents;
+
+    // Resolved here, before the sale is written; the adapter checks it again inside the transaction.
+    const campaignId = await resolveSaleCampaign({
+      requested: orderData.campaignId,
+      registerDefaultId: register.defaultCampaignId,
+      offlineCreatedAt: orderData.offlineCreatedAt,
+    });
+
+    let order;
+    try {
+      order = await adapter.createOrder({
       ...orderData,
       ...priced,
+      campaignId,
       ...cash,
       paymentMethod: tender.summaryMethod,
-      payments: tender.payments,
+      payments,
+      giftCardsToIssue: sold.sales,
+      giftCardActorId: giftCardActorOf(req),
+      loyaltyActorId: giftCardActorOf(req),
       registerId: register.id,
       // The signed-in cashier's shift, when one is open, is who actually rang
       // this sale. Falls back to req.user.id only when no shift is open and
@@ -469,7 +635,14 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
       // The supervisor who approved the discount override above, when one
       // was needed. Null on every sale that never touched an approval gate.
       overrideByUserId: discountOverrideApproverId,
-    });
+      taxExemptCertificate: orderData.taxExemption?.certificateNumber ?? null,
+      taxExemptReason: orderData.taxExemption?.reason ?? null,
+      offlinePriceDiffCents: priceDiffCents === 0 ? null : priceDiffCents,
+      });
+    } catch (error) {
+      if (error instanceof ConflictError && error.code === DUPLICATE_IDEMPOTENCY_KEY) return void (await replay());
+      throw error;
+    }
 
     // The attempt is settled: this is what moves it out of the reconciliation
     // list. Failing here would leave a completed sale looking unreconciled,
@@ -503,18 +676,46 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
 
     await recordDiscountUsage(req, String(order.id), priced.appliedDiscounts, orderData.customerEmail);
 
+    // After the sale is saved, like discount usage: points are debited and earned against the real order id.
+    if (orderData.loyalty) {
+      await settleLoyaltySale({
+        orderId: String(order.id),
+        request: orderData.loyalty,
+        discountCents: priced.loyaltyRedemption?.discountCents ?? 0,
+        netSalesCents: priced.netSalesCents,
+        actorId: giftCardActorOf(req),
+      });
+    }
+
     logger.info(`Created order: ${order.id} - Total: $${order.total}`);
     // Orders are immutable, so one create row is the whole story for a sale.
     await audit(req, { action: 'create', entity: 'order', entityId: String(order.id), after: order });
+    if (priced.openPriceLines.length > 0) {
+      await audit(req, {
+        action: 'create',
+        entity: 'open_price_sale',
+        entityId: String(order.id),
+        after: { registerId: register.id, lines: priced.openPriceLines },
+      });
+    }
 
+    // The only place a sold card's plaintext code exists after this request: it is never stored or
+    // logged, and the audit entry above was written from `order`, which does not have it.
+    const issued = (order.giftCardsIssued as Array<Record<string, unknown>> | undefined) ?? [];
+    if (issued.length > 0 && orderData.customerEmail) {
+      await emailGiftCards(orderData.customerEmail, issued.map((card, i) => ({ code: sold.codes[i], amountCents: Number(card.amountCents) })));
+    }
     res.status(201).json({
       success: true,
-      data: order,
+      data:
+        issued.length === 0
+          ? order
+          : { ...order, giftCardsIssued: issued.map((card, i) => ({ ...card, code: sold.codes[i] })) },
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      logger.error('Order validation error', { issues: error.errors });
-      const errorMessage = error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      logger.error('Order validation error', { issues: error.issues });
+      const errorMessage = error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       next(new ValidationError(errorMessage));
     } else {
       next(error);

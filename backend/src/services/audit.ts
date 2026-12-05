@@ -2,7 +2,7 @@ import db from './database';
 import logger from '../utils/logger';
 import { AuthRequest } from '../api/middleware/auth';
 
-export type AuditAction = 'create' | 'update' | 'delete' | 'archive' | 'refund' | 'restock';
+export type AuditAction = 'create' | 'update' | 'delete' | 'archive' | 'refund' | 'restock' | 'email_test' | 'sms_test';
 
 /**
  * The things worth attributing to a person. Matches the resources in the
@@ -12,34 +12,45 @@ export type AuditEntity =
   | 'product'
   | 'category'
   | 'order'
+  | 'open_price_sale'
+  | 'gift_card'
+  | 'quick_keys'
   | 'return'
   | 'customer'
   | 'service'
   | 'quote'
+  | 'invoice'
+  | 'membership_plan'
+  | 'account_mapping'
+  | 'tender_type'
+  | 'accounting_connection'
+  | 'subscription'
+  | 'vendor'
+  | 'campaign'
+  | 'purchase_order'
   | 'discount'
+  | 'loyalty_program'
   | 'promo_code'
   | 'user'
   | 'role'
   | 'settings'
   | 'api_key'
+  | 'webhook_subscription'
+  | 'tax_rate'
+  | 'tax_class'
+  | 'modifier_group'
+  | 'modifier_option'
   | 'location'
   | 'register'
   | 'register_credential'
+  | 'customer_display'
   | 'register_shift'
   | 'register_override'
+  | 'time_entry'
   // A card payment that took money without becoming a sale. Refunding or
   // dismissing one is money moving on somebody's authority, so it is attributed
   // like every other such action.
   | 'payment_attempt';
-
-/**
- * Stand-in id for singleton entities.
- *
- * `audit_logs.entity_id` is a NOT NULL UUID, but store settings are one row with
- * no UUID of its own. The nil UUID keeps the column's type and constraint honest
- * while reading unambiguously as "the only one".
- */
-export const SINGLETON_ENTITY_ID = '00000000-0000-0000-0000-000000000000';
 
 interface AuditInput {
   action: AuditAction;
@@ -103,7 +114,7 @@ const REDACTED_KEYS = new Set([
  */
 const SYNTHETIC_PRINCIPAL_PREFIXES = ['register:', 'api-key:'];
 
-function isSyntheticPrincipal(id: string): boolean {
+export function isSyntheticPrincipal(id: string): boolean {
   return SYNTHETIC_PRINCIPAL_PREFIXES.some((prefix) => id.startsWith(prefix));
 }
 

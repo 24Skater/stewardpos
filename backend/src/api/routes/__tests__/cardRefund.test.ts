@@ -19,6 +19,8 @@ const updateReturnRefundStatus = vi.fn();
 const createStoreCredit = vi.fn();
 const createAuditLog = vi.fn();
 const getSettings = vi.fn();
+const getMembershipCreditRefundRoom = vi.fn();
+const restoreMembershipBenefitsForReturn = vi.fn();
 
 const refundCharge = vi.fn();
 
@@ -30,6 +32,8 @@ vi.mock('../../../services/database', () => ({
       getOrderById,
       createRefundTransaction,
       updateReturnRefundStatus,
+      getMembershipCreditRefundRoom,
+      restoreMembershipBenefitsForReturn,
       createStoreCredit,
       createAuditLog,
       getSettings,
@@ -79,11 +83,14 @@ beforeEach(() => {
     id: 'u1',
     email: 'staff@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });
   getReturnById.mockResolvedValue(aReturn());
-  getOrderById.mockResolvedValue({ id: 'o1', cardTransactionId: 'pi_123' });
+  getOrderById.mockResolvedValue({ id: 'o1', total: 50, cardTransactionId: 'pi_123' });
+  getMembershipCreditRefundRoom.mockResolvedValue(null);
+  restoreMembershipBenefitsForReturn.mockResolvedValue({ restoredUnits: 0, creditCents: 0 });
   getSettings.mockResolvedValue({
     config: { paymentMethods: { card: { provider: 'stripe' } }, terminalCredentials: {} },
   });
@@ -92,6 +99,39 @@ beforeEach(() => {
   createStoreCredit.mockResolvedValue({});
   createAuditLog.mockResolvedValue({});
   refundCharge.mockResolvedValue({ refundId: 're_1', status: 'succeeded', amount: 2500 });
+});
+
+describe('POST /api/returns/:id/process-refund — membership credit', () => {
+  const room = { subscriptionId: 's1', paidCents: 2000, refundedCents: 0 };
+
+  it('sends only the non-credit share to the card and puts the credit share back', async () => {
+    getMembershipCreditRefundRoom.mockResolvedValue(room);
+    // Refunding 25.00 of a 50.00 sale paid 20.00 in credit: 10.00 back as credit, 15.00 to the card.
+    const response = await refundRequest({ refundMethod: 'original_payment' });
+
+    expect(response.status).toBe(200);
+    expect(refundCharge).toHaveBeenCalledWith(expect.objectContaining({ amount: 1500 }));
+    expect(restoreMembershipBenefitsForReturn).toHaveBeenCalledWith('ret-1', 1000);
+    expect(getMembershipCreditRefundRoom).toHaveBeenCalledWith(expect.any(String), 'ret-1');
+  });
+
+  it('needs no card when the sale was paid wholly with credit', async () => {
+    getOrderById.mockResolvedValue({ id: 'o1', total: 25, cardTransactionId: null });
+    getMembershipCreditRefundRoom.mockResolvedValue({ ...room, paidCents: 2500 });
+    const response = await refundRequest({ refundMethod: 'original_payment' });
+
+    expect(response.status).toBe(200);
+    expect(refundCharge).not.toHaveBeenCalled();
+    expect(restoreMembershipBenefitsForReturn).toHaveBeenCalledWith('ret-1', 2500);
+  });
+
+  it('puts no credit back for a refund that is not to the original payment', async () => {
+    getMembershipCreditRefundRoom.mockResolvedValue(room);
+    await refundRequest({ refundMethod: 'card' });
+
+    expect(getMembershipCreditRefundRoom).not.toHaveBeenCalled();
+    expect(restoreMembershipBenefitsForReturn).toHaveBeenCalledWith('ret-1', 0);
+  });
 });
 
 describe('POST /api/returns/:id/process-refund — card', () => {

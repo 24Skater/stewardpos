@@ -128,6 +128,9 @@ export default function SalesReport({ data, loading, error }: SalesReportProps) 
         <Tile label="Discounts" value={money(summary.discounts)} />
         <Tile label="Tax collected" value={money(summary.tax)} />
         <Tile label="Average ticket" value={money(summary.avgTicket)} />
+        {(summary.donations ?? 0) > 0 && (
+          <Tile label="Donations" value={money(summary.donations ?? 0)} hint="not part of net sales" />
+        )}
         <Tile
           label="Refunds"
           value={money(summary.refunds)}

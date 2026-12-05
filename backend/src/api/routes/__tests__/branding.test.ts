@@ -19,7 +19,7 @@ const createAuditLog = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, createAuditLog }),
+    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, createAuditLog, listTenderTypes: async () => [] }),
   },
 }));
 
@@ -51,6 +51,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [
       {
@@ -117,6 +118,7 @@ describe('PUT /api/admin/settings — branding', () => {
       id: 'u1',
       email: 'admin@example.com',
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       roleIds: ['r1'],
       roles: [
         { id: 'r1', name: 'Till', systemRole: 'standard', permissions: { settings: { read: true } } },

@@ -74,6 +74,8 @@ beforeEach(async () => {
   locAId = await makeLocation(orgAId, 'loc-a');
   locASiblingId = await makeLocation(orgAId, 'loc-a-sibling');
   locBId = await makeLocation(orgBId, 'loc-b');
+  // The adapter acts as org A; a call for org B goes through h.as(orgBId), as a request in org B would.
+  h.actAs(orgAId);
 });
 
 afterAll(async () => {
@@ -247,7 +249,7 @@ describe('createRegister', () => {
     });
     expect(dup).toBe('duplicate_code');
 
-    const otherOrg = await h.adapter.createRegister({
+    const otherOrg = await h.as(orgBId).createRegister({
       org_id: orgBId,
       location_id: locBId,
       name: `${mark} C`,
@@ -258,7 +260,7 @@ describe('createRegister', () => {
   });
 
   it('rejects a location that belongs to a different org', async () => {
-    const result = await h.adapter.createRegister({
+    const result = await h.as(orgBId).createRegister({
       org_id: orgBId,
       location_id: locAId, // locAId belongs to orgAId
       name: `${mark} Mismatch`,
@@ -513,14 +515,14 @@ describe('idx_drawer_one_open_per_register (016)', () => {
     // registers, so both succeed.
     await expect(
       h.query(
-        `INSERT INTO cash_drawer_sessions (register_id, opening_float, status) VALUES ($1, 0, 'open')`,
+        `INSERT INTO cash_drawer_sessions (register_id, opening_float_cents, status) VALUES ($1, 0, 'open')`,
         [regA.id]
       )
     ).resolves.toBeDefined();
 
     await expect(
       h.query(
-        `INSERT INTO cash_drawer_sessions (register_id, opening_float, status) VALUES ($1, 0, 'open')`,
+        `INSERT INTO cash_drawer_sessions (register_id, opening_float_cents, status) VALUES ($1, 0, 'open')`,
         [regB.id]
       )
     ).resolves.toBeDefined();
@@ -534,7 +536,7 @@ describe('idx_drawer_one_open_per_register (016)', () => {
     if (typeof reg === 'string') throw new Error(`expected a register row, got ${reg}`);
 
     await h.query(
-      `INSERT INTO cash_drawer_sessions (register_id, opening_float, status) VALUES ($1, 0, 'open')`,
+      `INSERT INTO cash_drawer_sessions (register_id, opening_float_cents, status) VALUES ($1, 0, 'open')`,
       [reg.id]
     );
 
@@ -542,7 +544,7 @@ describe('idx_drawer_one_open_per_register (016)', () => {
     // fire, or two sessions could both claim to own the same till at once.
     await expect(
       h.query(
-        `INSERT INTO cash_drawer_sessions (register_id, opening_float, status) VALUES ($1, 0, 'open')`,
+        `INSERT INTO cash_drawer_sessions (register_id, opening_float_cents, status) VALUES ($1, 0, 'open')`,
         [reg.id]
       )
     ).rejects.toThrow();
@@ -566,15 +568,15 @@ describe('idx_drawer_one_open_per_register (016)', () => {
  */
 describe('per-org register backfill invariant (016)', () => {
   it("attributes a new organisation's order to its OWN register, not the default org's", async () => {
-    const register = await h.adapter.createRegister({
+    const register = await h.as(orgBId).createRegister({
       org_id: orgBId, location_id: locBId, name: `${mark} OrgBReg`, register_number: 81,
       display_code: `${mark}-ORGB-01`,
     });
     if (typeof register === 'string') throw new Error(`expected a register row, got ${register}`);
 
     const { rows } = await h.query(
-      `INSERT INTO orders (subtotal, total, payment_method, org_id, customer_email)
-       VALUES (1, 1, 'card', $1, $2) RETURNING id`,
+      `INSERT INTO orders (subtotal_cents, total_cents, payment_method, org_id, customer_email)
+       VALUES (100, 100, 'card', $1, $2) RETURNING id`,
       [orgBId, `${mark}@example.com`]
     );
     const orderId = String(rows[0].id);

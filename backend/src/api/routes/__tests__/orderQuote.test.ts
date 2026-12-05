@@ -21,6 +21,8 @@ vi.mock('../../../services/database', () => ({
       getUserByEmail,
       getProductById,
       getSettings,
+      listTaxClasses: async () => [],
+      listTaxRates: async () => [],
       createOrder,
       createAuditLog,
       getDiscountTypeById,
@@ -56,6 +58,7 @@ function actor(permissions: Record<string, unknown> = {}) {
     id: 'u1',
     email: 'staff@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Standard', systemRole: 'standard', permissions }],
   };
@@ -220,4 +223,41 @@ describe('quote and sale agree', () => {
       }
     });
   }
+});
+
+describe('tax exemption', () => {
+  const EXEMPT = { certificateNumber: 'EX-1', reason: 'Resale' };
+  const post = (path: string, body: Record<string, unknown>) =>
+    request(app).post(path).set('Authorization', `Bearer ${tokenFor()}`).send(body);
+
+  it('quotes zero tax when the switch is on', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.1, features: { taxExemption: true } });
+    const response = await post('/api/orders/quote', { ...CART, taxExemption: EXEMPT });
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({ subtotal: 20, taxTotal: 0, total: 20 });
+  });
+
+  it('refuses an exemption while the switch is off', async () => {
+    const response = await post('/api/orders/quote', { ...CART, taxExemption: EXEMPT });
+
+    expect(response.status).toBe(403);
+  });
+
+  it('rejects a blank certificate', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.1, features: { taxExemption: true } });
+    const response = await post('/api/orders/quote', { ...CART, taxExemption: { certificateNumber: ' ' } });
+
+    expect(response.status).toBe(400);
+  });
+
+  it('stores the certificate on the order and charges no tax', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0.1, features: { taxExemption: true } });
+    const response = await post('/api/orders', { ...CART, paymentMethod: 'Cash', taxExemption: EXEMPT });
+
+    expect(response.status).toBe(201);
+    expect(createOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ taxTotal: 0, total: 20, taxExemptCertificate: 'EX-1', taxExemptReason: 'Resale' })
+    );
+  });
 });

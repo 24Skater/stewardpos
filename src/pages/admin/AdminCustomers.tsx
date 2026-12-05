@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import PhoneInput from '@/components/PhoneInput';
+import { formatPhone, phoneDigits } from '@/lib/phone';
 import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -9,7 +11,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { customersApi, ordersApi, quotesApi, returnsApi } from '@/lib/api';
+import ExternalLoyaltyIdField from '@/components/ExternalLoyaltyIdField';
+import { customersApi,ordersApi, quotesApi, returnsApi } from '@/lib/api';
 import type { Order } from '@/lib/api';
 import { Search, Plus, Edit, Trash2, Eye, ShoppingCart, Briefcase, RotateCcw, Archive, AlertTriangle } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
@@ -29,7 +32,9 @@ interface Customer {
   zip?: string;
   country?: string;
   notes?: string;
+  taxExemptCertificate?: string | null;
   tags: string[];
+  smsConsent?: boolean;
   lifetimeValue: number;
   lastOrderAt?: number;
   createdAt: number;
@@ -142,15 +147,18 @@ export default function AdminCustomers() {
       // Three independent reads, in parallel rather than one after another.
       // None depends on the others, so awaiting them in sequence made opening a
       // customer take three round trips instead of one.
-      const [quotesResponse, returnsResponse, ordersResponse] = await Promise.all([
+      const [quotesResponse, returnsResponse, byEmail, byPhone] = await Promise.all([
         quotesApi.listByCustomer(customer.id),
         returnsApi.listByCustomer(customer.id),
         customer.email ? ordersApi.listByCustomerEmail(customer.email) : Promise.resolve([]),
+        // Sales record the customer by email and phone; a phone-only customer has no email to match.
+        customer.phone ? ordersApi.listByCustomerPhone(customer.phone) : Promise.resolve([]),
       ]);
 
       setCustomerQuotes(quotesResponse);
       setCustomerReturns(returnsResponse);
-      setCustomerOrders(ordersResponse);
+      const merged = new Map([...byEmail, ...byPhone].map((o) => [o.id, o]));
+      setCustomerOrders([...merged.values()].sort((a, b) => b.createdAt - a.createdAt));
     } catch (error: unknown) {
       console.error('Error loading customer history:', error);
     } finally {
@@ -162,7 +170,7 @@ export default function AdminCustomers() {
     c.name.toLowerCase().includes(search.toLowerCase()) ||
     c.email?.toLowerCase().includes(search.toLowerCase()) ||
     c.org?.toLowerCase().includes(search.toLowerCase()) ||
-    c.phone?.toLowerCase().includes(search.toLowerCase())
+    (!!phoneDigits(search) && !!c.phone?.includes(phoneDigits(search)))
   );
 
   const canWrite = hasPermission(session, 'customers', 'write');
@@ -208,6 +216,8 @@ export default function AdminCustomers() {
         zip: editingCustomer.zip || undefined,
         country: editingCustomer.country || undefined,
         notes: editingCustomer.notes || undefined,
+        taxExemptCertificate: editingCustomer.taxExemptCertificate || undefined,
+        smsConsent: editingCustomer.smsConsent ?? false,
       };
 
       if (isNewCustomer) {
@@ -404,7 +414,7 @@ export default function AdminCustomers() {
                     <TableCell className="font-medium">{customer.name}</TableCell>
                     <TableCell>{customer.org || '—'}</TableCell>
                     <TableCell>{customer.email || '—'}</TableCell>
-                    <TableCell>{customer.phone || '—'}</TableCell>
+                    <TableCell>{formatPhone(customer.phone) || '—'}</TableCell>
                     <TableCell>
                       {customer.city && customer.state 
                         ? `${customer.city}, ${customer.state}` 
@@ -485,13 +495,22 @@ export default function AdminCustomers() {
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="phone">Phone</Label>
-                    <Input
+                    <PhoneInput
                       id="phone"
-                      type="tel"
                       value={editingCustomer.phone || ''}
-                      onChange={(e) => setEditingCustomer({ ...editingCustomer, phone: e.target.value })}
-                      placeholder="(555) 123-4567"
+                      onChange={(phone) => setEditingCustomer({ ...editingCustomer, phone })}
                     />
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        id="sms-consent"
+                        type="checkbox"
+                        checked={editingCustomer.smsConsent ?? false}
+                        onChange={(e) => setEditingCustomer({ ...editingCustomer, smsConsent: e.target.checked })}
+                      />
+                      <Label htmlFor="sms-consent" className="font-normal">
+                        Customer agreed to receive text messages
+                      </Label>
+                    </div>
                   </div>
                 </div>
 
@@ -543,6 +562,18 @@ export default function AdminCustomers() {
                     />
                   </div>
                 </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="tax-exempt-certificate">Tax exempt certificate</Label>
+                  <Input
+                    id="tax-exempt-certificate"
+                    value={editingCustomer.taxExemptCertificate || ''}
+                    onChange={(e) => setEditingCustomer({ ...editingCustomer, taxExemptCertificate: e.target.value })}
+                    placeholder="Offered at the register when this customer is tax exempt"
+                  />
+                </div>
+
+                {!isNewCustomer && editingCustomer.id && <ExternalLoyaltyIdField customerId={editingCustomer.id} />}
 
                 <div className="space-y-2">
                   <Label htmlFor="notes">Notes</Label>
@@ -654,7 +685,7 @@ export default function AdminCustomers() {
                     </div>
                     <div>
                       <label className="text-sm font-medium text-muted-foreground">Phone</label>
-                      <p>{viewingCustomer.phone || '—'}</p>
+                      <p>{formatPhone(viewingCustomer.phone) || '—'}</p>
                     </div>
                   </div>
 

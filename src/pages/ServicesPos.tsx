@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import PhoneInput from '@/components/PhoneInput';
+import InvoiceCounterPayment from '@/components/InvoiceCounterPayment';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
@@ -8,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { quotesApi, servicesApi, customersApi } from '@/lib/api';
+import { useSettings } from '@/hooks/queries';
 import type {
   CreateQuoteRequest,
   QuoteItemInput,
@@ -58,10 +61,13 @@ export default function ServicesPos() {
   const [cart, setCart] = useState<ServiceCartItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  const [newCustomerPhone, setNewCustomerPhone] = useState('');
   const [serviceDetailsOpen, setServiceDetailsOpen] = useState(false);
   const [selectedService, setSelectedService] = useState<Service | null>(null);
   const [serviceDetails, setServiceDetails] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const { data: settings } = useSettings();
+  const taxRate = settings?.taxRateDefault ?? 0;
   const navigate = useNavigate();
   const { toast } = useToast();
 
@@ -129,13 +135,14 @@ export default function ServicesPos() {
       const response = await customersApi.create({
         name: formData.get('name') as string,
         email: formData.get('email') as string,
-        phone: formData.get('phone') as string,
+        phone: newCustomerPhone,
         org: formData.get('org') as string,
       });
 
       setCustomers([...customers, response]);
       setSelectedCustomer(response);
       setNewCustomerOpen(false);
+      setNewCustomerPhone('');
       toast({ title: 'Customer created' });
     } catch (error: unknown) {
       toast({
@@ -152,11 +159,6 @@ export default function ServicesPos() {
       return;
     }
 
-    const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-    const taxRate = 0.08;
-    const taxTotal = subtotal * taxRate;
-    const total = subtotal + taxTotal;
-
     try {
       const quoteData: CreateQuoteRequest = {
         customerId: selectedCustomer.id,
@@ -164,21 +166,17 @@ export default function ServicesPos() {
           serviceId: item.serviceId,
           description: `${item.serviceName}${Object.keys(item.details).length > 0 ? ' - ' + Object.entries(item.details).map(([k, v]) => `${k}: ${v}`).join(', ') : ''}`,
           quantity: item.quantity,
-          unitPrice: item.unitPrice,
-          lineTotal: item.unitPrice * item.quantity,
         })),
-        subtotal,
-        taxTotal,
-        total,
         status: 'draft',
         notes: '',
       };
 
-      await quotesApi.create(quoteData);
-      
-      toast({ 
+      // The total shown is the server's: it prices the quote, this page only previews it.
+      const created = await quotesApi.create(quoteData);
+
+      toast({
         title: 'Quote created successfully',
-        description: `Total: $${total.toFixed(2)}`,
+        description: `Total: $${created.total.toFixed(2)}`,
       });
       setCart([]);
       setSelectedCustomer(null);
@@ -225,7 +223,7 @@ interface ServiceField {
   };
 
   const totalAmount = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
-  const taxAmount = totalAmount * 0.08;
+  const taxAmount = totalAmount * taxRate;
   const grandTotal = totalAmount + taxAmount;
 
   if (loading) {
@@ -297,6 +295,8 @@ interface ServiceField {
             </CardContent>
           </Card>
 
+          <InvoiceCounterPayment />
+
           {/* Search */}
           <div className="mb-4">
             <div className="relative">
@@ -332,7 +332,7 @@ interface ServiceField {
                   </CardHeader>
                   <CardContent>
                     <p className="text-sm text-muted-foreground mb-3">{service.description}</p>
-                    {service.basePrice && (
+                    {service.basePrice != null && (
                       <p className="text-lg font-bold text-primary">
                         ${service.basePrice.toFixed(2)}
                         {service.unitType && <span className="text-xs text-muted-foreground">/{service.unitType}</span>}
@@ -385,7 +385,7 @@ interface ServiceField {
               <span>${totalAmount.toFixed(2)}</span>
             </div>
             <div className="flex justify-between text-sm">
-              <span>Tax (8%)</span>
+              <span>Tax ({Number((taxRate * 100).toFixed(2))}%)</span>
               <span>${taxAmount.toFixed(2)}</span>
             </div>
             <div className="flex justify-between text-lg font-bold">
@@ -426,7 +426,7 @@ interface ServiceField {
               </div>
               <div>
                 <Label htmlFor="phone">Phone</Label>
-                <Input id="phone" name="phone" type="tel" />
+                <PhoneInput id="phone" value={newCustomerPhone} onChange={setNewCustomerPhone} />
               </div>
             </div>
             <DialogFooter className="mt-6">

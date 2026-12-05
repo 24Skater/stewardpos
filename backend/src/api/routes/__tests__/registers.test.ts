@@ -68,6 +68,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Manager', systemRole: 'standard', permissions }],
   };
@@ -251,6 +252,31 @@ describe('PATCH /api/registers/:id', () => {
 
     expect(response.status).toBe(200);
     expect(updateRegister).toHaveBeenCalledWith('r1', { name: 'Renamed' });
+  });
+
+  it('toggles manual prices and audits the change with before and after', async () => {
+    updateRegister.mockResolvedValue({ ...REGISTER, allowOpenPrice: true });
+
+    const response = await request(app).patch('/api/registers/r1').set(auth()).send({ allowOpenPrice: true });
+
+    expect(response.status).toBe(200);
+    expect(updateRegister).toHaveBeenCalledWith('r1', { allow_open_price: true });
+    expect(createAuditLog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entity: 'register',
+        entityId: 'r1',
+        after: expect.objectContaining({ allowOpenPrice: true }),
+      })
+    );
+  });
+
+  it('refuses the toggle without the registers permission', async () => {
+    getUserByEmail.mockResolvedValue(actor({ registers: { read: true } }));
+
+    const response = await request(app).patch('/api/registers/r1').set(auth()).send({ allowOpenPrice: true });
+
+    expect(response.status).toBe(403);
+    expect(updateRegister).not.toHaveBeenCalled();
   });
 
   it('uppercases a displayCode override before sending it to the adapter', async () => {

@@ -37,12 +37,61 @@ export const queryKeys = {
     detail: (id: string) => ['orders', id] as const,
     byCustomerEmail: (email: string) => ['orders', 'customer', email] as const,
   },
+  quickKeys: {
+    all: ['quickKeys'] as const,
+    effective: ['quickKeys', 'effective'] as const,
+    grid: (registerId: string | null) => ['quickKeys', 'grid', registerId ?? 'all'] as const,
+  },
+  invoices: {
+    all: ['invoices'] as const,
+    list: (status: string, limit: number, offset: number) => ['invoices', 'list', status, limit, offset] as const,
+    detail: (id: string) => ['invoices', 'detail', id] as const,
+  },
+  purchaseOrders: {
+    all: ['purchaseOrders'] as const,
+    list: (status: string, limit: number, offset: number) => ['purchaseOrders', 'list', status, limit, offset] as const,
+    detail: (id: string) => ['purchaseOrders', 'detail', id] as const,
+    suggested: ['purchaseOrders', 'suggested'] as const,
+  },
+  memberships: {
+    all: ['memberships'] as const,
+    plans: ['memberships', 'plans'] as const,
+    customer: (customerId: string) => ['memberships', 'customer', customerId] as const,
+    subscriptions: (customerId: string, status: string) => ['memberships', 'subscriptions', customerId, status] as const,
+  },
+  vendors: {
+    all: ['vendors'] as const,
+  },
+  campaigns: {
+    root: ['campaigns'] as const,
+    all: ['campaigns', 'all'] as const,
+    open: ['campaigns', 'open'] as const,
+    report: (query: { from?: string; to?: string; campaignId?: string }) =>
+      ['campaigns', 'report', query.from ?? '', query.to ?? '', query.campaignId ?? ''] as const,
+  },
+  giftCards: {
+    all: ['giftCards'] as const,
+    list: (limit: number, offset: number) => ['giftCards', 'list', limit, offset] as const,
+    history: (id: string) => ['giftCards', 'history', id] as const,
+  },
+  loyalty: {
+    program: ['loyalty', 'program'] as const,
+    customer: (id: string) => ['loyalty', 'customer', id] as const,
+  },
   customers: {
     all: ['customers'] as const,
     detail: (id: string) => ['customers', id] as const,
   },
   settings: {
     all: ['settings'] as const,
+  },
+  tenderTypes: {
+    all: ['tender-types'] as const,
+  },
+  timeClock: {
+    all: ['timeClock'] as const,
+    entries: (query?: { userId?: string; from?: string; to?: string }) =>
+      ['timeClock', 'entries', query?.userId ?? '', query?.from ?? '', query?.to ?? ''] as const,
   },
   reports: {
     all: ['reports'] as const,
@@ -54,6 +103,12 @@ export const queryKeys = {
      */
     sales: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'sales', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
+    giftCardLiability: (range: { from?: string; to?: string }) =>
+      ['reports', 'giftCardLiability', range.from ?? '', range.to ?? ''] as const,
+    arAging: (asOf: string) => ['reports', 'arAging', asOf] as const,
+    margin: (range: { from?: string; to?: string }) => ['reports', 'margin', range.from ?? '', range.to ?? ''] as const,
+    taxByRate: (range: { from?: string; to?: string } & ReportFilter) =>
+      ['reports', 'taxByRate', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     registers: (range: { from?: string; to?: string } & ReportFilter) =>
       ['reports', 'registers', range.from ?? '', range.to ?? '', ...filterKeyParts(range)] as const,
     cashiers: (range: { from?: string; to?: string } & ReportFilter) =>
@@ -70,6 +125,10 @@ export const queryKeys = {
     /** Keyed on the register too — an hourly breakdown is per-register by definition. */
     hourly: (registerId: string, range: { from?: string; to?: string }) =>
       ['reports', 'hourly', registerId, range.from ?? '', range.to ?? ''] as const,
+  },
+  /** Customer displays paired to one register — see `useDisplays.ts`. */
+  displays: {
+    list: (registerId: string) => ['displays', registerId] as const,
   },
   registers: {
     all: ['registers'] as const,

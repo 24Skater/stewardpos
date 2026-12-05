@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { connect, tag, type Harness } from './harness';
 
 /**
@@ -147,6 +148,35 @@ describe('quotes', () => {
 
     const found = await h.adapter.getQuoteById(String(created.id));
     expect(Number(found.items[0].quantity)).toBe(0.5);
+  });
+
+  it('stores a product line with its variant, modifiers and notes, and reads them back', async () => {
+    const productId = randomUUID();
+    const variantId = randomUUID();
+    const created = await makeQuote({
+      items: [
+        {
+          productId,
+          variantId,
+          modifierOptionIds: ['opt-a', 'opt-b'],
+          notes: 'boxed',
+          description: `${mark} latte`,
+          quantity: 3,
+          unitPrice: 5.58,
+          lineTotal: 16.74,
+        },
+      ],
+    });
+
+    const found = await h.adapter.getQuoteById(String(created.id));
+    expect(found.items[0]).toMatchObject({
+      productId,
+      variantId,
+      modifierOptionIds: ['opt-a', 'opt-b'],
+      notes: 'boxed',
+      unitPrice: 5.58,
+      lineTotal: 16.74,
+    });
   });
 
   it('moves through its statuses', async () => {

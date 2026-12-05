@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 const getUserByEmail = vi.fn();
 const updateUserLastLogin = vi.fn();
@@ -10,12 +11,14 @@ const updateUserLastLogin = vi.fn();
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -33,9 +36,11 @@ async function activeUser() {
   return {
     id: 'u1',
     email: 'staff@example.com',
+    identityId: 'identity-1',
     passwordHash: await bcrypt.hash(PASSWORD, 4),
     name: 'Staff',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     // Back-office role: this suite is testing rate limiting, not the
     // till-vs-back-office door split, and a till-only user would now be
     // correctly refused with 403 rather than 200.

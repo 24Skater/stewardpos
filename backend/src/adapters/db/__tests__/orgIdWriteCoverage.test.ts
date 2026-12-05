@@ -143,6 +143,16 @@ describe('org_id write coverage', () => {
     ).toEqual([]);
   });
 
+  it('reads every default from the request org once migration 056 has run', () => {
+    // 056 replaces the fixed-UUID default on every table with one that reads `app.org_id`, with no
+    // missing_ok, so an insert with no org context errors instead of landing in a guessed org. It does
+    // so in a loop over information_schema, which the checks above cannot see; this pins the loop.
+    const latest = readFileSync(path.join(MIGRATIONS, '056_tenant_schema.sql'), 'utf8').replace(/\s+/g, ' ');
+    expect(latest).toContain("SET DEFAULT current_setting(''app.org_id'')::uuid");
+    expect(latest).not.toMatch(/current_setting\(''app\.org_id'',/);
+    expect(latest).toContain('ALTER COLUMN org_id SET NOT NULL');
+  });
+
   it('documents the corrected order rather than the one that breaks', () => {
     // The prose is the thing somebody will actually follow at 2am.
     const guide = readFileSync(

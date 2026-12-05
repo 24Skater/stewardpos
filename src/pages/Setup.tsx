@@ -12,7 +12,7 @@ import { setupApi, type AuthMethod } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { describePasswordProblem, MIN_PASSWORD_LENGTH } from '@/lib/password-policy';
 import { 
-  Database, 
+
   User, 
   Shield, 
   Server, 
@@ -40,7 +40,6 @@ interface SetupStatus {
 export default function Setup() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
-  const [testingDb, setTestingDb] = useState(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -51,16 +50,6 @@ export default function Setup() {
     email: '',
     password: '',
     confirmPassword: '',
-  });
-
-  const [database, setDatabase] = useState({
-    adapter: 'postgres' as 'postgres' | 'sqlite',
-    host: '',
-    port: 5432,
-    name: '',
-    user: '',
-    password: '',
-    filename: './data/stewardpos.db',
   });
 
   const [auth, setAuth] = useState({
@@ -92,28 +81,6 @@ export default function Setup() {
     } catch (error: unknown) {
       // If setup endpoint doesn't exist or fails, assume setup is needed
       console.error('Failed to check setup status:', error);
-    }
-  };
-
-  const testDatabaseConnection = async () => {
-    setTestingDb(true);
-    try {
-      await setupApi.testDatabase(database);
-      
-      toast({
-        title: 'Success',
-        description: 'Database connection successful!',
-      });
-      return true;
-    } catch (error: unknown) {
-      toast({
-        title: 'Connection Failed',
-        description: getErrorMessage(error, 'Failed to connect to database'),
-        variant: 'destructive',
-      });
-      return false;
-    } finally {
-      setTestingDb(false);
     }
   };
 
@@ -154,22 +121,11 @@ export default function Setup() {
       return;
     }
 
-    // In demo mode, use existing database config from environment
-    const dbConfig = demoMode ? {
-      adapter: (import.meta.env.VITE_DB_ADAPTER || 'postgres') as 'postgres' | 'sqlite',
-      // Use existing env vars or defaults
-    } : database;
-
-    if (!demoMode && database.adapter === 'postgres') {
-      if (!database.host || !database.name || !database.user) {
-        toast({
-          title: 'Validation Error',
-          description: 'Please fill in all PostgreSQL connection details',
-          variant: 'destructive',
-        });
-        return;
-      }
-    }
+    // The wizard never collects connection details: the server provisions the database it is already
+    // configured with, so send only the adapter name it reported.
+    const dbConfig = {
+      adapter: (setupStatus?.databaseAdapter || import.meta.env.VITE_DB_ADAPTER || 'postgres') as 'postgres' | 'sqlite',
+    };
 
     setLoading(true);
     try {
@@ -315,119 +271,18 @@ export default function Setup() {
             </div>
           )}
 
-          {/* Step 2: Database Configuration (skip if demo mode) */}
-          {step === 2 && !demoMode ? (
+          {/* Step 2: Database. Nothing to collect: setup provisions the database the server is
+              configured for through its DB_* environment variables. */}
+          {step === 2 && (
             <div className="space-y-6">
-              <div>
-                <h3 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                  <Database className="w-5 h-5" />
-                  Database Configuration
-                </h3>
-                <p className="text-sm text-muted-foreground mb-6">
-                  Configure your database connection. You can use an existing database server or set up a new one.
-                </p>
-
-                <div className="space-y-4">
-                  <div>
-                    <Label>Database Type</Label>
-                    <Select
-                      value={database.adapter}
-                      onValueChange={(v) => setDatabase({ ...database, adapter: v as 'postgres' | 'sqlite' })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="postgres">PostgreSQL (Recommended for Production)</SelectItem>
-                        <SelectItem value="sqlite">SQLite (Simple, File-based)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  {database.adapter === 'postgres' ? (
-                    <>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <Label>Host</Label>
-                          <Input
-                            value={database.host}
-                            onChange={(e) => setDatabase({ ...database, host: e.target.value })}
-                            placeholder="localhost or database server IP"
-                          />
-                        </div>
-                        <div>
-                          <Label>Port</Label>
-                          <Input
-                            type="number"
-                            value={database.port}
-                            onChange={(e) => setDatabase({ ...database, port: parseInt(e.target.value) || 5432 })}
-                            placeholder="5432"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <Label>Database Name</Label>
-                        <Input
-                          value={database.name}
-                          onChange={(e) => setDatabase({ ...database, name: e.target.value })}
-                          placeholder="stewardpos"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <Label>Username</Label>
-                          <Input
-                            value={database.user}
-                            onChange={(e) => setDatabase({ ...database, user: e.target.value })}
-                            placeholder="postgres"
-                          />
-                        </div>
-                        <div>
-                          <Label>Password</Label>
-                          <Input
-                            type="password"
-                            value={database.password}
-                            onChange={(e) => setDatabase({ ...database, password: e.target.value })}
-                            placeholder="••••••••"
-                          />
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <div>
-                      <Label>Database File Path</Label>
-                      <Input
-                        value={database.filename}
-                        onChange={(e) => setDatabase({ ...database, filename: e.target.value })}
-                        placeholder="./data/stewardpos.db"
-                      />
-                      <p className="text-xs text-muted-foreground mt-1">
-                        SQLite will create the database file automatically if it doesn't exist.
-                      </p>
-                    </div>
-                  )}
-
-                  <Button
-                    onClick={testDatabaseConnection}
-                    disabled={testingDb}
-                    variant="outline"
-                    className="w-full"
-                  >
-                    {testingDb ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Testing Connection...
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="w-4 h-4 mr-2" />
-                        Test Connection
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-
+              <Alert>
+                <Info className="h-4 w-4" />
+                <AlertDescription>
+                  {demoMode
+                    ? 'Demo mode will use the existing database configuration and load sample data. You still need to create an admin account.'
+                    : `Setup uses the ${setupStatus?.databaseAdapter === 'sqlite' ? 'SQLite' : 'PostgreSQL'} database this server is configured for. To use a different database, set the DB_* environment variables and restart the server; see docs/guides/install-vps.md. You only need to create an admin account here.`}
+                </AlertDescription>
+              </Alert>
               <div className="flex justify-between">
                 <Button variant="outline" onClick={() => setStep(1)}>
                   Back
@@ -437,22 +292,7 @@ export default function Setup() {
                 </Button>
               </div>
             </div>
-          ) : step === 2 && demoMode ? (
-            // Skip database step in demo mode, go directly to admin user
-            <div className="space-y-6">
-              <Alert>
-                <Info className="h-4 w-4" />
-                <AlertDescription>
-                  Demo mode will use the existing database configuration. Proceeding to admin account creation...
-                </AlertDescription>
-              </Alert>
-              <div className="flex justify-end">
-                <Button onClick={() => setStep(3)}>
-                  Continue
-                </Button>
-              </div>
-            </div>
-          ) : null}
+          )}
 
           {/* Step 3: Admin User */}
           {step === 3 && (
@@ -511,7 +351,7 @@ export default function Setup() {
               </div>
 
               <div className="flex justify-between">
-                <Button variant="outline" onClick={() => setStep(demoMode ? 1 : 2)}>
+                <Button variant="outline" onClick={() => setStep(2)}>
                   Back
                 </Button>
                 <Button onClick={() => setStep(4)}>
@@ -797,27 +637,6 @@ export default function Setup() {
                       <p><strong>Email:</strong> {adminUser.email}</p>
                     </CardContent>
                   </Card>
-
-                  {!demoMode && (
-                    <Card>
-                      <CardHeader>
-                        <CardTitle className="text-sm">Database</CardTitle>
-                      </CardHeader>
-                      <CardContent className="text-sm">
-                        <p><strong>Type:</strong> {database.adapter === 'postgres' ? 'PostgreSQL' : 'SQLite'}</p>
-                        {database.adapter === 'postgres' && (
-                          <>
-                            <p><strong>Host:</strong> {database.host}</p>
-                            <p><strong>Database:</strong> {database.name}</p>
-                            <p><strong>User:</strong> {database.user}</p>
-                          </>
-                        )}
-                        {database.adapter === 'sqlite' && (
-                          <p><strong>File:</strong> {database.filename}</p>
-                        )}
-                      </CardContent>
-                    </Card>
-                  )}
 
                   <Card>
                     <CardHeader>

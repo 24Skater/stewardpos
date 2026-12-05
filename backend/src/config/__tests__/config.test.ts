@@ -16,7 +16,8 @@ const GOOD_SECRET = 'a'.repeat(32);
 /** Load a fresh copy of the config module under the given environment. */
 async function loadConfig(env: Record<string, string | undefined>) {
   vi.resetModules();
-  for (const [key, value] of Object.entries(env)) {
+  // SQLite unless a test asks for Postgres, which would otherwise demand a full set of DB_* variables.
+  for (const [key, value] of Object.entries({ DB_ADAPTER: 'sqlite', ...env })) {
     if (value === undefined) vi.stubEnv(key, '');
     else vi.stubEnv(key, value);
   }
@@ -45,7 +46,7 @@ afterEach(() => {
 
 describe('a valid environment', () => {
   it('builds', async () => {
-    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET, DB_ADAPTER: 'postgres' });
+    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET });
 
     expect(config.jwt.secret).toBe(GOOD_SECRET);
   });
@@ -57,6 +58,7 @@ describe('a valid environment', () => {
       DB_HOST: 'db.internal',
       DB_PORT: '6000',
       DB_NAME: 'shop',
+      ...ROLES,
     });
 
     expect(config.database).toMatchObject({ host: 'db.internal', port: 6000, name: 'shop' });
@@ -66,6 +68,70 @@ describe('a valid environment', () => {
     const config = await loadConfig({ JWT_SECRET: GOOD_SECRET, PORT: '4000' });
 
     expect(config.port).toBe(4000);
+  });
+});
+
+const ROLES = {
+  DB_USER: 'shop_app',
+  DB_PASSWORD: 'app-password',
+  DB_OWNER_USER: 'shop_owner',
+  DB_OWNER_PASSWORD: 'owner-password',
+  DB_SYSTEM_USER: 'shop_system',
+  DB_SYSTEM_PASSWORD: 'system-password',
+};
+const POSTGRES = { JWT_SECRET: GOOD_SECRET, DB_ADAPTER: 'postgres', DB_HOST: 'db.internal', DB_NAME: 'shop' };
+
+describe('database roles', () => {
+  it('reads the owner and system roles through', async () => {
+    const config = await loadConfig({ ...POSTGRES, ...ROLES });
+
+    expect(config.database).toMatchObject({ user: 'shop_app', ownerUser: 'shop_owner', systemUser: 'shop_system' });
+  });
+
+  it('refuses to start when the owner and app users are the same, naming both variables', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_OWNER_USER: 'shop_app' })).rejects.toThrow(/process.exit/);
+
+    expect(exitCalls).toEqual([1]);
+    const printed = vi.mocked(console.error).mock.calls.flat().join('\n');
+    expect(printed).toMatch(/DB_OWNER_USER and DB_USER must be different/);
+  });
+
+  it('refuses to start without an app password', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_PASSWORD: '' })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toMatch(/DB_PASSWORD/);
+  });
+
+  it('starts without owner credentials, which the entrypoint strips from the running server', async () => {
+    const config = await loadConfig({ ...POSTGRES, ...ROLES, DB_OWNER_USER: '', DB_OWNER_PASSWORD: '' });
+
+    expect(config.database.user).toBe('shop_app');
+  });
+
+  it('refuses the same role for the app and the system user', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_SYSTEM_USER: 'shop_app' })).rejects.toThrow(/process.exit/);
+  });
+
+  it('refuses a role name that is not a plain identifier', async () => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, DB_USER: 'app"; DROP' })).rejects.toThrow(/process.exit/);
+  });
+
+  it.each(['DB_HOST', 'DB_NAME'])('refuses Postgres without %s, which the driver would otherwise default silently', async (name) => {
+    await expect(loadConfig({ ...POSTGRES, ...ROLES, [name]: '' })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toContain(name);
+  });
+
+  it('needs none of this on SQLite', async () => {
+    const config = await loadConfig({
+      JWT_SECRET: GOOD_SECRET,
+      DB_ADAPTER: 'sqlite',
+      DB_HOST: 'ignored',
+      DB_OWNER_USER: '',
+      DB_SYSTEM_USER: '',
+    });
+
+    expect(config.database.adapter).toBe('sqlite');
   });
 });
 
@@ -152,5 +218,49 @@ describe('adapters', () => {
 
   it('refuses a database adapter it does not implement', async () => {
     await expect(loadConfig({ JWT_SECRET: GOOD_SECRET, DB_ADAPTER: 'mysql' })).rejects.toThrow();
+  });
+});
+
+describe('trustProxy when hosted', () => {
+  const HOSTED = {
+    ...POSTGRES,
+    ...ROLES,
+    PLATFORM_ROOT_DOMAIN: 'example.test',
+    PLATFORM_CONSOLE_URL: 'https://console.example.test',
+    PLATFORM_SERVICE_TOKEN: `stw_svc_pos_${'a'.repeat(32)}`,
+  };
+
+  it('refuses to start with TRUST_PROXY 0 or unset, naming the variable and the reason', async () => {
+    await expect(loadConfig({ ...HOSTED, TRUST_PROXY: '0' })).rejects.toThrow(/process.exit/);
+    await expect(loadConfig({ ...HOSTED, TRUST_PROXY: undefined })).rejects.toThrow(/process.exit/);
+
+    const printed = vi.mocked(console.error).mock.calls.flat().join(' ');
+    expect(printed).toMatch(/TRUST_PROXY must be set.*shares one rate-limit and gift-card lockout bucket/);
+  });
+
+  it('starts with TRUST_PROXY 1', async () => {
+    const config = await loadConfig({ ...HOSTED, TRUST_PROXY: '1' });
+
+    expect(config.trustProxy).toBe(1);
+  });
+
+  it('leaves a standalone install with TRUST_PROXY 0 alone', async () => {
+    const config = await loadConfig({ JWT_SECRET: GOOD_SECRET, TRUST_PROXY: '0' });
+
+    expect(config.trustProxy).toBe(0);
+  });
+});
+
+describe('trustProxy format', () => {
+  it.each(['true', 'loopback', '2abc', '1,10.0.0.0/8'])('refuses %s', async (value) => {
+    await expect(loadConfig({ JWT_SECRET: GOOD_SECRET, TRUST_PROXY: value })).rejects.toThrow(/process.exit/);
+
+    expect(vi.mocked(console.error).mock.calls.flat().join(' ')).toMatch(/TRUST_PROXY must be a whole number/);
+  });
+
+  it('refuses TRUST_PROXY 0 when only PLATFORM_CONSOLE_URL is set', async () => {
+    await expect(
+      loadConfig({ ...POSTGRES, ...ROLES, PLATFORM_CONSOLE_URL: 'https://console.example.test', TRUST_PROXY: '0' })
+    ).rejects.toThrow(/process.exit/);
   });
 });

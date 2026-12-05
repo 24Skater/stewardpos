@@ -31,8 +31,12 @@ export interface SalesTotals {
   gross: number;
   discounts: number;
   tax: number;
-  /** Sum of `orders.total`: what was actually charged. */
+  /** Sum of `orders.total` less tips: net sales. */
   net: number;
+  /** Tips collected, kept out of every sales figure. */
+  tips: number;
+  /** Donations taken, kept out of every sales figure and shown as their own total. */
+  donations: number;
 }
 
 /** One day's takings, keyed by local calendar date (`YYYY-MM-DD`). */
@@ -41,6 +45,15 @@ export interface SalesByDay {
   orderCount: number;
   gross: number;
   net: number;
+}
+
+/** Tax collected per rate over a period; rows are keyed by the name and rate as sold. */
+export interface TaxByRateRow {
+  name: string;
+  rateBps: number;
+  orderCount: number;
+  taxableAmount: number;
+  taxAmount: number;
 }
 
 export interface TopProduct {
@@ -70,6 +83,8 @@ export interface ReturnsTotals {
   refunded: number;
   pendingCount: number;
   pendingAmount: number;
+  /** Part of `refunded` that gave donations back; donations are not in net sales, so it is not taken off them. */
+  donationRefunded: number;
 }
 
 export interface ReturnsByReason {
@@ -90,6 +105,8 @@ export interface RegisterFilter {
   registerIds?: string[];
   locationIds?: string[];
   cashierUserIds?: string[];
+  /** Only sales tagged with this campaign, and refunds of those sales. */
+  campaignId?: string;
 }
 
 /**
@@ -206,4 +223,18 @@ export interface AuditLogQuery {
   action?: string;
   from?: number;
   to?: number;
+}
+
+/**
+ * One product's sales with the cost of the units whose variant has a recorded cost. Cents. Units with
+ * no `unit_cost_cents` count in `quantity` and `revenueCents` only: their cost is unknown, not zero.
+ */
+export interface MarginRow {
+  productId: string;
+  name: string;
+  quantity: number;
+  revenueCents: number;
+  costedQuantity: number;
+  costedRevenueCents: number;
+  costCents: number;
 }

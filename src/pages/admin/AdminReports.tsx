@@ -5,19 +5,30 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { quotesApi, type ReportRangeQuery } from '@/lib/api';
-import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert } from 'lucide-react';
+import { campaignsApi, quotesApi, type ReportRangeQuery } from '@/lib/api';
+import { DollarSign, ShoppingCart, Briefcase, FileText, Store, Users, ShieldAlert, Percent, Gift, Clock, Heart } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import ReportRangePicker from '@/components/ReportRangePicker';
 import SalesReport, { money } from '@/components/reports/SalesReport';
 import RegisterReport from '@/components/reports/RegisterReport';
 import CashierReport from '@/components/reports/CashierReport';
 import LossPreventionReport from '@/components/reports/LossPreventionReport';
+import TaxByRateReport from '@/components/reports/TaxByRateReport';
+import MarginReport from '@/components/reports/MarginReport';
+import GiftCardLiabilityReport from '@/components/reports/GiftCardLiabilityReport';
+import ArAgingReport from '@/components/reports/ArAgingReport';
+import CampaignReport from '@/components/reports/CampaignReport';
 import {
   useSalesReport,
   useRegisterReport,
   useCashierReport,
   useLossPreventionReport,
+  useTaxByRateReport,
+  useGiftCardLiabilityReport,
+  useArAgingReport,
+  useMarginReport,
+  useCampaignReport,
+  useSettings,
   useRegisters,
   useLocations,
 } from '@/hooks/queries';
@@ -76,6 +87,23 @@ export default function AdminReports() {
   const registerReport = useRegisterReport(query);
   const cashierReport = useCashierReport(query);
   const lossPreventionReport = useLossPreventionReport(query);
+  const taxReport = useTaxByRateReport(query);
+  // Liability is store-wide, so only the range applies, not the register or location narrowing.
+  const giftCardsOn = useSettings().data?.features?.giftCards === true;
+  const giftReport = useGiftCardLiabilityReport(range, giftCardsOn);
+  // Receivables are as of the period's end date; an open-ended range means today on the server.
+  const arAgingReport = useArAgingReport(range.to ?? '');
+  const marginReport = useMarginReport(range);
+  // Fundraisers are not tied to a till, so the register and location narrowing does not apply.
+  const campaignReport = useCampaignReport(range);
+  const downloadCampaigns = async () => {
+    const url = URL.createObjectURL(await campaignsApi.reportCsv(range));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'campaigns.csv';
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const [serviceStats, setServiceStats] = useState({
     grossRevenue: 0,
@@ -243,11 +271,42 @@ export default function AdminReports() {
               <ShieldAlert className="w-4 h-4" />
               Loss Prevention
             </TabsTrigger>
+            <TabsTrigger value="tax" className="flex items-center gap-2">
+              <Percent className="w-4 h-4" />
+              Tax
+            </TabsTrigger>
+            <TabsTrigger value="ar-aging" className="flex items-center gap-2">
+              <Clock className="w-4 h-4" />
+              Receivables
+            </TabsTrigger>
+            <TabsTrigger value="margin" className="flex items-center gap-2">
+              <Percent className="w-4 h-4" />
+              Margin
+            </TabsTrigger>
+            {giftCardsOn && (
+              <TabsTrigger value="gift-cards" className="flex items-center gap-2">
+                <Gift className="w-4 h-4" />
+                Gift Cards
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="campaigns" className="flex items-center gap-2">
+              <Heart className="w-4 h-4" />
+              Campaigns
+            </TabsTrigger>
             <TabsTrigger value="services" className="flex items-center gap-2">
               <Briefcase className="w-4 h-4" />
               Services
             </TabsTrigger>
           </TabsList>
+
+          <TabsContent value="campaigns" className="space-y-6">
+            <CampaignReport
+              data={campaignReport.data?.campaigns ?? null}
+              loading={campaignReport.isLoading}
+              error={campaignReport.error ? getErrorMessage(campaignReport.error, 'The report could not be loaded') : null}
+              onDownload={() => void downloadCampaigns()}
+            />
+          </TabsContent>
 
           {/* Product Sales Tab */}
           <TabsContent value="sales" className="space-y-6">
@@ -298,6 +357,42 @@ export default function AdminReports() {
               }
             />
           </TabsContent>
+
+          <TabsContent value="tax" className="space-y-6">
+            <TaxByRateReport
+              data={taxReport.data ?? null}
+              loading={taxReport.isLoading}
+              error={
+                taxReport.error ? getErrorMessage(taxReport.error, 'The report could not be loaded') : null
+              }
+            />
+          </TabsContent>
+
+          <TabsContent value="ar-aging" className="space-y-6">
+            <ArAgingReport
+              data={arAgingReport.data ?? null}
+              loading={arAgingReport.isLoading}
+              error={arAgingReport.error ? getErrorMessage(arAgingReport.error, 'The report could not be loaded') : null}
+            />
+          </TabsContent>
+
+          <TabsContent value="margin" className="space-y-6">
+            <MarginReport
+              data={marginReport.data ?? null}
+              loading={marginReport.isLoading}
+              error={marginReport.error ? getErrorMessage(marginReport.error, 'The report could not be loaded') : null}
+            />
+          </TabsContent>
+
+          {giftCardsOn && (
+            <TabsContent value="gift-cards" className="space-y-6">
+              <GiftCardLiabilityReport
+                data={giftReport.data ?? null}
+                loading={giftReport.isLoading}
+                error={giftReport.error ? getErrorMessage(giftReport.error, 'The report could not be loaded') : null}
+              />
+            </TabsContent>
+          )}
 
           {/* Services Tab */}
           <TabsContent value="services" className="space-y-6">

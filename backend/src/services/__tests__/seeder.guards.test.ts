@@ -17,14 +17,26 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  */
 const query = vi.fn();
 
+// The seeder's pool is org-scoped, so each statement arrives on a checked-out client between the
+// wrapper's own BEGIN (which sets the org) and COMMIT; only the statements themselves reach `query`.
+const isTransactionControl = (sql: string) => /^\s*(BEGIN|COMMIT|ROLLBACK)\b/i.test(sql);
+
 vi.mock('pg', () => ({
   Pool: class {
     query = query;
     end = vi.fn();
+    connect = async () => ({
+      query: async (sql: string, values?: unknown[]) =>
+        isTransactionControl(sql) ? { rows: [] } : query(sql, values),
+      release: vi.fn(),
+    });
   },
 }));
 
 vi.mock('better-sqlite3', () => ({ default: class {} }));
+// The demo administrator's sign-in identity (T-62b) is not what these tests are about.
+vi.mock('../systemDb', () => ({ ensureIdentityForUser: async () => 'identity-1', setIdentityPassword: async () => undefined }));
+vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 
 const { default: config } = await import('../../config');
 const { Seeder } = await import('../seeder');

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError } from '../../utils/errors';
+import { partialUpdate } from '../../utils/zod';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
@@ -25,8 +26,18 @@ router.use(authenticate);
  */
 
 // Validation schemas
+// Generic option set, e.g. [{ type: 'Flavor', value: 'Mint' }]. size/color stay accepted as shorthand for Size/Color.
+const optionsSchema = z
+  .array(z.object({ type: z.string().trim().min(1).max(50), value: z.string().trim().min(1).max(50) }))
+  .max(10)
+  .refine((o) => new Set(o.map((x) => x.type.toLowerCase())).size === o.length, {
+    message: 'Option types must be unique',
+  })
+  .optional();
+
 const variantSchema = z.object({
   size: z.string().optional(),
+  options: optionsSchema,
   color: z.string().optional(),
   priceOverride: z.number().optional(),
   priceDelta: z.number().optional(),
@@ -40,6 +51,16 @@ const variantSchema = z.object({
   lowStockThreshold: z.number().int().min(0).nullable().optional(),
 });
 
+/** Open-price flag and per-product bounds in cents; a null bound defers to the store default. */
+const openPriceShape = {
+  openPrice: z.boolean().optional(),
+  openPriceMinCents: z.number().int().min(1).nullable().optional(),
+  openPriceMaxCents: z.number().int().min(1).nullable().optional(),
+};
+const boundsInOrder = (p: { openPriceMinCents?: number | null; openPriceMaxCents?: number | null }) =>
+  p.openPriceMinCents == null || p.openPriceMaxCents == null || p.openPriceMinCents <= p.openPriceMaxCents;
+const BOUNDS_MESSAGE = { message: 'openPriceMinCents cannot exceed openPriceMaxCents' };
+
 const createProductSchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
@@ -48,16 +69,18 @@ const createProductSchema = z.object({
   // violation and surfaced as a 500 - the caller was told the server broke when
   // it had simply left out a mandatory field.
   category: z
-    // Both messages, because Zod uses `required_error` when the field is absent
+    // Both messages, because Zod uses `error` when the field is absent or not a string
     // and the `min` message only when it is present but empty. Setting one
     // leaves the other as a bare "Required".
-    .string({ required_error: 'A product needs a category' })
+    .string({ error: 'A product needs a category' })
     .min(1, 'A product needs a category'),
   basePrice: z.number().min(0),
   image: z.string().optional(),
   barcode: z.string().optional(),
+  taxClassId: z.string().min(1).nullable().optional(),
+  ...openPriceShape,
   variants: z.array(variantSchema).optional(),
-});
+}).refine(boundsInOrder, BOUNDS_MESSAGE);
 
 const updateProductSchema = z.object({
   name: z.string().min(1).optional(),
@@ -66,7 +89,16 @@ const updateProductSchema = z.object({
   basePrice: z.number().min(0).optional(),
   image: z.string().optional(),
   barcode: z.string().optional(),
-});
+  taxClassId: z.string().min(1).nullable().optional(),
+  ...openPriceShape,
+}).refine(boundsInOrder, BOUNDS_MESSAGE);
+
+/** A tax class id that matches nothing would surface as a database error; say so as a 400. */
+async function assertTaxClassExists(adapter: ReturnType<typeof db.getAdapter>, id: string | null | undefined): Promise<void> {
+  if (id && !(await adapter.listTaxClasses()).some((c) => c.id === id)) {
+    throw new ValidationError('That tax class does not exist');
+  }
+}
 
 /**
  * GET /api/products
@@ -102,7 +134,7 @@ router.get('/', requirePermission('inventory', 'read'), async (req: Request, res
     if (error instanceof z.ZodError) {
       next(
         new ValidationError(
-          error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
+          error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
         )
       );
     } else {
@@ -221,6 +253,7 @@ router.post('/', requirePermission('inventory', 'write'), async (req: AuthReques
   try {
     const productData = createProductSchema.parse(req.body);
     const adapter = db.getAdapter();
+    await assertTaxClassExists(adapter, productData.taxClassId);
     const product = await adapter.createProduct(productData);
 
     logger.info(`Created product: ${product.name} (${product.id})`);
@@ -234,7 +267,7 @@ router.post('/', requirePermission('inventory', 'write'), async (req: AuthReques
     if (error instanceof z.ZodError) {
       next(
         new ValidationError(
-          error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
+          error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
         )
       );
     } else {
@@ -253,6 +286,7 @@ router.put('/:id', requirePermission('inventory', 'write'), async (req: AuthRequ
     const productData = updateProductSchema.parse(req.body);
     const adapter = db.getAdapter();
     // Read first so the audit row can show what the values were.
+    await assertTaxClassExists(adapter, productData.taxClassId);
     const before = await adapter.getProductById(id);
     const product = await adapter.updateProduct(id, productData);
 
@@ -271,7 +305,7 @@ router.put('/:id', requirePermission('inventory', 'write'), async (req: AuthRequ
     if (error instanceof z.ZodError) {
       next(
         new ValidationError(
-          error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
+          error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
         )
       );
     } else {
@@ -318,6 +352,7 @@ router.delete('/:id', requirePermission('inventory', 'delete'), async (req: Auth
 
 const createVariantSchema = z.object({
   size: z.string().optional(),
+  options: optionsSchema,
   color: z.string().optional(),
   priceOverride: z.number().min(0).optional(),
   priceDelta: z.number().optional(),
@@ -331,7 +366,7 @@ const createVariantSchema = z.object({
   lowStockThreshold: z.number().int().min(0).nullable().optional(),
 });
 
-const updateVariantSchema = createVariantSchema.partial();
+const updateVariantSchema = partialUpdate(createVariantSchema);
 
 /**
  * POST /api/products/:id/variants
@@ -357,7 +392,7 @@ router.post('/:id/variants', requirePermission('inventory', 'write'), async (req
     res.status(201).json({ success: true, data: variant });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')));
+      next(new ValidationError(error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')));
     } else {
       next(error);
     }
@@ -388,7 +423,7 @@ router.put('/:id/variants/:variantId', requirePermission('inventory', 'write'), 
     res.json({ success: true, data: variant });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')));
+      next(new ValidationError(error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')));
     } else {
       next(error);
     }

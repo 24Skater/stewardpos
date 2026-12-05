@@ -5,10 +5,11 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const getSettings = vi.fn();
 const updateSettings = vi.fn();
+let tenderTypes: Array<{ id: string; name: string; enabled: boolean }> = [];
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings }),
+    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, listTenderTypes: async () => tenderTypes }),
   },
 }));
 
@@ -50,6 +51,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });
@@ -61,6 +63,18 @@ beforeEach(() => {
 });
 
 describe('GET /api/admin/settings', () => {
+  it('carries the enabled payment types for the register, and leaves the disabled ones out', async () => {
+    tenderTypes = [
+      { id: 't1', name: 'Venmo', enabled: true },
+      { id: 't2', name: 'Old', enabled: false },
+    ];
+
+    const response = await request(app).get('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`);
+
+    expect(response.body.data.tenderTypes).toEqual([{ id: 't1', name: 'Venmo', enabled: true }]);
+    tenderTypes = [];
+  });
+
   it('never returns terminal credentials', async () => {
     const response = await request(app)
       .get('/api/admin/settings')
@@ -229,5 +243,32 @@ describe('protecting stored payment credentials', () => {
       .set('Authorization', `Bearer ${adminToken()}`);
 
     expect(response.body.data.config.terminalCredentialsEncrypted).toBe(false);
+  });
+});
+
+describe('PUT /api/admin/settings open-price bounds', () => {
+  const put = (config: Record<string, unknown>) =>
+    request(app).put('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`).send({ config });
+
+  it('accepts whole-cent store bounds', async () => {
+    expect((await put({ openPriceMinCents: 5, openPriceMaxCents: 20000 })).status).toBe(200);
+  });
+
+  it('rejects bounds that are fractional, below one cent, or out of order', async () => {
+    expect((await put({ openPriceMinCents: 0 })).status).toBe(400);
+    expect((await put({ openPriceMaxCents: 12.5 })).status).toBe(400);
+    expect((await put({ openPriceMinCents: 500, openPriceMaxCents: 100 })).status).toBe(400);
+  });
+});
+
+describe('PUT /api/admin/settings gift card expiry', () => {
+  const put = (config: Record<string, unknown>) =>
+    request(app).put('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`).send({ config });
+
+  it('accepts whole months or null, and rejects anything else', async () => {
+    expect((await put({ giftCardExpiryMonths: 24 })).status).toBe(200);
+    expect((await put({ giftCardExpiryMonths: null })).status).toBe(200);
+    expect((await put({ giftCardExpiryMonths: 0 })).status).toBe(400);
+    expect((await put({ giftCardExpiryMonths: '12' })).status).toBe(400);
   });
 });

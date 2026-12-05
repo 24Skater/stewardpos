@@ -8,76 +8,41 @@ import { Seeder } from '../../services/seeder';
 import config from '../../config';
 import { PERMISSION_RESOURCES } from '../middleware/authorize';
 import { ValidationError, getErrorMessage } from '../../utils/errors';
+import { DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
+import { ensureIdentityForUser } from '../../services/systemDb';
+import {
+  createFirstAdmin,
+  createFirstAdminSqlite,
+  readPostgresSetupState,
+  readSqliteSetupState,
+  type FirstAdminResult,
+} from '../../services/setupState';
 
 const router = Router();
 
-interface SetupState {
-  isInitialized: boolean;
-  hasAdminUser: boolean;
-}
+type SetupState = import('../../services/setupState').SetupState;
 
 /**
  * Inspect whether this instance has already been provisioned.
  *
- * A missing schema or an unreachable database means "not set up yet", which is the
- * correct answer on a genuine first run. Any other failure is also treated as
- * not-set-up so the first-run wizard stays reachable — the write guard below is what
- * protects a provisioned instance.
+ * Fails closed on both adapters: the only first run is "no users table", and any error propagates so the
+ * guard answers 503. Treating a database error as "not set up" would let anyone who can make it error
+ * mint themselves an admin.
  */
 async function getSetupState(): Promise<SetupState> {
-  const adapter = db.getAdapter();
-
-  let isInitialized = false;
-  try {
-    if (config.database.adapter === 'postgres') {
-      const pool = (adapter as any).pool;
-      const result = await pool.query(
-        "SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_name = 'users')"
-      );
-      isInitialized = result.rows[0].exists;
-    } else {
-      const sqliteDb = (adapter as any).db;
-      const tables = sqliteDb.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
-      ).get();
-      isInitialized = !!tables;
-    }
-  } catch (error) {
-    isInitialized = false;
+  if (config.database.adapter === 'postgres') {
+    return readPostgresSetupState();
   }
-
-  let hasAdminUser = false;
-  if (isInitialized) {
-    try {
-      if (config.database.adapter === 'postgres') {
-        const pool = (adapter as any).pool;
-        const result = await pool.query(
-          `SELECT COUNT(*) as count
-           FROM users u
-           JOIN user_roles ur ON u.id = ur.user_id
-           JOIN roles r ON ur.role_id = r.id
-           WHERE r.system_role = 'admin'`
-        );
-        hasAdminUser = parseInt(result.rows[0].count) > 0;
-      } else {
-        const sqliteDb = (adapter as any).db;
-        const result = sqliteDb.prepare(
-          `SELECT COUNT(*) as count
-           FROM users u
-           JOIN user_roles ur ON u.id = ur.user_id
-           JOIN roles r ON ur.role_id = r.id
-           WHERE r.system_role = 'admin'`
-        ).get() as any;
-        hasAdminUser = (result?.count || 0) > 0;
-      }
-    } catch (error) {
-      hasAdminUser = false;
-    }
-  }
-
-  return { isInitialized, hasAdminUser };
+  return readSqliteSetupState((db.getAdapter() as any).db);
+}
+function setupStateUnavailable(res: Response, error: unknown) {
+  logger.error('Setup state could not be read; refusing setup:', error);
+  return res.status(503).json({
+    success: false,
+    error: 'The database could not be checked, so setup is unavailable. Try again once it is reachable.',
+  });
 }
 
 /**
@@ -88,94 +53,43 @@ async function getSetupState(): Promise<SetupState> {
  * against a live system and seize the admin account.
  */
 export async function rejectIfAlreadySetUp(_req: Request, res: Response, next: NextFunction) {
+  let hasAdminUser: boolean;
   try {
-    const { hasAdminUser } = await getSetupState();
-
-    if (hasAdminUser) {
-      logger.warn('Rejected setup request: instance is already provisioned');
-      return res.status(409).json({
-        success: false,
-        error: 'Setup has already been completed for this instance.',
-      });
-    }
-
-    next();
+    ({ hasAdminUser } = await getSetupState());
   } catch (error) {
-    next(error);
+    return setupStateUnavailable(res, error);
   }
+
+  if (hasAdminUser) {
+    logger.warn('Rejected setup request: instance is already provisioned');
+    return res.status(409).json({
+      success: false,
+      error: 'Setup has already been completed for this instance.',
+    });
+  }
+
+  next();
 }
 
 // Setup state check - no auth required
-router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/status', async (_req: Request, res: Response) => {
+  let state: SetupState;
   try {
-    const { isInitialized, hasAdminUser } = await getSetupState();
-
-    res.json({
-      success: true,
-      data: {
-        isInitialized,
-        hasAdminUser,
-        needsSetup: !isInitialized || !hasAdminUser,
-        databaseAdapter: config.database.adapter,
-      },
-    });
+    state = await getSetupState();
   } catch (error) {
-    next(error);
+    return setupStateUnavailable(res, error);
   }
-});
+  const { isInitialized, hasAdminUser } = state;
 
-// Test database connection
-router.post('/test-database', rejectIfAlreadySetUp, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const schema = z.object({
-      adapter: z.enum(['postgres', 'sqlite']),
-      host: z.string().optional(),
-      port: z.coerce.number().optional(),
-      name: z.string().optional(),
-      user: z.string().optional(),
-      password: z.string().optional(),
-      filename: z.string().optional(),
-    });
-
-    const dbConfig = schema.parse(req.body);
-
-    try {
-      // Test connection based on adapter
-      if (dbConfig.adapter === 'postgres') {
-        const { Pool } = await import('pg');
-        const pool = new Pool({
-          host: dbConfig.host,
-          port: dbConfig.port,
-          database: dbConfig.name,
-          user: dbConfig.user,
-          password: dbConfig.password,
-        });
-        await pool.query('SELECT 1');
-        await pool.end();
-      } else {
-        const Database = (await import('better-sqlite3')).default;
-        const db = new Database(dbConfig.filename || './data/stewardpos.db');
-        db.prepare('SELECT 1').get();
-        db.close();
-      }
-
-      res.json({
-        success: true,
-        message: 'Database connection successful',
-      });
-    } catch (error: unknown) {
-      res.status(400).json({
-        success: false,
-        error: `Database connection failed: ${getErrorMessage(error)}`,
-      });
-    }
-  } catch (error) {
-    if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
-    } else {
-      next(error);
-    }
-  }
+  res.json({
+    success: true,
+    data: {
+      isInitialized,
+      hasAdminUser,
+      needsSetup: !isInitialized || !hasAdminUser,
+      databaseAdapter: config.database.adapter,
+    },
+  });
 });
 
 // Complete setup
@@ -209,16 +123,8 @@ const setupSchema = z.object({
     password: passwordSchema,
   }),
 
-  // Database configuration
-  database: z.object({
-    adapter: z.enum(['postgres', 'sqlite']),
-    host: z.string().optional(),
-    port: z.coerce.number().optional(),
-    name: z.string().optional(),
-    user: z.string().optional(),
-    password: z.string().optional(),
-    filename: z.string().optional(),
-  }),
+  // Which database: informational only, and it must match the server's own DB_ADAPTER.
+  database: z.object({ adapter: z.enum(['postgres', 'sqlite']) }),
 
   // Authentication methods
   auth: z.object({
@@ -248,80 +154,52 @@ const setupSchema = z.object({
   }).optional(),
 });
 
-router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Response, next: NextFunction) => {
+/** Setup provisions the default org: its first admin, and (demo) its seed. */
+router.post('/complete', rejectIfAlreadySetUp, (req: Request, res: Response, next: NextFunction) =>
+  runWithOrg(DEFAULT_ORG_ID, () => completeSetup(req, res, next))
+);
+
+async function completeSetup(req: Request, res: Response, next: NextFunction) {
   try {
     const setupData = setupSchema.parse(req.body);
 
-    // Step 1: Test database connection
-    logger.info('Testing database connection...');
-    try {
-      if (setupData.database.adapter === 'postgres') {
-        const { Pool } = await import('pg');
-        const pool = new Pool({
-          host: setupData.database.host,
-          port: setupData.database.port,
-          database: setupData.database.name,
-          user: setupData.database.user,
-          password: setupData.database.password,
-        });
-        await pool.query('SELECT 1');
-        await pool.end();
-      } else {
-        const Database = (await import('better-sqlite3')).default;
-        const db = new Database(setupData.database.filename || './data/stewardpos.db');
-        db.prepare('SELECT 1').get();
-        db.close();
-      }
-    } catch (error: unknown) {
+    // Setup provisions the database this server is already configured with (DB_* variables), nothing
+    // else. A body naming a host, credentials or file used to repoint the running process at another
+    // database; that is gone, and refusing loudly beats silently ignoring what the operator typed.
+    const extraDatabaseFields = Object.keys(req.body?.database ?? {}).filter((key) => key !== 'adapter');
+    if (extraDatabaseFields.length > 0) {
       return res.status(400).json({
         success: false,
-        error: `Database connection failed: ${getErrorMessage(error)}`,
+        error:
+          'Setup no longer accepts database connection details. Set the DB_* variables (see docs/guides/install-vps.md) ' +
+          'and restart the server; setup then uses that database.',
+      });
+    }
+    if (setupData.database.adapter !== config.database.adapter) {
+      return res.status(400).json({
+        success: false,
+        error: `This server is configured for ${config.database.adapter} (DB_ADAPTER). Change DB_ADAPTER and restart to use ${setupData.database.adapter}.`,
       });
     }
 
     // Step 2: Run migrations
     logger.info('Running database migrations...');
     try {
-      // Only update config if not in demo mode (demo uses existing env vars)
-      if (!setupData.demoMode) {
-        process.env.DB_ADAPTER = setupData.database.adapter;
-        if (setupData.database.host) process.env.DB_HOST = setupData.database.host;
-        if (setupData.database.port) process.env.DB_PORT = setupData.database.port.toString();
-        if (setupData.database.name) process.env.DB_NAME = setupData.database.name;
-        if (setupData.database.user) process.env.DB_USER = setupData.database.user;
-        if (setupData.database.password) process.env.DB_PASSWORD = setupData.database.password;
-        if (setupData.database.filename) process.env.DB_FILENAME = setupData.database.filename;
-
-        // Setting the environment is not enough. `config` is built once at
-        // import and the database adapter is a singleton cached from it, so
-        // everything after this point — the migrator, the seeder, the admin
-        // insert — would otherwise target whatever database the process was
-        // already pointed at, ignoring the one the operator just typed in.
-        //
-        // Verified before this was added: setup reported success and created
-        // the administrator in the wrong database entirely.
-        config.database.adapter = setupData.database.adapter;
-        if (setupData.database.host) config.database.host = setupData.database.host;
-        if (setupData.database.port) config.database.port = setupData.database.port;
-        if (setupData.database.name) config.database.name = setupData.database.name;
-        if (setupData.database.user) config.database.user = setupData.database.user;
-        if (setupData.database.password) config.database.password = setupData.database.password;
-        if (setupData.database.filename) config.database.filename = setupData.database.filename;
-
-        // Discard the adapter built against the old config; the next caller
-        // rebuilds it against the database being provisioned.
-        await db.reset();
-      }
-
-      const migrator = new Migrator();
-      try {
-        await migrator.runMigrations();
-      } finally {
-        // Closed either way. The migrator opens its own pool, and leaving it
-        // open held connections against the freshly provisioned database for
-        // the life of the process — the seeder below already does this; the
-        // migrator was simply missed.
-        await migrator.close();
+      if (config.database.adapter === 'postgres' && !config.database.ownerUser) {
+        // The container entrypoint already migrated as the owner, then dropped the owner's credentials
+        // from this server. Migrating needs them, so there is nothing for the wizard to do here.
+        logger.info('No database owner credentials on this server; relying on the migration run at start.');
+      } else {
+        const migrator = new Migrator();
+        try {
+          await migrator.runMigrations();
+        } finally {
+          // Closed either way. The migrator opens its own pool, and leaving it
+          // open held connections against the freshly provisioned database for
+          // the life of the process — the seeder below already does this; the
+          // migrator was simply missed.
+          await migrator.close();
+        }
       }
     } catch (error: unknown) {
       logger.error('Migration failed:', error);
@@ -334,121 +212,30 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
     // Step 3: Create admin user
     logger.info('Creating admin user...');
     try {
-      const adapter = db.getAdapter();
       const passwordHash = await bcrypt.hash(setupData.adminUser.password, BCRYPT_ROUNDS);
+      const input = {
+        email: setupData.adminUser.email,
+        name: setupData.adminUser.name,
+        passwordHash,
+        adminPermissions: fullPermissions(),
+      };
+      const created: FirstAdminResult =
+        config.database.adapter === 'postgres'
+          ? await createFirstAdmin(input)
+          : createFirstAdminSqlite((db.getAdapter() as any).db, input);
 
-      if (config.database.adapter === 'postgres') {
-        const pool = (adapter as any).pool;
-        
-        // Get admin role
-        const roleResult = await pool.query(
-          "SELECT id FROM roles WHERE system_role = 'admin'"
-        );
-        
-        if (roleResult.rows.length === 0) {
-          // Create admin role first
-          const newRoleResult = await pool.query(
-            `INSERT INTO roles (name, system_role, permissions)
-             VALUES ($1, $2, $3)
-             RETURNING id`,
-            [
-              'Administrator',
-              'admin',
-              JSON.stringify(fullPermissions()),
-            ]
-          );
-          const roleId = newRoleResult.rows[0].id;
-
-          // Create admin user
-          const userResult = await pool.query(
-            `INSERT INTO users (email, password_hash, name, status)
-             VALUES ($1, $2, $3, $4)
-             RETURNING id`,
-            [setupData.adminUser.email, passwordHash, setupData.adminUser.name, 'active']
-          );
-          const userId = userResult.rows[0].id;
-
-          // Assign admin role
-          await pool.query(
-            `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`,
-            [userId, roleId]
-          );
-        } else {
-          const roleId = roleResult.rows[0].id;
-
-          // Create admin user. Never overwrite an existing account's credentials here —
-          // this route is unauthenticated, so an upsert would let a caller reset any
-          // existing user's password by claiming their email address.
-          const userResult = await pool.query(
-            `INSERT INTO users (email, password_hash, name, status)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (email) DO NOTHING
-             RETURNING id`,
-            [setupData.adminUser.email, passwordHash, setupData.adminUser.name, 'active']
-          );
-
-          if (userResult.rows.length === 0) {
-            return res.status(409).json({
-              success: false,
-              error: 'A user with that email address already exists.',
-            });
-          }
-
-          const userId = userResult.rows[0].id;
-
-          // Assign admin role
-          await pool.query(
-            `INSERT INTO user_roles (user_id, role_id)
-             VALUES ($1, $2)
-             ON CONFLICT DO NOTHING`,
-            [userId, roleId]
-          );
-        }
-      } else {
-        const sqliteDb = (adapter as any).db;
-        
-        // Get or create admin role
-        let role = sqliteDb.prepare("SELECT id FROM roles WHERE system_role = ?").get('admin') as any;
-        if (!role) {
-          const roleResult = sqliteDb.prepare(
-            `INSERT INTO roles (name, system_role, permissions)
-             VALUES (?, ?, ?)`
-          ).run(
-            'Administrator',
-            'admin',
-            JSON.stringify(fullPermissions())
-          );
-          role = { id: roleResult.lastInsertRowid };
-        }
-
-        // Create admin user. See the Postgres branch above — never upsert credentials
-        // from an unauthenticated route.
-        const userResult = sqliteDb.prepare(
-          `INSERT INTO users (email, password_hash, name, status)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT (email) DO NOTHING`
-        ).run(
-          setupData.adminUser.email,
-          passwordHash,
-          setupData.adminUser.name,
-          'active'
-        );
-
-        if (userResult.changes === 0) {
-          return res.status(409).json({
-            success: false,
-            error: 'A user with that email address already exists.',
-          });
-        }
-
-        const userId = userResult.lastInsertRowid;
-
-        // Assign admin role
-        sqliteDb.prepare(
-          `INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)`
-        ).run(userId, role.id);
+      if (created === 'already-set-up') {
+        // Lost a race with another setup request that finished first.
+        return res.status(409).json({ success: false, error: 'Setup has already been completed for this instance.' });
       }
-    } catch (error: unknown) {
+      if (created === 'duplicate-email') {
+        return res.status(409).json({ success: false, error: 'A user with that email address already exists.' });
+      }
+      // Sign-in reads the identity (T-62b): the administrator is linked to one made from this password.
+      const admin = await db.getAdapter().getUserByEmail(input.email);
+      if (!admin || !(await ensureIdentityForUser(db.getAdapter(), String(admin.id)))) {
+        throw new Error('The administrator could not be linked to a sign-in identity');
+      }    } catch (error: unknown) {
       logger.error('Failed to create admin user:', error);
       return res.status(500).json({
         success: false,
@@ -493,12 +280,12 @@ router.post('/complete', rejectIfAlreadySetUp, async (req: Request, res: Respons
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
   }
-});
+}
 
 export default router;
 

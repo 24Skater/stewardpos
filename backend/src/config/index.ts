@@ -1,6 +1,8 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
 import { assertProductionSecrets } from './secrets';
+import { assertDistinctDbRoles } from './dbRoles';
+import { assertPlatformConfig } from './platform';
 
 // Load environment variables
 dotenv.config();
@@ -20,7 +22,21 @@ const configSchema = z.object({
     name: z.string().optional(),
     user: z.string().optional(),
     password: z.string().optional(),
+    // The owner runs migrations, the seeder and the demo reset; `user` is the unprivileged app role
+    // and `systemUser` is the BYPASSRLS role of the narrow system path (services/systemDb.ts).
+    ownerUser: z.string().optional(),
+    ownerPassword: z.string().optional(),
+    systemUser: z.string().optional(),
+    systemPassword: z.string().optional(),
     filename: z.string().optional(),
+  }),
+
+  // Steward platform (hosted, multi-tenant). All unset = a standalone single-shop install.
+  platform: z.object({
+    rootDomain: z.string().optional(),
+    consoleUrl: z.string().optional(),
+    serviceToken: z.string().optional(),
+    entitlementGraceDays: z.number().int().min(0).max(365).default(14),
   }),
 
   // JWT
@@ -72,6 +88,8 @@ const configSchema = z.object({
      * protection exists for.
      */
     maxPairAttempts: z.coerce.number().default(10),
+    /** Inbound orders per window per API key, so one leaked or looping key cannot flood the order book. */
+    maxInboundOrders: z.coerce.number().default(300),
     /**
      * Attempts against `POST /api/registers/:id/shifts` per window per IP.
      * Successes do not count. A six-digit PIN, typed at a till any employee
@@ -86,6 +104,11 @@ const configSchema = z.object({
      * same brute-force budget in front of it.
      */
     maxOverrideAttempts: z.coerce.number().default(10),
+    /**
+     * Lookups against `POST /api/gift-cards/lookup` per window per IP, hits and misses alike (the
+     * per-caller lockout in `services/giftCardLockout.ts` counts the misses; this bounds the rate).
+     */
+    maxGiftCardLookups: z.coerce.number().default(60),
   }),
 
   // Email
@@ -100,6 +123,16 @@ const configSchema = z.object({
       password: z.string().optional(),
     }).optional(),
     resendApiKey: z.string().optional(),
+    /** Hosted only: the most platform-add-on emails one org may send per UTC day. */
+    platformDailyCap: z.coerce.number().int().min(0).default(200),
+  }),
+
+  // Hosted: the platform's own SMS account, used only for orgs with the SMS add-on.
+  platformSms: z.object({
+    accountSid: z.string().optional(),
+    authToken: z.string().optional(),
+    from: z.string().optional(),
+    dailyCap: z.coerce.number().int().min(0).default(100),
   }),
 
   // Security
@@ -149,7 +182,7 @@ const configSchema = z.object({
    *
    * `localstorage` writes to the `uploads` volume on the API host and is right
    * for a single-backend install. `s3` targets any S3-compatible bucket —
-   * Amazon's, or the MinIO container in the Compose stack, via `S3_ENDPOINT`.
+   * Amazon's, or the s3 container in the Compose stack, via `S3_ENDPOINT`.
    *
    * The enum used to also offer `azure`, alongside an `azure` credentials
    * block. Nothing implemented it, so setting it validated cleanly and then
@@ -201,7 +234,18 @@ function buildConfig(): AppConfig {
       name: process.env.DB_NAME,
       user: process.env.DB_USER,
       password: process.env.DB_PASSWORD,
+      ownerUser: process.env.DB_OWNER_USER,
+      ownerPassword: process.env.DB_OWNER_PASSWORD,
+      systemUser: process.env.DB_SYSTEM_USER,
+      systemPassword: process.env.DB_SYSTEM_PASSWORD,
       filename: process.env.DB_FILENAME,
+    },
+
+    platform: {
+      rootDomain: process.env.PLATFORM_ROOT_DOMAIN || undefined,
+      consoleUrl: process.env.PLATFORM_CONSOLE_URL || undefined,
+      serviceToken: process.env.PLATFORM_SERVICE_TOKEN || undefined,
+      entitlementGraceDays: parseGraceDays(process.env.ENTITLEMENT_GRACE_DAYS),
     },
 
     jwt: {
@@ -213,15 +257,17 @@ function buildConfig(): AppConfig {
       origin: process.env.CORS_ORIGIN || 'http://localhost:8080',
     },
 
-    trustProxy: parseInt(process.env.TRUST_PROXY || '0', 10),
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
 
     rateLimit: {
       windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10),
       maxRequests: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '3000', 10),
       maxLoginAttempts: parseInt(process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS || '10', 10),
       maxPairAttempts: parseInt(process.env.RATE_LIMIT_MAX_PAIR_ATTEMPTS || '10', 10),
+      maxInboundOrders: parseInt(process.env.RATE_LIMIT_MAX_INBOUND_ORDERS || '300', 10),
       maxShiftAttempts: parseInt(process.env.RATE_LIMIT_MAX_SHIFT_ATTEMPTS || '10', 10),
       maxOverrideAttempts: parseInt(process.env.RATE_LIMIT_MAX_OVERRIDE_ATTEMPTS || '10', 10),
+      maxGiftCardLookups: parseInt(process.env.RATE_LIMIT_MAX_GIFT_CARD_LOOKUPS || '60', 10),
     },
 
     email: {
@@ -235,6 +281,14 @@ function buildConfig(): AppConfig {
         password: process.env.SMTP_PASSWORD,
       },
       resendApiKey: process.env.EMAIL_RESEND_API_KEY,
+      platformDailyCap: parseInt(process.env.PLATFORM_EMAIL_DAILY_CAP || '200', 10),
+    },
+
+    platformSms: {
+      accountSid: process.env.PLATFORM_TWILIO_ACCOUNT_SID || undefined,
+      authToken: process.env.PLATFORM_TWILIO_AUTH_TOKEN || undefined,
+      from: process.env.PLATFORM_TWILIO_FROM || undefined,
+      dailyCap: parseInt(process.env.PLATFORM_SMS_DAILY_CAP || '100', 10),
     },
 
     security: {
@@ -263,12 +317,39 @@ function buildConfig(): AppConfig {
   };
 }
 
+/** A whole number of hops. Express also takes 'true', 'loopback' and subnet lists; none of those are supported here. */
+function parseTrustProxy(raw: string | undefined): number {
+  const value = (raw ?? '').trim();
+  if (value === '') return 0;
+  if (!/^\d+$/.test(value)) throw new Error(`TRUST_PROXY must be a whole number of proxy hops, got "${value}".`);
+  return Number(value);
+}
+
+/** Whole days, 0 to 365. "14d" or "1.5" must stop startup, not quietly become 14 or 1. */
+function parseGraceDays(raw: string | undefined): number {
+  const value = (raw ?? '').trim();
+  if (value === '') return 14;
+  if (!/^\d+$/.test(value) || Number(value) > 365) {
+    throw new Error(`ENTITLEMENT_GRACE_DAYS must be a whole number of days from 0 to 365, got "${value}".`);
+  }
+  return Number(value);
+}
+
 // Validate and export configuration
 let config: AppConfig;
 
 try {
   const rawConfig = buildConfig();
   config = configSchema.parse(rawConfig);
+  assertDistinctDbRoles(config.database);
+  assertPlatformConfig(config.platform, config.nodeEnv);
+  if (config.platform.rootDomain && config.database.adapter !== 'postgres') {
+    throw new Error('PLATFORM_ROOT_DOMAIN needs DB_ADAPTER=postgres: SQLite is single-org and cannot host several tenants.');
+  }
+  // Same condition as isHosted() in services/platform/domain.ts (not imported: it imports this module).
+  if ((config.platform.rootDomain?.trim() || config.platform.consoleUrl) && config.trustProxy < 1) {
+    throw new Error('TRUST_PROXY must be set to the number of proxy hops (at least 1) when hosted (PLATFORM_ROOT_DOMAIN or PLATFORM_CONSOLE_URL is set): at 0 every tenant shares one rate-limit and gift-card lockout bucket, keyed on the proxy IP.');
+  }
 
   // After the shape is valid, before anything uses it: a production install must
   // not be running on the secrets this repository publishes. The length check
@@ -277,7 +358,7 @@ try {
 } catch (error) {
   console.error('❌ Configuration validation failed:');
   if (error instanceof z.ZodError) {
-    error.errors.forEach((err) => {
+    error.issues.forEach((err) => {
       console.error(`  - ${err.path.join('.')}: ${err.message}`);
     });
   } else if (error instanceof Error) {

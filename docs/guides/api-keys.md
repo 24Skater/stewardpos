@@ -34,6 +34,7 @@ Keys carry **scopes**, not roles:
 | `write`  | Create and update those resources (implies `read`) |
 | `delete` | Delete them |
 | `admin`  | Everything a scope can grant |
+| `orders:inbound` | Only post pickup orders to `/api/inbound/orders`. Grants no read or write access to anything else; see [inbound-orders.md](./inbound-orders.md) |
 
 A key created without an explicit scope gets `read` only. That is deliberate:
 the least useful default is the safest one, and widening a key later is a

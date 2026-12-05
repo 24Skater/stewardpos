@@ -10,6 +10,8 @@ export interface ReceiptSearchQuery {
   minAmount?: number;
   maxAmount?: number;
   paymentMethod?: string;
+  /** 'instore', or the sender an inbound order came from. */
+  source?: string;
   limit?: number;
   offset?: number;
 }
@@ -38,7 +40,7 @@ export const receiptsApi = {
   search: (query: ReceiptSearchQuery) => apiClient.get<Order[]>(`/api/receipts/search${qs(query)}`),
   get: (id: string) => apiClient.get<Order>(`/api/receipts/${id}`),
   resend: (id: string, email: string) =>
-    apiClient.post<{ sentTo: string; receiptContent: unknown }>(`/api/receipts/${id}/resend`, {
+    apiClient.post<{ sentTo: string; status: 'sent' | 'logged'; receiptContent: unknown }>(`/api/receipts/${id}/resend`, {
       email,
     }),
   history: (id: string) => apiClient.get<ReceiptEmailLog[]>(`/api/receipts/${id}/history`),

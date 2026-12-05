@@ -17,6 +17,7 @@ const getSalesTotals = vi.fn();
 const getReturnsTotals = vi.fn();
 const getReturnsByReason = vi.fn();
 const getSalesByDay = vi.fn();
+const getTaxByRate = vi.fn();
 const getTopProducts = vi.fn();
 const getPaymentMix = vi.fn();
 const getSalesByRegister = vi.fn();
@@ -34,6 +35,7 @@ vi.mock('../../../services/database', () => ({
       getReturnsTotals,
       getReturnsByReason,
       getSalesByDay,
+      getTaxByRate,
       getTopProducts,
       getPaymentMix,
       getSalesByRegister,
@@ -60,6 +62,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'manager@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Desk', systemRole: 'standard', permissions }],
   };
@@ -70,6 +73,7 @@ const auth = () => ({ Authorization: `Bearer ${token()}` });
 const ENDPOINTS = [
   '/api/reports/sales-summary',
   '/api/reports/sales-by-day',
+  '/api/reports/tax-by-rate',
   '/api/reports/top-products',
   '/api/reports/payment-mix',
   '/api/reports/returns-summary',
@@ -95,8 +99,10 @@ beforeEach(() => {
     refunded: 20,
     pendingCount: 0,
     pendingAmount: 0,
+    donationRefunded: 0,
   });
   getReturnsByReason.mockResolvedValue([{ reasonCode: 'defective', returnCount: 1, refunded: 20 }]);
+  getTaxByRate.mockResolvedValue([{ name: 'State', rateBps: 600, orderCount: 2, taxableAmount: 100, taxAmount: 6 }]);
   getSalesByDay.mockResolvedValue([{ date: '2026-08-01', orderCount: 2, gross: 100, net: 97.2 }]);
   getTopProducts.mockResolvedValue([
     { productId: 'p1', name: 'Loose Leaf Tea', quantity: 4, revenue: 20 },
@@ -112,6 +118,7 @@ beforeEach(() => {
       type: 'fixed',
       hasCashDrawer: true,
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       orderCount: 2,
       gross: 100,
       discounts: 10,
@@ -230,6 +237,14 @@ describe('the other series', () => {
 
     expect(response.body.data).toEqual([
       { date: '2026-08-01', orderCount: 2, gross: 100, net: 97.2 },
+    ]);
+  });
+
+  it('returns tax collected per rate', async () => {
+    const response = await request(app).get('/api/reports/tax-by-rate').set(auth());
+
+    expect(response.body.data).toEqual([
+      { name: 'State', rateBps: 600, orderCount: 2, taxableAmount: 100, taxAmount: 6 },
     ]);
   });
 

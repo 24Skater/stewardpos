@@ -20,6 +20,9 @@ import { resolveTerminal } from '../../services/terminalGateway';
 import { RefundNotSupportedError } from '../../terminal/errors';
 import type { RefundResult } from '../../terminal/TerminalPort';
 import { toCents } from '../../services/pricing';
+import { refundToCards } from '../../services/giftCards';
+import { reverseLoyaltyForRefund } from '../../loyalty';
+import { creditRefundCents } from '../../adapters/db/memberships';
 
 const router = Router();
 
@@ -77,7 +80,7 @@ const createReturnSchema = z.object({
    */
   returnType: z
     .enum(['return', 'exchange', 'void'], {
-      errorMap: () => ({ message: 'returnType must be "return" or "void"' }),
+      error: 'returnType must be "return" or "void"',
     })
     .default('return')
     .refine((value) => value !== 'exchange', {
@@ -91,7 +94,7 @@ const createReturnSchema = z.object({
   subtotal: z.number().min(0),
   taxTotal: z.number().min(0).default(0),
   total: z.number().min(0),
-  refundMethod: z.preprocess(nullToUndefined, z.enum(['original_payment', 'store_credit', 'cash', 'card']).optional()),
+  refundMethod: z.preprocess(nullToUndefined, z.enum(['original_payment', 'store_credit', 'gift_card', 'cash', 'card']).optional()),
   reasonCode: z.preprocess(nullToUndefined, z.enum(['defective', 'wrong_item', 'not_needed', 'damaged', 'other']).optional()),
   reasonDetails: z.preprocess(nullToUndefined, z.string().optional()),
   internalNotes: z.preprocess(nullToUndefined, z.string().optional()),
@@ -105,7 +108,7 @@ const updateReturnStatusSchema = z.object({
 });
 
 const processRefundSchema = z.object({
-  refundMethod: z.enum(['original_payment', 'store_credit', 'cash', 'card']),
+  refundMethod: z.enum(['original_payment', 'store_credit', 'gift_card', 'cash', 'card']),
   amount: z.number().min(0).optional(), // Partial refund amount
   notes: z.string().optional(),
 });
@@ -353,7 +356,7 @@ router.post('/', requirePermission('returns', 'write'), async (req: AuthRequest,
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -389,7 +392,7 @@ router.put('/:id/status', requirePermission('returns', 'write'), async (req: Aut
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -444,10 +447,21 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
      * unrefunded and re-attemptable rather than falsely settled.
      */
     let processorRefund: RefundResult | null = null;
-    if (data.refundMethod === 'card' || data.refundMethod === 'original_payment') {
-      const originalOrder = returnData.originalOrderId
-        ? await adapter.getOrderById(returnData.originalOrderId as string)
+    // A sale paid partly or wholly with membership credit gets that share back as credit, not on the card.
+    const originalOrder = returnData.originalOrderId
+      ? await adapter.getOrderById(returnData.originalOrderId as string)
+      : null;
+    // This return's own refund row is left out, so a retry after the restore committed splits the same way
+    // and reuses the card refund's idempotency key instead of paying the credit share out on the card.
+    const creditRoom =
+      originalOrder && data.refundMethod === 'original_payment'
+        ? await adapter.getMembershipCreditRefundRoom(String(returnData.originalOrderId), id)
         : null;
+    const creditCents = creditRoom
+      ? creditRefundCents(creditRoom, toCents(refundAmount), toCents(Number(originalOrder?.total ?? 0)))
+      : 0;
+    const cardCents = toCents(refundAmount) - creditCents;
+    if ((data.refundMethod === 'card' || data.refundMethod === 'original_payment') && cardCents > 0) {
       const chargeId = originalOrder?.cardTransactionId as string | undefined | null;
 
       if (!chargeId) {
@@ -463,10 +477,10 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
           chargeId,
           // Omitted on a full refund so the processor returns everything it
           // took, rather than a total we recomputed from our own rounding.
-          ...(isPartial ? { amount: toCents(refundAmount) } : {}),
+          ...(isPartial || creditCents > 0 ? { amount: cardCents } : {}),
           // Stable across retries: the same return refunded for the same amount
           // is the same refund, so a double-click cannot pay out twice.
-          idempotencyKey: `refund:${id}:${toCents(refundAmount)}`,
+          idempotencyKey: `refund:${id}:${cardCents}`,
         });
       } catch (error) {
         if (error instanceof RefundNotSupportedError) {
@@ -494,6 +508,12 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
         status: 'active',
         expiresAt: Date.now() + (365 * 24 * 60 * 60 * 1000), // 1 year
       });
+    }
+
+    // Back onto the gift card(s) the sale was paid with, capped at what each paid. Done before the
+    // refund is recorded, like a store credit, so a refusal leaves the return unrefunded.
+    if (data.refundMethod === 'gift_card') {
+      await refundToCards(req, String(returnData.originalOrderId), refundAmount);
     }
 
     // Create refund transaction record.
@@ -527,6 +547,10 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
       );
     }
 
+    // Free units and credit go back inside one transaction, once per return, before the refund is marked
+    // processed so a failure here leaves the refund retryable (the card refund is idempotent).
+    await adapter.restoreMembershipBenefitsForReturn(id, creditCents);
+
     // Update return refund status
     await adapter.updateReturnRefundStatus(id, {
       refundStatus: 'processed',
@@ -536,7 +560,16 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
       storeCreditAmount: data.refundMethod === 'store_credit' ? refundAmount : 0,
     });
 
-    logger.info(`Processed refund for return ${id}: $${refundAmount} via ${data.refundMethod}`);
+    // Earned points go back in proportion to what was refunded. No-op unless internal loyalty is on.
+    if (returnData.originalOrderId) {
+      await reverseLoyaltyForRefund({
+        orderId: String(returnData.originalOrderId),
+        refundId: id,
+        refundCents: toCents(refundAmount),
+      });
+    }
+
+    logger.info(`Processed refund for return ${id}:$${refundAmount} via ${data.refundMethod}`);
     // Money leaving the till is the single most important thing to attribute.
     await audit(req, { action: 'refund', entity: 'return', entityId: id, after: { refundAmount, refundMethod: data.refundMethod } });
 
@@ -550,7 +583,7 @@ router.post('/:id/process-refund', requirePermission('returns', 'write'), async 
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }

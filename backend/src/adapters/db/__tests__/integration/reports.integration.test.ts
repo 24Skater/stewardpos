@@ -205,6 +205,8 @@ describe('getSalesTotals', () => {
       discounts: 2,
       tax: 2.24,
       net: 40.24,
+      tips: 0,
+      donations: 0,
     });
   });
 
@@ -230,7 +232,7 @@ describe('getSalesTotals', () => {
       to: Date.parse('1995-01-02T00:00:00.000Z'),
     });
 
-    expect(totals).toEqual({ orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0 });
+    expect(totals).toEqual({ orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0, tips: 0, donations: 0 });
   });
 });
 
@@ -319,6 +321,7 @@ describe('getReturnsTotals', () => {
       refunded: 5.44,
       pendingCount: 1,
       pendingAmount: 10,
+      donationRefunded: 0,
     });
   });
 });

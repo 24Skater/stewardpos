@@ -4,6 +4,13 @@ import Database from 'better-sqlite3';
 import config from '../config';
 import logger from '../utils/logger';
 import { BCRYPT_ROUNDS } from './hashing';
+import { toCents } from './pricing';
+import { ownerPoolConfig } from './ownerDb';
+import { orgScopedPool, type OrgScopedPool } from '../adapters/db/orgScopedPool';
+import { DEFAULT_ORG_ID, runWithOrg } from './orgContext';
+import { DEFAULT_ROLES } from './defaultRoles';
+import db from './database';
+import { ensureIdentityForUser, setIdentityPassword } from './systemDb';
 
 /**
  * The register PIN the seeded demo administrator signs on to a till with.
@@ -17,20 +24,15 @@ export const DEMO_PIN = '112358';
 
 export class Seeder {
   private adapter: 'postgres' | 'sqlite';
-  private pgPool?: Pool;
+  private pgPool?: OrgScopedPool;
   private sqliteDb?: Database.Database;
 
   constructor() {
     this.adapter = config.database.adapter as 'postgres' | 'sqlite';
     
     if (this.adapter === 'postgres') {
-      this.pgPool = new Pool({
-        host: config.database.host,
-        port: config.database.port,
-        database: config.database.name,
-        user: config.database.user,
-        password: config.database.password,
-      });
+      // Scoped like the adapter: the seed is the bootstrap of the default org.
+      this.pgPool = orgScopedPool(new Pool(ownerPoolConfig()));
     } else if (this.adapter === 'sqlite') {
       const filename = config.database.filename || './data/stewardpos.db';
       this.sqliteDb = new Database(filename);
@@ -82,7 +84,11 @@ export class Seeder {
    * refusal**, because there is no caller for which creating a publicly-known
    * administrator on a live install is the right outcome.
    */
-  async seed(force = false): Promise<void> {
+  seed(force = false): Promise<void> {
+    return runWithOrg(DEFAULT_ORG_ID, () => this.seedDefaultOrg(force));
+  }
+
+  private async seedDefaultOrg(force: boolean): Promise<void> {
     if (config.nodeEnv === 'production') {
       logger.warn(
         'Refusing to seed a production database: the seed creates admin@demo.local with a ' +
@@ -128,99 +134,14 @@ export class Seeder {
   private async seedRoles(): Promise<void> {
     logger.info('Seeding roles...');
 
-    const roles = [
-      {
-        name: 'Admin',
-        system_role: 'admin',
-        permissions: JSON.stringify({
-          inventory: { read: true, write: true, delete: true },
-          reports: { read: true, write: true, delete: true },
-          exports: { read: true, write: true, delete: true },
-          settings: { read: true, write: true, delete: true },
-          users: { read: true, write: true, delete: true },
-          services: { read: true, write: true, delete: true },
-          customers: { read: true, write: true, delete: true },
-          orders: { read: true, write: true, delete: true },
-          returns: { read: true, write: true, delete: true },
-          discounts: { read: true, write: true, delete: true },
-          registers: { read: true, write: true, delete: true },
-        }),
-      },
-      {
-        name: 'Supervisor',
-        system_role: 'supervisor',
-        permissions: JSON.stringify({
-          inventory: { read: true, write: true, delete: true },
-          reports: { read: true, write: false, delete: false },
-          exports: { read: true, write: false, delete: false },
-          settings: { read: true, write: false, delete: false },
-          users: { read: true, write: false, delete: false },
-          services: { read: true, write: true, delete: true },
-          customers: { read: true, write: true, delete: true },
-          orders: { read: true, write: true, delete: false },
-          returns: { read: true, write: true, delete: false },
-          discounts: { read: true, write: true, delete: false },
-          // Write but not delete: a supervisor can name and configure a till,
-          // but retiring or revoking one is how a register loses its credential
-          // and stops being able to trade. That stays with an admin.
-          registers: { read: true, write: true, delete: false },
-        }),
-      },
-      {
-        name: 'Reporter',
-        system_role: 'reporter',
-        permissions: JSON.stringify({
-          inventory: { read: true, write: false, delete: false },
-          reports: { read: true, write: false, delete: false },
-          exports: { read: true, write: false, delete: false },
-          settings: { read: false, write: false, delete: false },
-          users: { read: false, write: false, delete: false },
-          services: { read: true, write: false, delete: false },
-          customers: { read: true, write: false, delete: false },
-          orders: { read: true, write: false, delete: false },
-          returns: { read: true, write: false, delete: false },
-          discounts: { read: true, write: false, delete: false },
-          // Read-only, and genuinely needed: once reports break down by register,
-          // a reporter has to resolve a register id to a name to read them.
-          registers: { read: true, write: false, delete: false },
-        }),
-      },
-      {
-        // The register's role. `settings.read` is required, not a courtesy: the
-        // POS screen needs the store's tax rate, branding, and which tenders are
-        // enabled, and reads them from settings. Payment-processor keys are
-        // stripped from that response server-side, so this grants a cashier
-        // store configuration, not credentials. `customers.read` lets them
-        // attach a sale to an existing customer.
-        name: 'Standard',
-        system_role: 'standard',
-        permissions: JSON.stringify({
-          inventory: { read: true, write: false, delete: false },
-          reports: { read: false, write: false, delete: false },
-          exports: { read: false, write: false, delete: false },
-          settings: { read: true, write: false, delete: false },
-          users: { read: false, write: false, delete: false },
-          services: { read: true, write: false, delete: false },
-          customers: { read: true, write: false, delete: false },
-          orders: { read: true, write: true, delete: false },
-          returns: { read: true, write: false, delete: false },
-          discounts: { read: true, write: false, delete: false },
-          // Read for the same reason as `settings.read` above: the till has to
-          // know which register it is and what that register may do. The
-          // capability flags — whether there is a cash drawer, whether cash is
-          // accepted, whether a PIN is required — decide what the POS screen
-          // renders. Write stays false; a cashier configures nothing.
-          registers: { read: true, write: false, delete: false },
-        }),
-      },
-    ];
+    const roles = DEFAULT_ROLES;
 
     for (const role of roles) {
       if (this.adapter === 'postgres' && this.pgPool) {
         await this.pgPool.query(
           `INSERT INTO roles (name, system_role, permissions) 
            VALUES ($1, $2, $3::jsonb) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [role.name, role.system_role, role.permissions]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {
@@ -234,6 +155,13 @@ export class Seeder {
     }
 
     logger.info('✓ Roles seeded');
+  }
+
+  /** Sign-in reads the identity (T-62b): link the demo administrator and put the demo password there too. */
+  private async linkIdentity(userId: string, passwordHash: string): Promise<void> {
+    const identityId = await ensureIdentityForUser(db.getAdapter(), userId);
+    if (!identityId) throw new Error('admin@demo.local belongs to another sign-in identity');
+    await setIdentityPassword(db.getAdapter(), identityId, passwordHash);
   }
 
   private async seedAdminUser(): Promise<void> {
@@ -256,24 +184,15 @@ export class Seeder {
       const userResult = await this.pgPool.query(
         `INSERT INTO users (email, password_hash, name, status, pin_hash, pin_set_at) 
          VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) 
-         ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, status = EXCLUDED.status,
+         ON CONFLICT (org_id, lower(email)) DO UPDATE SET password_hash = EXCLUDED.password_hash, name = EXCLUDED.name, status = EXCLUDED.status,
            pin_hash = EXCLUDED.pin_hash, pin_set_at = EXCLUDED.pin_set_at, pin_failed_count = 0, pin_locked_until = NULL
          RETURNING id`,
         ['admin@demo.local', passwordHash, 'Admin User', 'active', pinHash]
       );
 
-      // Get user ID (either from insert or existing user)
-      let userId: string;
-      if (userResult.rows.length > 0) {
-        userId = userResult.rows[0].id;
-      } else {
-        // If no rows returned (shouldn't happen with RETURNING, but just in case)
-        const existingUser = await this.pgPool.query(
-          'SELECT id FROM users WHERE email = $1',
-          ['admin@demo.local']
-        );
-        userId = existingUser.rows[0].id;
-      }
+      // The upsert is per org, so it always returns this org's row.
+      const userId: string = userResult.rows[0].id;
+      await this.linkIdentity(userId, passwordHash);
       
       // Get admin role
       const roleResult = await this.pgPool.query(
@@ -299,12 +218,14 @@ export class Seeder {
           `INSERT INTO users (email, password_hash, name, status, pin_hash, pin_set_at) 
            VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, status = excluded.status,
-             pin_hash = excluded.pin_hash, pin_set_at = excluded.pin_set_at, pin_failed_count = 0, pin_locked_until = NULL`
+             pin_hash = excluded.pin_hash, pin_set_at = excluded.pin_set_at, pin_failed_count = 0, pin_locked_until = NULL
+           RETURNING id`
         )
-        .run('admin@demo.local', passwordHash, 'Admin User', 'active', pinHash, Date.now());
+        .get('admin@demo.local', passwordHash, 'Admin User', 'active', pinHash, Date.now()) as { id: string } | undefined;
 
-      if (result.changes > 0) {
-        const userId = result.lastInsertRowid;
+      if (result) {
+        const userId = result.id;
+        await this.linkIdentity(userId, passwordHash);
         
         // Get admin role
         const role = this.sqliteDb
@@ -342,9 +263,9 @@ export class Seeder {
 
     if (this.adapter === 'postgres' && this.pgPool) {
       await this.pgPool.query(
-        `INSERT INTO settings (id, tax_rate_default, store_name, store_email, store_phone, timezone, config) 
-         VALUES (1, $1, $2, $3, $4, $5, $6::jsonb) 
-         ON CONFLICT (id) DO NOTHING`,
+        `INSERT INTO settings (tax_rate_default, store_name, store_email, store_phone, timezone, config) 
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb) 
+         ON CONFLICT (org_id) DO NOTHING`,
         [
           settings.tax_rate_default,
           settings.store_name,
@@ -387,7 +308,7 @@ export class Seeder {
         await this.pgPool.query(
           `INSERT INTO categories (name, icon) 
            VALUES ($1, $2) 
-           ON CONFLICT (name) DO NOTHING`,
+           ON CONFLICT (org_id, name) DO NOTHING`,
           [category.name, category.icon]
         );
       } else if (this.adapter === 'sqlite' && this.sqliteDb) {
@@ -437,14 +358,14 @@ export class Seeder {
         }
 
         const result = await this.pgPool.query(
-          `INSERT INTO products (name, description, category, base_price, barcode) 
+          `INSERT INTO products (name, description, category, base_price_cents, barcode) 
            VALUES ($1, $2, $3, $4, $5) 
            RETURNING id`,
           [
             product.name,
             product.description,
             product.category,
-            product.base_price,
+            toCents(product.base_price),
             product.barcode,
           ]
         );
@@ -471,25 +392,26 @@ export class Seeder {
 
         const result = this.sqliteDb
           .prepare(
-            `INSERT INTO products (name, description, category, base_price, barcode) 
-             VALUES (?, ?, ?, ?, ?)`
+            `INSERT INTO products (name, description, category, base_price_cents, barcode) 
+             VALUES (?, ?, ?, ?, ?)
+             RETURNING id`
           )
-          .run(
+          .get(
             product.name,
             product.description,
             product.category,
-            product.base_price,
+            toCents(product.base_price),
             product.barcode
-          );
+          ) as { id: string } | undefined;
 
         // Add default variant only if product was inserted
-        if (result.lastInsertRowid) {
+        if (result) {
           this.sqliteDb
             .prepare(
               `INSERT OR IGNORE INTO product_variants (product_id, stock, enabled) 
                VALUES (?, 100, 1)`
             )
-            .run(result.lastInsertRowid);
+            .run(result.id);
         }
       }
     }

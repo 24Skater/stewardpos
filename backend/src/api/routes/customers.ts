@@ -3,9 +3,13 @@ import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { authorize, requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError, getErrorMessage, errorProps } from '../../utils/errors';
-import db from '../../services/database';
+import { partialUpdate } from '../../utils/zod';
+import { phoneSchema } from '../../utils/phone';
+import { activeMembershipFor } from '../../services/membershipBenefits';
+import db, { type DatabaseAdapter } from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
+import { enqueueEvent } from '../../services/outbox';
 
 const router = Router();
 
@@ -29,17 +33,26 @@ const createCustomerSchema = z.object({
   name: z.string().min(1),
   org: z.string().optional(),
   email: z.string().email().optional().or(z.literal('')),
-  phone: z.string().optional(),
+  phone: phoneSchema.optional(),
   address: z.string().optional(),
   city: z.string().optional(),
   state: z.string().optional(),
   zip: z.string().optional(),
   country: z.string().optional(),
   notes: z.string().optional(),
+  taxExemptCertificate: z.string().trim().max(100).optional(),
   tags: z.array(z.string()).optional(),
+  // Stored in sms_consent, keyed by phone, not on the customer row.
+  smsConsent: z.boolean().optional(),
 });
 
-const updateCustomerSchema = createCustomerSchema.partial();
+const updateCustomerSchema = partialUpdate(createCustomerSchema);
+
+/** Records the form's consent checkbox; a customer without a phone has nothing to consent for. */
+async function applySmsConsent(adapter: DatabaseAdapter, phone: unknown, consent: boolean | undefined): Promise<void> {
+  if (consent === undefined || typeof phone !== 'string' || !/^\d{10}$/.test(phone)) return;
+  await adapter.setSmsConsent(phone, consent ? 'opted_in' : 'opted_out', 'customer_form');
+}
 
 /**
  * GET /api/customers
@@ -48,7 +61,10 @@ const updateCustomerSchema = createCustomerSchema.partial();
 router.get('/', requirePermission('customers', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const adapter = db.getAdapter();
-    const customers = await adapter.getAllCustomers();
+    const rows = await adapter.getAllCustomers();
+    // shortcut: whole consent table read per list; page it if a store has tens of thousands of numbers.
+    const optedIn = new Set((await adapter.listSmsConsent()).filter((c) => c.status === 'opted_in').map((c) => c.phone));
+    const customers = rows.map((c) => ({ ...c, smsConsent: optedIn.has(String(c.phone)) }));
 
     logger.info(`Retrieved ${customers.length} customers`);
 
@@ -85,14 +101,35 @@ router.get('/:id', requirePermission('customers', 'read'), async (req: AuthReque
 });
 
 /**
+ * GET /api/customers/:id/membership
+ * The customer's active membership for the register badge: plan name and prepaid credit, or null.
+ */
+router.get('/:id/membership', requirePermission('customers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const membership = await activeMembershipFor(req.params.id);
+    const creditCents = membership ? await db.getAdapter().getMembershipCreditCents(membership.subscriptionId) : 0;
+    res.json({ success: true, data: membership ? { planName: membership.planName, creditCents } : null });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
  * POST /api/customers
  * Create new customer
  */
 router.post('/', requirePermission('customers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const customerData = createCustomerSchema.parse(req.body);
+    const { smsConsent, ...customerData } = createCustomerSchema.parse(req.body);
     const adapter = db.getAdapter();
     const customer = await adapter.createCustomer(customerData);
+    await applySmsConsent(adapter, customer.phone, smsConsent);
+
+    // shortcut: createCustomer is a single insert, so the event is a second write and
+    // can be lost if it fails; upgrade by emitting inside createCustomer.
+    await enqueueEvent(adapter, 'customer.created', customer).catch((error) =>
+      logger.error('Could not enqueue customer.created:', error)
+    );
 
     logger.info(`Created customer: ${customer.name} (${customer.id})`);
     await audit(req, { action: 'create', entity: 'customer', entityId: String(customer.id), after: customer });
@@ -103,7 +140,7 @@ router.post('/', requirePermission('customers', 'write'), async (req: AuthReques
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -117,13 +154,14 @@ router.post('/', requirePermission('customers', 'write'), async (req: AuthReques
 router.put('/:id', requirePermission('customers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
-    const customerData = updateCustomerSchema.parse(req.body);
+    const { smsConsent, ...customerData } = updateCustomerSchema.parse(req.body);
     const adapter = db.getAdapter();
     const customer = await adapter.updateCustomer(id, customerData);
 
     if (!customer) {
       throw new NotFoundError('Customer not found');
     }
+    await applySmsConsent(adapter, customer.phone, smsConsent);
 
     logger.info(`Updated customer: ${id}`);
     await audit(req, { action: 'update', entity: 'customer', entityId: id, after: customer });
@@ -134,7 +172,7 @@ router.put('/:id', requirePermission('customers', 'write'), async (req: AuthRequ
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -230,7 +268,7 @@ router.post('/:id/archive', requirePermission('customers', 'write'), async (req:
     });
   } catch (error: unknown) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }

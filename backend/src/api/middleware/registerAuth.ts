@@ -4,6 +4,8 @@ import { AuthenticationError, ForbiddenError } from '../../utils/errors';
 import db from '../../services/database';
 import { verifyDeviceToken } from '../../services/registerEnrolment';
 import { REGISTER_TOKEN_INVALID } from './registerErrorCodes';
+import { runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 
 /**
  * Device-credential authentication.
@@ -47,7 +49,9 @@ export async function requireRegisterToken(
       throw new AuthenticationError('X-Register-Token is required', REGISTER_TOKEN_INVALID);
     }
 
-    const result = await verifyDeviceToken(db.getAdapter(), token);
+    // A device is a credential of its org like any session: the host and the subscription apply, and
+    // are checked before the token's last-used is stamped.
+    const result = await verifyDeviceToken(db.getAdapter(), token, (orgId) => assertTenantAccess(req, orgId));
     if (result === 'invalid' || result === 'revoked') {
       throw new AuthenticationError(
         'X-Register-Token is invalid or has been revoked',
@@ -56,7 +60,8 @@ export async function requireRegisterToken(
     }
 
     req.tokenRegister = result.register;
-    next();
+    // No session here: the device's own register decides the org the rest of the request runs in.
+    runWithOrg(String(result.register.orgId), next);
   } catch (error) {
     next(error);
   }

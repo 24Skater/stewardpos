@@ -56,6 +56,13 @@ describe('Receipt', () => {
     expect(screen.getByText(/Casey/)).toBeInTheDocument();
   });
 
+  it('prints the reference recorded against a custom payment type', () => {
+    const payments = [{ id: 'p', orderId: 'ord-1', method: 'custom', amount: 3.5, reference: '1042', tenderName: 'Check', createdAt: 0 }] as Order['payments'];
+    render(<Receipt order={order({ paymentMethod: 'Check', payments })} orderItems={ITEMS} settings={SETTINGS} />);
+
+    expect(screen.getByText('Check: 1042')).toBeInTheDocument();
+  });
+
   it('omits the lines entirely on an order that predates registers', () => {
     // Rather than printing "Register: null" on years of historical receipts.
     render(<Receipt order={order()} orderItems={ITEMS} settings={SETTINGS} />);
@@ -153,5 +160,20 @@ describe('EMV receipt fields', () => {
 
     expect(screen.queryByText(/AID:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/App:/)).not.toBeInTheDocument();
+  });
+});
+
+describe('Receipt tip', () => {
+  it('prints a separate Tip line when the order carries one', () => {
+    render(<Receipt order={order({ tip: 2.5, total: 6 })} orderItems={ITEMS} settings={SETTINGS} />);
+
+    expect(screen.getByText('Tip:')).toBeInTheDocument();
+    expect(screen.getByText('$2.50')).toBeInTheDocument();
+  });
+
+  it('omits the Tip line when there is no tip', () => {
+    render(<Receipt order={order()} orderItems={ITEMS} settings={SETTINGS} />);
+
+    expect(screen.queryByText('Tip:')).not.toBeInTheDocument();
   });
 });

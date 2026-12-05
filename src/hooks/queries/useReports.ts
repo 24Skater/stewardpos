@@ -49,6 +49,43 @@ export function useRegisterReport(range: ReportRangeQuery) {
   });
 }
 
+/** Tax collected per rate over the period. */
+export function useTaxByRateReport(range: ReportRangeQuery) {
+  return useQuery({
+    queryKey: queryKeys.reports.taxByRate(range),
+    queryFn: () => reportsApi.taxByRate(range),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
+/** Open invoices by days past due, as of a date (empty means today on the server). */
+export function useArAgingReport(asOf: string) {
+  return useQuery({
+    queryKey: queryKeys.reports.arAging(asOf),
+    queryFn: () => reportsApi.arAging(asOf || undefined),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
+/** Margin per product over the range; unknown cost is shown as such, never as a full margin. */
+export function useMarginReport(range: ReportRangeQuery) {
+  return useQuery({
+    queryKey: queryKeys.reports.margin(range),
+    queryFn: () => reportsApi.marginByProduct(range),
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
+/** Gift card liability: outstanding at the range end and the movement within it. */
+export function useGiftCardLiabilityReport(range: ReportRangeQuery, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.reports.giftCardLiability(range),
+    queryFn: () => reportsApi.giftCardLiability(range),
+    enabled,
+    staleTime: REPORT_STALE_TIME,
+  });
+}
+
 /** Sales attributed to whoever rang them at checkout — what the PIN-and-shift phase exists to make possible. */
 export function useCashierReport(range: ReportRangeQuery) {
   return useQuery({

@@ -4,8 +4,10 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError, ServiceUnavailableError } from '../../utils/errors';
 import { sendEmail } from '../../services/email';
+import { renderTemplate } from '../../services/templates';
 import db from '../../services/database';
 import logger from '../../utils/logger';
+import { requireCampaign } from '../../services/campaigns';
 
 const router = Router();
 
@@ -33,13 +35,17 @@ router.use(authenticate);
 function renderReceiptText(
   order: Record<string, unknown>,
   subject: string,
-  includeItems: boolean
+  includeItems: boolean,
+  donationNote: string | null = null
 ): string {
   const money = (value: unknown) => `$${Number(value ?? 0).toFixed(2)}`;
   const lines = [subject, new Date(Number(order.createdAt)).toLocaleString(), ''];
+  const allItems = (order.items as Array<Record<string, unknown>>) ?? [];
+  // A donation sits on its own line below the items and above tax, not among them.
+  const donation = allItems.find((item) => item.kind === 'donation');
 
   if (includeItems) {
-    for (const item of (order.items as Array<Record<string, unknown>>) ?? []) {
+    for (const item of allItems.filter((line) => line.kind !== 'donation')) {
       // `nameSnapshot` and `lineTotal` are the real field names - guessing at
       // `productName`/`total` rendered every line as "1 x Item  $0.00".
       //
@@ -53,13 +59,19 @@ function renderReceiptText(
     lines.push('');
   }
 
-  lines.push(`Subtotal  ${money(order.subtotal)}`);
+  lines.push(`Subtotal  ${money(Number(order.subtotal ?? 0) - Number(donation?.lineTotal ?? 0))}`);
   // Only when there was one - a "Discount $0.00" line invites the question of
   // which discount, and there wasn't one.
   if (Number(order.discountTotal ?? 0) > 0) lines.push(`Discount  -${money(order.discountTotal)}`);
+  if (donation) lines.push(`${String(donation.nameSnapshot)}  ${money(donation.lineTotal)}`);
   lines.push(`Tax       ${money(order.taxTotal)}`);
   lines.push(`Total     ${money(order.total)}`);
   if (order.paymentMethod) lines.push(`Paid by   ${order.paymentMethod}`);
+  // A confirmation or check number the cashier recorded against a shop-defined payment type.
+  for (const payment of (order.payments as Array<Record<string, unknown>> | undefined) ?? []) {
+    if (payment.method === 'custom' && payment.reference) lines.push(`${payment.tenderName ?? 'Payment'}: ${payment.reference}`);
+  }
+  if (donation && donationNote) lines.push('', donationNote);
 
   /**
    * The card-network fields, on an emailed receipt as much as a printed one.
@@ -97,6 +109,14 @@ function renderReceiptText(
   return lines.join('\n');
 }
 
+/** The admin's receipt note for donations, or null; the app adds no wording of its own. */
+async function donationNoteOf(adapter: ReturnType<typeof db.getAdapter>, order: Record<string, unknown>): Promise<string | null> {
+  const hasDonation = ((order.items as Array<Record<string, unknown>>) ?? []).some((item) => item.kind === 'donation');
+  if (!hasDonation) return null;
+  const note = ((await adapter.getSettings()) as { config?: { donationReceiptNote?: string | null } } | null)?.config?.donationReceiptNote;
+  return note ? note : null;
+}
+
 const resendReceiptSchema = z.object({
   email: z.string().email(),
   includeItems: z.boolean().default(true),
@@ -110,6 +130,10 @@ const searchReceiptsSchema = z.object({
   minAmount: z.string().optional(),
   maxAmount: z.string().optional(),
   paymentMethod: z.string().optional(),
+  /** 'instore', or the external source an order came from (a web shop, a delivery app). */
+  source: z.string().trim().min(1).max(40).optional(),
+  /** Only sales tagged with this campaign (T-70). */
+  campaignId: z.string().max(64).optional(),
   limit: z.string().optional(),
   offset: z.string().optional(),
 });
@@ -190,6 +214,7 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
   try {
     const params = searchReceiptsSchema.parse(req.query);
     const adapter = db.getAdapter();
+    const campaign = params.campaignId ? await requireCampaign(params.campaignId) : undefined;
 
     const orders = await adapter.searchOrders({
       query: params.query,
@@ -199,6 +224,8 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
       minAmount: params.minAmount ? parseFloat(params.minAmount) : undefined,
       maxAmount: params.maxAmount ? parseFloat(params.maxAmount) : undefined,
       paymentMethod: params.paymentMethod,
+      source: params.source?.toLowerCase(),
+      campaignId: campaign?.id,
       limit: params.limit ? parseInt(params.limit) : 50,
       offset: params.offset ? parseInt(params.offset) : 0,
     });
@@ -209,7 +236,7 @@ router.get('/search', requirePermission('orders', 'read'), async (req: AuthReque
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -279,7 +306,30 @@ router.post('/:id/resend', requirePermission('orders', 'write'), async (req: Aut
       customerEmail: order.customerEmail,
     };
 
-    const subject = `Receipt #${id.slice(0, 8).toUpperCase()}`;
+    const orderRef = id.slice(0, 8).toUpperCase();
+    const rendered = await renderTemplate('receipt', 'email', {
+      orderId: orderRef,
+      receipt: renderReceiptText(order, `Receipt #${orderRef}`, data.includeItems, await donationNoteOf(adapter, order)),
+    });
+
+    // A switched-off template sends nothing, and the log says so.
+    if (!rendered.enabled) {
+      await adapter.createMessageLog({
+        channel: 'email',
+        template: 'receipt',
+        recipient: data.email,
+        status: 'suppressed',
+        error: 'The receipt template is switched off',
+      });
+      res.json({
+        success: true,
+        message: 'The receipt template is switched off, so nothing was sent',
+        data: { sentTo: data.email, status: 'suppressed', detail: 'Template disabled', receiptContent },
+      });
+      return;
+    }
+
+    const subject = rendered.subject;
 
     // This used to log `status: 'sent'` and reply "Receipt sent to ..." without
     // anything being sent. A shop reading its own resend history would see a
@@ -288,7 +338,9 @@ router.post('/:id/resend', requirePermission('orders', 'write'), async (req: Aut
     const result = await sendEmail({
       to: data.email,
       subject,
-      text: renderReceiptText(order, subject, data.includeItems),
+      template: 'receipt',
+      text: rendered.text,
+      html: rendered.html,
     });
 
     // Recorded whatever the outcome, including failures: a resend that did not
@@ -330,7 +382,7 @@ router.post('/:id/resend', requirePermission('orders', 'write'), async (req: Aut
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }

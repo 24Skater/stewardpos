@@ -1,7 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import rateLimit from 'express-rate-limit';
-import { authenticate, AuthRequest, DEFAULT_ORG_ID } from '../middleware/auth';
+import { authenticate, AuthRequest } from '../middleware/auth';
 import { requirePermission } from '../middleware/authorize';
 import {
   requireRegisterToken,
@@ -19,6 +19,8 @@ import {
 import db from '../../services/database';
 import config from '../../config';
 import logger from '../../utils/logger';
+import { currentOrgId, runWithOrg } from '../../services/orgContext';
+import { assertTenantAccess } from '../../services/platform/access';
 import { audit } from '../../services/audit';
 import {
   createRegister as createRegisterService,
@@ -33,6 +35,7 @@ import {
 } from '../../services/registerEnrolment';
 import { startShift, endShift, getOpenShift } from '../../services/registerShifts';
 import { requestOverride, type OverrideAction } from '../../services/registerOverrides';
+import { requireCampaign } from '../../services/campaigns';
 
 /**
  * Register API routes.
@@ -132,7 +135,8 @@ const pairSchema = z.object({
 router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { code } = pairSchema.parse(req.body);
-    const result = await redeemPairingCode(db.getAdapter(), code);
+    // The host and subscription are checked before the code is spent, so a refused caller burns nothing.
+    const result = await redeemPairingCode(db.getAdapter(), code, (orgId) => assertTenantAccess(req, orgId));
 
     if (result === 'unknown') {
       throw new AuthenticationError('That pairing code is not valid');
@@ -151,12 +155,15 @@ router.post('/pair', async (req: AuthRequest, res: Response, next: NextFunction)
     // No req.user — this endpoint has no session — but a credential going
     // live is exactly what an audit log is for, even with no human actor to
     // attribute it to yet; `audit()` records a null userId in that case.
-    await audit(req, {
-      action: 'create',
-      entity: 'register_credential',
-      entityId: String(result.register.id),
-      after: { registerId: result.register.id, enrolled: true },
-    });
+    // No session: the paired register's org is the one this audit row belongs to.
+    await runWithOrg(String(result.register.orgId), () =>
+      audit(req, {
+        action: 'create',
+        entity: 'register_credential',
+        entityId: String(result.register.id),
+        after: { registerId: result.register.id, enrolled: true },
+      })
+    );
 
     res.status(201).json({
       success: true,
@@ -442,12 +449,15 @@ const updateSchema = z.object({
   hasCashDrawer: z.boolean().optional(),
   acceptsCash: z.boolean().optional(),
   canRefund: z.boolean().optional(),
+  allowOpenPrice: z.boolean().optional(),
   canOpenDrawerNoSale: z.boolean().optional(),
   requireSignIn: z.boolean().optional(),
   idleLockSeconds: z.number().int().positive().optional(),
   terminalProvider: z.string().max(30).optional().nullable(),
   terminalDeviceId: z.string().max(255).optional().nullable(),
   displayCode: z.string().trim().min(1).max(50).optional(),
+  /** Tags every sale rung here while the campaign is open (T-70); null clears it. */
+  defaultCampaignId: z.string().max(64).nullable().optional(),
 });
 
 const listQuerySchema = z.object({
@@ -459,7 +469,7 @@ const listQuerySchema = z.object({
 function asValidationError(error: unknown): unknown {
   if (error instanceof z.ZodError) {
     return new ValidationError(
-      error.errors.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
+      error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join(', ')
     );
   }
   return error;
@@ -471,7 +481,7 @@ function asValidationError(error: unknown): unknown {
 router.get('/', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const query = listQuerySchema.parse(req.query);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
 
     const registers = await db.getAdapter().getRegisters({
       orgId,
@@ -510,7 +520,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = overrideQuerySchema.parse(req.query);
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
 
       const { overrides, total } = await db.getAdapter().getRegisterOverrides({
         orgId,
@@ -578,7 +588,7 @@ router.get(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const query = shiftLogQuerySchema.parse(req.query);
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
 
       if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
         throw new ValidationError('The start of the range must not be after its end');
@@ -623,7 +633,7 @@ router.get(
  */
 router.get('/:id', requirePermission('registers', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const register = await db.getAdapter().getRegisterById(req.params.id);
 
     if (!register || String(register.orgId) !== orgId) {
@@ -642,7 +652,7 @@ router.get('/:id', requirePermission('registers', 'read'), async (req: AuthReque
 router.post('/', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = createSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const adapter = db.getAdapter();
 
     const result = await createRegisterService(adapter, {
@@ -693,7 +703,7 @@ router.post('/', requirePermission('registers', 'write'), async (req: AuthReques
 router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const body = updateSchema.parse(req.body);
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
 
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
@@ -708,12 +718,17 @@ router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRe
     if (has('hasCashDrawer')) payload.has_cash_drawer = body.hasCashDrawer;
     if (has('acceptsCash')) payload.accepts_cash = body.acceptsCash;
     if (has('canRefund')) payload.can_refund = body.canRefund;
+    if (has('allowOpenPrice')) payload.allow_open_price = body.allowOpenPrice;
     if (has('canOpenDrawerNoSale')) payload.can_open_drawer_no_sale = body.canOpenDrawerNoSale;
     if (has('requireSignIn')) payload.require_sign_in = body.requireSignIn;
     if (has('idleLockSeconds')) payload.idle_lock_seconds = body.idleLockSeconds;
     if (has('terminalProvider')) payload.terminal_provider = body.terminalProvider;
     if (has('terminalDeviceId')) payload.terminal_device_id = body.terminalDeviceId;
     if (has('displayCode')) payload.display_code = body.displayCode?.toUpperCase();
+    if (has('defaultCampaignId')) {
+      if (body.defaultCampaignId) await requireCampaign(body.defaultCampaignId);
+      payload.default_campaign_id = body.defaultCampaignId;
+    }
 
     const result = await db.getAdapter().updateRegister(req.params.id, payload);
 
@@ -748,7 +763,7 @@ router.patch('/:id', requirePermission('registers', 'write'), async (req: AuthRe
  */
 router.post('/:id/retire', requirePermission('registers', 'delete'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -782,7 +797,7 @@ router.post('/:id/retire', requirePermission('registers', 'delete'), async (req:
  */
 router.post('/:id/disable', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -814,7 +829,7 @@ router.post('/:id/disable', requirePermission('registers', 'write'), async (req:
  */
 router.post('/:id/activate', requirePermission('registers', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const orgId = req.orgId ?? DEFAULT_ORG_ID;
+    const orgId = currentOrgId();
     const existing = await db.getAdapter().getRegisterById(req.params.id);
     if (!existing || String(existing.orgId) !== orgId) {
       throw new NotFoundError('Register');
@@ -851,7 +866,7 @@ router.post(
   requirePermission('registers', 'write'),
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const existing = await db.getAdapter().getRegisterById(req.params.id);
       if (!existing || String(existing.orgId) !== orgId) {
         throw new NotFoundError('Register');
@@ -909,7 +924,7 @@ router.post(
   async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
       const body = revokeSchema.parse(req.body ?? {});
-      const orgId = req.orgId ?? DEFAULT_ORG_ID;
+      const orgId = currentOrgId();
       const adapter = db.getAdapter();
 
       const existing = await adapter.getRegisterById(req.params.id);

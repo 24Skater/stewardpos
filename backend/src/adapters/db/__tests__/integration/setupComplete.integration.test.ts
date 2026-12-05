@@ -22,7 +22,7 @@ import bcrypt from 'bcryptjs';
  */
 const scratch = `stewardpos_test_setup_${Math.random().toString(36).slice(2, 8)}`;
 
-const ENV_KEYS = ['DB_ADAPTER', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'] as const;
+const ENV_KEYS = ['DB_ADAPTER', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_OWNER_USER', 'DB_OWNER_PASSWORD', 'DB_SYSTEM_USER', 'DB_SYSTEM_PASSWORD'] as const;
 const savedEnv: Record<string, string | undefined> = {};
 
 let admin: Pool;
@@ -34,8 +34,9 @@ function connection(database: string): Pool {
     host: savedEnv.DB_HOST ?? 'localhost',
     port: Number(savedEnv.DB_PORT ?? 5432),
     database,
-    user: savedEnv.DB_USER ?? 'postgres',
-    password: savedEnv.DB_PASSWORD ?? 'postgres',
+    // Owner: creates the scratch database and reads what setup wrote.
+    user: savedEnv.DB_OWNER_USER ?? 'postgres',
+    password: savedEnv.DB_OWNER_PASSWORD ?? 'postgres',
   });
 }
 
@@ -44,14 +45,8 @@ const ADMIN = { name: 'Founder', email: 'founder@example.com', password: 'Correc
 function body(overrides: Record<string, unknown> = {}) {
   return {
     adminUser: ADMIN,
-    database: {
-      adapter: 'postgres',
-      host: savedEnv.DB_HOST ?? 'localhost',
-      port: Number(savedEnv.DB_PORT ?? 5432),
-      name: scratch,
-      user: savedEnv.DB_USER ?? 'postgres',
-      password: savedEnv.DB_PASSWORD ?? 'postgres',
-    },
+    // Setup provisions the configured database; the test points the server's config at the scratch one.
+    database: { adapter: 'postgres' },
     auth: { methods: ['local'] },
     ...overrides,
   };
@@ -69,6 +64,20 @@ beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${scratch}`);
 
   app = (await import('../../../../app')).default;
+  // The wizard no longer takes connection details, so repoint the server's own config at the scratch
+  // database, as an operator's DB_* variables would.
+  const { default: config } = await import('../../../../config');
+  config.database.name = scratch;
+  config.database.host = savedEnv.DB_HOST ?? 'localhost';
+  config.database.port = Number(savedEnv.DB_PORT ?? 5432);
+  config.database.user = savedEnv.DB_USER ?? 'stewardpos_app';
+  config.database.password = savedEnv.DB_PASSWORD ?? 'stewardpos_app';
+  config.database.ownerUser = savedEnv.DB_OWNER_USER ?? 'postgres';
+  config.database.ownerPassword = savedEnv.DB_OWNER_PASSWORD ?? 'postgres';
+  config.database.systemUser = savedEnv.DB_SYSTEM_USER ?? 'stewardpos_system';
+  config.database.systemPassword = savedEnv.DB_SYSTEM_PASSWORD ?? 'stewardpos_system';
+  const { default: database } = await import('../../../../services/database');
+  await database.reset();
   db2 = connection(scratch);
 }, 120_000);
 
@@ -81,6 +90,9 @@ afterAll(async () => {
   await db.reset();
 
   await Promise.allSettled([db2?.end()]);
+  // Setup links the first admin's identity through the system pool (T-62b); close it before the drop.
+  const { closeSystemPool } = await import('../../../../services/systemDb');
+  await closeSystemPool();
 
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];

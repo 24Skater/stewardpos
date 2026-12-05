@@ -15,7 +15,7 @@ import {
   Clock, AlertCircle, CheckCircle, XCircle, TrendingDown, Users
 } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
-import { returnsApi, type RefundMethod, type ReturnStatus } from '@/lib/api';
+import { ordersApi, returnsApi, type RefundMethod, type ReturnStatus } from '@/lib/api';
 import { useToast } from '@/hooks/use-toast';
 import { format } from 'date-fns';
 import { getErrorMessage } from '@/lib/errors';
@@ -92,6 +92,26 @@ export default function AdminReturns() {
   const [refundAmount, setRefundAmount] = useState<string>('');
   const [processing, setProcessing] = useState(false);
   const { toast } = useToast();
+  // Whether the original sale took a gift card payment, so a refund back to the card can be offered.
+  const [paidWithGiftCard, setPaidWithGiftCard] = useState(false);
+
+  useEffect(() => {
+    setPaidWithGiftCard(false);
+    const originalOrderId = selectedReturn?.originalOrderId;
+    if (!originalOrderId) return;
+    let stale = false;
+    void (async () => {
+      try {
+        const order = await ordersApi.get(originalOrderId);
+        if (!stale) setPaidWithGiftCard(order.payments?.some((p) => p.method === 'gift_card') === true);
+      } catch {
+        // Not knowing just means the option is not offered; the server refuses a bad method anyway.
+      }
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [selectedReturn?.originalOrderId]);
 
   useEffect(() => {
     loadReturns();
@@ -634,6 +654,7 @@ export default function AdminReturns() {
                       <SelectContent>
                         <SelectItem value="original_payment">Original Payment Method</SelectItem>
                         <SelectItem value="store_credit">Store Credit</SelectItem>
+                        {paidWithGiftCard && <SelectItem value="gift_card">Gift Card</SelectItem>}
                         <SelectItem value="cash">Cash</SelectItem>
                         <SelectItem value="card">New Card</SelectItem>
                       </SelectContent>

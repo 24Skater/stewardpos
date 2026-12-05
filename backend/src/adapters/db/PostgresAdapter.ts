@@ -1,15 +1,197 @@
-import { Pool } from 'pg';
+import { quoteItemFromRow, quoteItemProductColumns } from './quoteItems';
+import {
+  assertInvoiceable,
+  assertPayable,
+  assertVoidable,
+  invoiceEventPayload,
+  invoiceFromRow,
+  invoiceLineColumns,
+  invoiceLineFromRow,
+  invoicePaymentFromRow,
+  quoteForInvoice,
+  statusAfterPayment,
+  type CreatedInvoice,
+  type Invoice,
+  type InvoiceDetail,
+  type InvoiceListFilter,
+  type NewInvoice,
+  type NewInvoicePayment,
+  type RecordedInvoicePayment,
+} from './invoices';
+import {
+  PLAN_SELECT,
+  SUBSCRIPTION_SELECT,
+  planBenefitRestore,
+  planFromRow,
+  sumClaimed,
+  subscriptionEventPayload,
+  subscriptionFromRow,
+  type BenefitRestoreResult,
+  type BenefitUse,
+  type CreditRefundRoom,
+  type MembershipPlan,
+  type NewMembershipPlan,
+  type NewSubscription,
+  type RenewedSubscription,
+  type Subscription,
+  type SubscriptionCard,
+  type SubscriptionFilter,
+  type SubscriptionRenewal,
+  type SubscriptionStatusChange,
+} from './memberships';
+import { buildArAging, openInvoiceFromRow, type ArAging } from './arAging';
+import {
+  journalFactsSql,
+  mappingFromRow,
+  syncFromRow,
+  type AccountMapping,
+  type AccountingSync,
+  type AccountingConnection,
+  CONNECTION_COLUMNS,
+  connectionFromRow,
+  type JournalFact,
+  type JournalFactKind,
+} from './accounting';
+import {
+  ORDER_GROUP_SQL,
+  TENDER_GROUP_SQL,
+  TENDER_TYPE_COLUMNS,
+  tenderTypeFromRow,
+  tenderTypePatchColumns,
+  type NewTenderType,
+  type TenderTotal,
+  type TenderType,
+  type TenderTypeDeletion,
+  type TenderTypePatch,
+} from './tenderTypes';
+import {
+  assertAction,
+  assertEditable,
+  planReceive,
+  purchaseOrderEventPayload,
+  purchaseOrderFromRow,
+  PO_LINES_SELECT,
+  lastVendorsFromRows,
+  marginRowFromRow,
+  purchaseOrderLineFromRow,
+  resolveLineVariant,
+  vendorFromRow,
+  withLines,
+  type LastPoVendor,
+  type NewPurchaseOrder,
+  type NewPurchaseOrderLine,
+  type NewVendor,
+  type PoAction,
+  type PurchaseOrder,
+  type PurchaseOrderDetail,
+  type PurchaseOrderFilter,
+  type PurchaseOrderPatch,
+  type ReceiveLine,
+  type ReceivedPurchaseOrder,
+  type Vendor,
+} from './purchaseOrders';
+import { Pool, type PoolClient } from 'pg';
+import { orgScopedPool, type OrgScopedPool } from './orgScopedPool';
+import { currentOrgId } from '../../services/orgContext';
 import logger from '../../utils/logger';
 import { escapeLike } from './like';
-import { DatabaseError, ValidationError } from '../../utils/errors';
+import {
+  LOYALTY_PROGRAM_SELECT,
+  loyaltyEventFor,
+  loyaltyEventPayload,
+  planLoyaltyChange,
+  toLoyaltyAccount,
+  toLoyaltyOrderTxn,
+  toLoyaltyProgram,
+  type LoyaltyAccount,
+  type LoyaltyBalance,
+  type LoyaltyOrderTxn,
+  type LoyaltyPointsChange,
+  type LoyaltyProgram,
+  type LoyaltyProgramInput,
+} from './loyaltyLedger';
+import { DONATION_LINE_ID, lineKind } from './donations';
+import {
+  campaignFromRow,
+  totalsFromRows,
+  CAMPAIGN_NAME_TAKEN,
+  UNKNOWN_CAMPAIGN,
+  type Campaign,
+  type CampaignTotals,
+  type NewCampaign,
+} from './campaigns';
+import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
+import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
+import {
+  GIFT_CARD_LINE_ID,
+  allocateRefund,
+  assertCovers,
+  assertPositiveCents,
+  assertSpendable,
+  giftCardEventPayload,
+  type GiftCard,
+  type GiftCardLedgerEntry,
+  type GiftCardLiabilityCents,
+  liabilityFromSums,
+  type GiftCardLedgerKind,
+  type GiftCardRedemption,
+  type GiftCardRef,
+  type NewGiftCard,
+} from './giftCardLedger';
+import { entriesWithBreaks, type NewTimeEntry, type TimeEntry, type TimeEntryEditInput, type TimeEntryFilter } from './timeClock';
 import {
   DbRow,
   asRows,
+  type TaxJurisdiction,
+  type TaxRate,
+  type TaxRateInput,
+  type TaxClass,
+  type TaxClassInput,
+  type ModifierGroup,
+  type ModifierGroupInput,
+  type ModifierOption,
+  type ModifierOptionInput,
+  type ProductModifierGroup,
+  type ProductModifierBinding,
+  type OrderItemModifier,
+  buildModifierGroups,
+  buildProductModifierGroups,
+  mapModifierOption,
+  mapOrderItemModifierRow,
+  mapInboundOrderFields,
+  isDuplicateExternalOrder,
+  isDuplicateIdempotencyKey,
+  statusChangedPayload,
+  CANCELLABLE_STATUSES,
+  CANCEL_CLAIM_STALE_MS,
+  type CancelRefund,
+  type PickupSearch,
+  type PickupPaymentInput,
+  DUPLICATE_EXTERNAL_ORDER,
+  DUPLICATE_IDEMPOTENCY_KEY,
+  centsToDollars,
+  centsToDollarsOrNull,
+  mapRefundTransactionRow,
+  toCentsOrNull,
+  openPriceFields,
+  type QuickKey,
+  mapMessageLogRow,
+  mapMessageTemplateRow,
+  type MessageTemplateRow,
+  type MessageLogEntry,
   type PaymentAttempt,
   type PaymentAttemptCreate,
   type PaymentAttemptUpdate,
+  type OrderTaxLineInput,
 } from './types';
+import { toCents } from '../../services/pricing';
+import { withOrderCreatedData } from '../../services/outbox';
 import { bucketOrdersByLocalHour } from './timezoneBucketing';
+import type {
+  DeliveryMark,
+  WebhookDeliveryRow,
+  WebhookSubscription,
+} from '../../services/webhookDelivery';
 import type {
   AuditLogQuery,
   DrawerVarianceByRegister,
@@ -22,9 +204,11 @@ import type {
   ReturnsTotals,
   SalesByCashier,
   SalesByDay,
+  TaxByRateRow,
   SalesByLocation,
   SalesByRegister,
   SalesTotals,
+  MarginRow,
   TopProduct,
 } from './reports.types';
 
@@ -72,15 +256,19 @@ export function mapOrderItemRow(item: DbRow): DbRow {
     id: item.id,
     orderId: item.order_id,
     productId: item.product_id,
+    kind: lineKind(item.product_id),
     variantId: item.variant_id,
     nameSnapshot: item.name_snapshot,
     size: item.size,
     color: item.color,
     quantity: item.quantity,
-    unitPrice: parseFloat(item.unit_price as string),
-    lineDiscount: parseFloat(item.line_discount as string),
-    lineTotal: parseFloat(item.line_total as string),
+    unitPrice: centsToDollars(item.unit_price_cents),
+    lineDiscount: centsToDollars(item.line_discount_cents),
+    lineTotal: centsToDollars(item.line_total_cents),
     notes: item.notes,
+    // Null on lines sold before the tax snapshot existed; refunds fall back to apportioning.
+    taxCents: item.tax_cents === null || item.tax_cents === undefined ? null : Number(item.tax_cents),
+    taxDetail: parseCartSnapshot(item.tax_detail),
   };
 }
 
@@ -89,10 +277,15 @@ export function mapOrderRow(order: DbRow): DbRow {
   return {
     id: order.id,
     createdAt: new Date(order.created_at as string).getTime(),
-    subtotal: parseFloat(order.subtotal as string),
-    discountTotal: parseFloat(order.discount_total as string),
-    taxTotal: parseFloat(order.tax_total as string),
-    total: parseFloat(order.total as string),
+    subtotal: centsToDollars(order.subtotal_cents),
+    discountTotal: centsToDollars(order.discount_total_cents),
+    taxTotal: centsToDollars(order.tax_total_cents),
+    total: centsToDollars(order.total_cents),
+    tip: centsToDollars(order.tip_cents ?? 0),
+    tipCents: Number(order.tip_cents ?? 0),
+    giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
+    donationCents: Number(order.donation_cents ?? 0),
+    campaignId: order.campaign_id ?? null,
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -100,8 +293,8 @@ export function mapOrderRow(order: DbRow): DbRow {
     cardReceipt: parseCartSnapshot(order.card_receipt),
     cardAuthCode: order.card_auth_code ?? null,
     // Null on card and other tenders, and on orders predating the columns.
-    amountTendered: order.amount_tendered == null ? null : parseFloat(order.amount_tendered as string),
-    changeGiven: order.change_given == null ? null : parseFloat(order.change_given as string),
+    amountTendered: centsToDollarsOrNull(order.amount_tendered_cents),
+    changeGiven: centsToDollarsOrNull(order.change_given_cents),
     registerId: order.register_id ?? null,
     cashierUserId: order.cashier_user_id ?? null,
     // Present only where the read joined them; a receipt prints these, a list
@@ -110,6 +303,19 @@ export function mapOrderRow(order: DbRow): DbRow {
     cashierName: order.cashier_name ?? null,
     drawerSessionId: order.drawer_session_id ?? null,
     overrideByUserId: order.override_by_user_id ?? null,
+    taxExemptCertificate: order.tax_exempt_certificate ?? null,
+    taxExemptReason: order.tax_exempt_reason ?? null,
+    ...mapInboundOrderFields(order),
+  };
+}
+
+/** One `order_tax_lines` row as the API publishes it, in dollars. */
+export function mapOrderTaxLineRow(row: DbRow): DbRow {
+  return {
+    name: row.name,
+    rateBps: Number(row.rate_bps),
+    taxableAmount: centsToDollars(row.taxable_cents),
+    taxAmount: centsToDollars(row.tax_cents),
   };
 }
 
@@ -122,8 +328,8 @@ export function mapStoreCreditRow(row: DbRow): DbRow {
     customerEmail: row.customer_email,
     returnId: row.return_id,
     code: row.code,
-    originalAmount: parseFloat(row.original_amount as string),
-    remainingAmount: parseFloat(row.remaining_amount as string),
+    originalAmount: centsToDollars(row.original_amount_cents),
+    remainingAmount: centsToDollars(row.remaining_amount_cents),
     status: row.status,
     expiresAt: row.expires_at ? new Date(row.expires_at as string).getTime() : null,
     createdAt: new Date(row.created_at as string).getTime(),
@@ -135,8 +341,6 @@ export function mapStoreCreditRow(row: DbRow): DbRow {
 
 /** Turn a `cash_drawer_sessions` row into the camelCase DTO the API publishes. */
 export function mapDrawerSessionRow(row: DbRow): DbRow {
-  const money = (value: unknown) => (value == null ? null : parseFloat(value as string));
-
   return {
     id: row.id,
     registerId: row.register_id ?? null,
@@ -150,10 +354,10 @@ export function mapDrawerSessionRow(row: DbRow): DbRow {
     closedByName: row.closed_by_name ?? null,
     openedAt: new Date(row.opened_at as string).getTime(),
     closedAt: row.closed_at ? new Date(row.closed_at as string).getTime() : null,
-    openingFloat: money(row.opening_float),
-    expectedCash: money(row.expected_cash),
-    countedCash: money(row.counted_cash),
-    variance: money(row.variance),
+    openingFloat: centsToDollarsOrNull(row.opening_float_cents),
+    expectedCash: centsToDollarsOrNull(row.expected_cash_cents),
+    countedCash: centsToDollarsOrNull(row.counted_cash_cents),
+    variance: centsToDollarsOrNull(row.variance_cents),
     notes: row.notes ?? null,
     status: row.status,
   };
@@ -166,23 +370,58 @@ export function mapPaymentRow(row: DbRow): DbRow {
     id: row.id,
     orderId: row.order_id,
     method: row.method,
-    amount: parseFloat(row.amount as string),
+    amount: centsToDollars(row.amount_cents),
     reference: row.reference ?? null,
     createdAt: new Date(row.created_at as string).getTime(),
     registerId: row.register_id ?? null,
+    tenderTypeId: row.tender_type_id ?? null,
+    tenderName: row.tender_name ?? null,
   };
 }
 
 
+/** Upsert each option's type (per product) and the variant's value for it. */
+async function writeVariantOptions(
+  q: { query: Pool['query'] },
+  productId: string,
+  variantId: string,
+  options: VariantOptionInput[]
+): Promise<void> {
+  for (const option of options) {
+    const type = await q.query(
+      `INSERT INTO variant_option_types (product_id, name, sort_order)
+       VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM variant_option_types WHERE product_id = $1))
+       ON CONFLICT (product_id, name) DO UPDATE SET name = EXCLUDED.name
+       RETURNING id`,
+      [productId, option.type]
+    );
+    await q.query(
+      `INSERT INTO variant_option_values (variant_id, type_id, value) VALUES ($1, $2, $3)
+       ON CONFLICT (variant_id, type_id) DO UPDATE SET value = EXCLUDED.value`,
+      [variantId, type.rows[0].id, option.value]
+    );
+  }
+}
+
+async function readVariantOptions(q: { query: Pool['query'] }, variantId: string): Promise<VariantOptionRow[]> {
+  const result = await q.query(
+    `SELECT t.name AS type, ov.value, t.sort_order AS "sortOrder"
+     FROM variant_option_values ov JOIN variant_option_types t ON t.id = ov.type_id
+     WHERE ov.variant_id = $1 ORDER BY t.sort_order, t.name`,
+    [variantId]
+  );
+  return result.rows as VariantOptionRow[];
+}
 
 /** Turn a `product_variants` row into the camelCase DTO the API publishes. */
-export function mapVariantRow(row: DbRow): DbRow {
+export function mapVariantRow(row: DbRow, options: VariantOptionRow[] = []): DbRow {
   return {
     id: row.id,
     size: row.size,
     color: row.color,
-    priceOverride: row.price_override == null ? null : parseFloat(row.price_override as string),
-    priceDelta: row.price_delta == null ? null : parseFloat(row.price_delta as string),
+    options,
+    priceOverride: centsToDollarsOrNull(row.price_override_cents),
+    priceDelta: centsToDollarsOrNull(row.price_delta_cents),
     sku: row.sku,
     barcode: row.barcode,
     stock: row.stock,
@@ -232,6 +471,8 @@ function mapRegister(row: DbRow): DbRow {
     hasCashDrawer: Boolean(row.has_cash_drawer),
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
+    allowOpenPrice: Boolean(row.allow_open_price),
+    defaultCampaignId: row.default_campaign_id ?? null,
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -250,7 +491,7 @@ function mapRegister(row: DbRow): DbRow {
  * by `services/registerEnrolment.ts` for its own `bcrypt.compare` calls,
  * never returned directly by a route.
  */
-function mapRegisterCredential(row: DbRow): DbRow {
+export function mapRegisterCredential(row: DbRow): DbRow {
   return {
     id: String(row.id),
     registerId: String(row.register_id),
@@ -269,14 +510,49 @@ function mapRegisterCredential(row: DbRow): DbRow {
   };
 }
 
-/**
- * The organization every row implicitly belongs to when `org_id` is NULL —
- * see migration 014's note on `users.org_id`. Filtering PIN candidates by org
- * has to fall back the same way `authenticate` does (`auth.ts`,
- * `DEFAULT_ORG_ID`), or every existing user — none of whom have `org_id` set
- * — would be invisible to the PIN uniqueness check and to sign-in.
- */
-const DEFAULT_ORG_ID = '00000000-0000-0000-0000-000000000001';
+/** A `display_states` row. */
+function mapDisplayState(row: DbRow): DbRow {
+  return {
+    registerId: String(row.register_id),
+    orgId: String(row.org_id),
+    version: Number(row.version),
+    snapshot: row.snapshot,
+    baseCents: Number(row.base_cents),
+    choice: row.choice ?? null,
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+/** A `customer_displays` row; the hashes stay in it for the service's bcrypt compare and never reach a route. */
+/** An `api_keys` row as `authenticate` checks it; the hash is for its bcrypt compare and never reaches a route. */
+export function mapApiKeyForAuth(k: DbRow): DbRow {
+  return {
+    id: k.id,
+    name: k.name,
+    keyPrefix: k.key_prefix,
+    keyHash: k.key_hash,
+    scopes: k.scopes || ['read'],
+    rateLimit: k.rate_limit,
+    isActive: k.is_active,
+    expiresAt: k.expires_at ? new Date(k.expires_at as string).getTime() : null,
+  };
+}
+
+export function mapCustomerDisplay(row: DbRow): DbRow {
+  return {
+    id: String(row.id),
+    orgId: String(row.org_id),
+    registerId: String(row.register_id),
+    isTouch: Boolean(row.is_touch),
+    pairingCodeHash: row.pairing_code_hash,
+    pairingExpiresAt: new Date(row.pairing_expires_at as string).getTime(),
+    tokenHash: row.token_hash ?? null,
+    enrolledAt: row.enrolled_at == null ? null : new Date(row.enrolled_at as string).getTime(),
+    createdBy: row.created_by ?? null,
+    createdAt: new Date(row.created_at as string).getTime(),
+    revokedAt: row.revoked_at == null ? null : new Date(row.revoked_at as string).getTime(),
+  };
+}
 
 /**
  * Turn a `users` row into the camelCase shape `services/pins.ts` and
@@ -292,6 +568,7 @@ function mapUserPin(row: DbRow): DbRow {
     name: row.name,
     status: row.status,
     orgId: row.org_id ?? null,
+    identityId: row.identity_id ?? null,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : new Date(row.pin_set_at as string).getTime(),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -409,11 +686,236 @@ function isInvalidTextRepresentation(error: unknown): boolean {
   return (error as { code?: string } | null)?.code === '22P02';
 }
 
+const TAX_RATE_COLS = 'id, jurisdiction_id, name, rate_bps, active';
+const TAX_CLASS_COLS = `c.id, c.name, c.kind,
+  COALESCE((SELECT array_agg(rate_id::text) FROM tax_class_rates WHERE class_id = c.id), '{}') AS rate_ids`;
+
+const MODIFIER_GROUP_COLS = 'id, name, default_min_selections, default_max_selections, default_is_required';
+const MODIFIER_OPTION_COLS = 'id, group_id, name, price_delta_cents, sort_order, is_default, sold_out';
+
+const toTaxJurisdiction = (r: DbRow): TaxJurisdiction => ({ id: r.id, name: r.name });
+
+const toTaxRate = (r: DbRow): TaxRate => ({
+  id: r.id,
+  jurisdictionId: r.jurisdiction_id,
+  name: r.name,
+  rateBps: Number(r.rate_bps),
+  active: r.active,
+});
+
+const toQuickKey = (r: DbRow): QuickKey => ({
+  id: r.id,
+  registerId: r.register_id ?? null,
+  productId: r.product_id,
+  position: Number(r.position),
+});
+
+const toTaxClass = (r: DbRow): TaxClass => ({ id: r.id, name: r.name, kind: r.kind, rateIds: r.rate_ids });
+
+function isForeignKeyViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '23503';
+}
+
+/** A bad jurisdiction or rate id is the caller's mistake (400); anything else is a fault. */
+function taxWriteError(error: unknown, action: string): Error {
+  if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+    return new ValidationError('Unknown jurisdiction or rate');
+  }
+  logger.error(`Error trying to ${action}:`, error);
+  return new DatabaseError(`Failed to ${action}`);
+}
+
+async function setTaxClassRates(
+  q: { query: (text: string, values?: unknown[]) => Promise<unknown> },
+  classId: string,
+  rateIds: string[]
+): Promise<void> {
+  await q.query('DELETE FROM tax_class_rates WHERE class_id = $1', [classId]);
+  await q.query('INSERT INTO tax_class_rates (class_id, rate_id) SELECT $1::uuid, unnest($2::uuid[]) ON CONFLICT DO NOTHING', [
+    classId,
+    rateIds,
+  ]);
+}
+
+const WEBHOOK_SUB_COLS = `id, url, events, active, created_at, include_customer_contact,
+  (secret_prev_enc IS NOT NULL AND secret_prev_expires_at > NOW()) AS rotating`;
+
+function toWebhookSubscription(r: DbRow): WebhookSubscription {
+  return {
+    id: r.id,
+    url: r.url,
+    events: r.events,
+    active: r.active,
+    createdAt: new Date(r.created_at).getTime(),
+    includeCustomerContact: r.include_customer_contact !== false,
+    rotating: Boolean(r.rotating),
+  };
+}
+
+/** Runs on the caller's client so the event commits or rolls back with the change. */
+async function insertOutboxEvent(
+  q: { query: (text: string, values?: unknown[]) => Promise<{ rows: DbRow[] }> },
+  type: string,
+  data: unknown
+): Promise<void> {
+  const ev = await q.query(
+    `INSERT INTO outbox_events (event_type, payload) VALUES ($1, $2) RETURNING id, org_id`,
+    [type, JSON.stringify(data)]
+  );
+  await q.query(
+    `INSERT INTO webhook_deliveries (org_id, event_id, subscription_id)
+     SELECT org_id, $1, id FROM webhook_subscriptions
+     WHERE active AND org_id = $2 AND events ? $3`,
+    [ev.rows[0].id, ev.rows[0].org_id, type]
+  );
+}
+
+const PO_SELECT = `SELECT p.id, p.number, p.vendor_id, v.name AS vendor_name, p.status,
+  p.expected_at::text AS expected_at, p.notes, p.created_at
+  FROM purchase_orders p JOIN vendors v ON v.id = p.vendor_id`;
+
+type PgQuery = Pick<PoolClient, 'query'>;
+
+async function readPo(q: PgQuery, id: string, lock = false): Promise<PurchaseOrder | null> {
+  const r = await q.query(`${PO_SELECT} WHERE p.id = $1${lock ? ' FOR UPDATE OF p' : ''}`, [id]);
+  return r.rows[0] ? purchaseOrderFromRow(r.rows[0]) : null;
+}
+
+async function readPoDetail(q: PgQuery, po: PurchaseOrder): Promise<PurchaseOrderDetail> {
+  const lines = await q.query(`${PO_LINES_SELECT} WHERE l.po_id = $1 ORDER BY l.position`, [po.id]);
+  return withLines(po, lines.rows.map(purchaseOrderLineFromRow));
+}
+
+async function requireVendor(q: PgQuery, id: string): Promise<void> {
+  const r = await q.query('SELECT 1 FROM vendors WHERE id = $1', [id]);
+  if (r.rows.length === 0) throw new NotFoundError('Vendor');
+}
+
+async function insertPoLines(q: PgQuery, poId: string, lines: NewPurchaseOrderLine[]): Promise<void> {
+  for (const [position, line] of lines.entries()) {
+    const variants = await q.query('SELECT id FROM product_variants WHERE product_id = $1', [line.productId]);
+    const variantId = resolveLineVariant(variants.rows.map((v) => v.id), line.variantId);
+    await q.query(
+      `INSERT INTO purchase_order_lines (org_id, po_id, position, product_id, variant_id, qty_ordered,
+                                         unit_cost_cents, external_source, external_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [currentOrgId(), poId, position + 1, line.productId, variantId, line.qtyOrdered, line.unitCostCents,
+        line.externalSource ?? null, line.externalId ?? null]
+    );
+  }
+}
+
+/** Dates are cast to text: node-pg would otherwise turn a DATE into a local-midnight JS Date. */
+const INVOICE_SELECT = `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.quote_id, i.status,
+  i.issue_date::text AS issue_date, i.due_date::text AS due_date, i.subtotal_cents, i.tax_cents,
+  i.total_cents, i.paid_cents, i.notes, i.created_at
+  FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id`;
+
+const GIFT_CARD_SELECT =`SELECT c.id, c.last4, c.status, c.expires_at, c.created_at,
+  COALESCE((SELECT SUM(amount_cents) FROM gift_card_ledger WHERE gift_card_id = c.id), 0) AS balance_cents
+  FROM gift_cards c`;
+
+function toGiftCardRef(r: DbRow): GiftCardRef {
+  return {
+    id: r.id,
+    last4: r.last4,
+    status: r.status,
+    expiresAt: r.expires_at === null ? null : new Date(r.expires_at).getTime(),
+  };
+}
+
+function toGiftCard(r: DbRow): GiftCard {
+  // SUM of a BIGINT comes back from node-pg as a string.
+  return { ...toGiftCardRef(r), balanceCents: Number(r.balance_cents), createdAt: new Date(r.created_at).getTime() };
+}
+
+// The helpers below run on the caller's client, inside its transaction.
+
+/** Takes the row lock; a concurrent writer on the same card waits here until we commit. */
+async function lockGiftCard(client: PoolClient, id: string): Promise<GiftCardRef> {
+  const r = await client.query('SELECT id, last4, status, expires_at FROM gift_cards WHERE id = $1 FOR UPDATE', [id]);
+  if (r.rows.length === 0) throw new NotFoundError('Gift card');
+  return toGiftCardRef(r.rows[0]);
+}
+
+/** Read after the lock, as its own statement, so it sees everything committed before the lock was granted. */
+async function giftCardLedgerSum(client: PoolClient, id: string): Promise<number> {
+  const r = await client.query('SELECT COALESCE(SUM(amount_cents), 0) AS balance FROM gift_card_ledger WHERE gift_card_id = $1', [id]);
+  return Number(r.rows[0].balance);
+}
+
+async function insertGiftCardLedger(
+  client: PoolClient,
+  id: string,
+  kind: GiftCardLedgerKind,
+  amountCents: number,
+  orderId: string | null,
+  actorId: string | null
+): Promise<void> {
+  await client.query(
+    'INSERT INTO gift_card_ledger (gift_card_id, kind, amount_cents, order_id, actor_id) VALUES ($1, $2, $3, $4, $5)',
+    [id, kind, amountCents, orderId, actorId]
+  );
+}
+
+async function readGiftCard(client: PoolClient, id: string): Promise<GiftCard> {
+  return toGiftCard((await client.query(`${GIFT_CARD_SELECT} WHERE c.id = $1`, [id])).rows[0]);
+}
+
+/**
+ * Posts one signed loyalty change on the caller's client, inside the caller's transaction: the account row is
+ * locked, so a balance can never go below zero. A shortfall throws a 409 and rolls back whatever the caller was doing.
+ */
+async function applyLoyaltyPointsOnClient(client: PoolClient, change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
+  const programRow = await client.query(`${LOYALTY_PROGRAM_SELECT} WHERE is_active ORDER BY created_at LIMIT 1`);
+  if (!programRow.rows[0]) throw new ConflictError('No loyalty program is set up', 'LOYALTY_NO_PROGRAM');
+  const program = toLoyaltyProgram(programRow.rows[0]);
+  // The customer id comes from the client, and foreign key checks bypass row-level security: read it
+  // through RLS first, so another org's customer is "not found" rather than given an account here.
+  const customer = await client.query('SELECT 1 FROM customers WHERE id = $1', [change.customerId]);
+  if (customer.rows.length === 0) throw new NotFoundError('Customer');
+  await client.query(
+    'INSERT INTO customer_loyalty (customer_id, program_id) VALUES ($1, $2) ON CONFLICT (customer_id, program_id) DO NOTHING',
+    [change.customerId, program.id]
+  );
+  const acct = await client.query(
+    'SELECT id, current_points, lifetime_points FROM customer_loyalty WHERE customer_id = $1 AND program_id = $2 FOR UPDATE',
+    [change.customerId, program.id]
+  );
+  const next = planLoyaltyChange(
+    program,
+    { points: Number(acct.rows[0].current_points), lifetimePoints: Number(acct.rows[0].lifetime_points) },
+    change
+  );
+  await client.query(
+    `UPDATE customer_loyalty SET current_points = $1, lifetime_points = $2,
+       tier_achieved_at = CASE WHEN current_tier <> $3::varchar THEN CURRENT_TIMESTAMP ELSE tier_achieved_at END,
+       current_tier = $3::varchar,
+       last_earn_at = CASE WHEN $4::text = 'earn' THEN CURRENT_TIMESTAMP ELSE last_earn_at END,
+       last_redeem_at = CASE WHEN $4::text = 'redeem' THEN CURRENT_TIMESTAMP ELSE last_redeem_at END,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = $5`,
+    [next.points, next.lifetimePoints, next.tier, change.type, acct.rows[0].id]
+  );
+  await client.query(
+    `INSERT INTO loyalty_transactions (customer_loyalty_id, order_id, transaction_type, points, description,
+       order_total_cents, discount_amount_cents, processed_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [acct.rows[0].id, change.orderId ?? null, change.type, change.points, change.description ?? null,
+      change.orderTotalCents ?? null, change.discountCents ?? null, change.actorId ?? null]
+  );
+  const balance: LoyaltyBalance = { programId: program.id, points: next.points, lifetimePoints: next.lifetimePoints, tier: next.tier };
+  const event = loyaltyEventFor(change.type);
+  if (event) await insertOutboxEvent(client, event, loyaltyEventPayload(change, balance));
+  return balance;
+}
+
 export class PostgresAdapter {
-  private pool: Pool;
+  /** Every statement through this pool runs as the current org; see orgScopedPool.ts. */
+  private pool: OrgScopedPool;
 
   constructor(config: PostgresConfig) {
-    this.pool = new Pool({
+    const pool = new Pool({
       host: config.host,
       port: config.port,
       database: config.database,
@@ -426,18 +928,18 @@ export class PostgresAdapter {
     });
 
     // Handle pool errors
-    this.pool.on('error', (err) => {
+    pool.on('error', (err) => {
       logger.error('Unexpected error on idle PostgreSQL client', err);
     });
+    this.pool = orgScopedPool(pool);
 
     logger.info('PostgreSQL adapter initialized');
   }
 
   async testConnection(): Promise<boolean> {
     try {
-      const client = await this.pool.connect();
-      await client.query('SELECT NOW()');
-      client.release();
+      // Reads no table, so it needs no org: startup and the readiness probe run it outside any request.
+      await this.pool.raw.query('SELECT NOW()');
       logger.info('PostgreSQL connection test successful');
       return true;
     } catch (error) {
@@ -497,6 +999,7 @@ export class PostgresAdapter {
         id: user.id,
         email: user.email,
         passwordHash: user.password_hash,
+        mustChangePassword: user.must_change_password === true,
         name: user.name,
         roleIds: user.role_ids || [],
         status: user.status,
@@ -506,6 +1009,7 @@ export class PostgresAdapter {
         // could not be applied and the column is still nullable. `authenticate`
         // maps either answer to the same org.
         orgId: user.org_id ?? null,
+        identityId: user.identity_id ?? null,
         // Lockout state (migration 025). Read on every sign-in by
         // `services/passwordLockout.ts`; without these two the service would
         // silently see `undefined` and never lock anything.
@@ -603,13 +1107,21 @@ export class PostgresAdapter {
                     'id', pv.id,
                     'size', pv.size,
                     'color', pv.color,
-                    'priceOverride', pv.price_override,
-                    'priceDelta', pv.price_delta,
+                    'priceOverride', pv.price_override_cents / 100.0,
+                    'priceDelta', pv.price_delta_cents / 100.0,
                     'sku', pv.sku,
                     'barcode', pv.barcode,
                     'stock', pv.stock,
                     'enabled', pv.enabled,
-                    'lowStockThreshold', pv.low_stock_threshold
+                    'lowStockThreshold', pv.low_stock_threshold,
+                    'options', (
+                      SELECT COALESCE(json_agg(json_build_object(
+                               'type', t.name, 'value', ov.value, 'sortOrder', t.sort_order)
+                             ORDER BY t.sort_order, t.name), '[]'::json)
+                      FROM variant_option_values ov
+                      JOIN variant_option_types t ON t.id = ov.type_id
+                      WHERE ov.variant_id = pv.id
+                    )
                   )
                   -- Deterministic, because json_agg has no inherent order and
                   -- an UPDATE moves a row in the heap: without this a product's
@@ -618,7 +1130,11 @@ export class PostgresAdapter {
                   -- size, then colour - with sku as the tiebreak so two
                   -- otherwise-identical variants still sort stably.
                   ORDER BY pv.size, pv.color, pv.sku
-                ) FILTER (WHERE pv.id IS NOT NULL) as variants
+                ) FILTER (WHERE pv.id IS NOT NULL) as variants,
+                EXISTS (
+                  SELECT 1 FROM product_modifier_groups b JOIN modifier_groups g ON g.id = b.group_id
+                  WHERE b.product_id = p.id AND g.deleted_at IS NULL
+                ) AS has_modifiers
          FROM products p
          LEFT JOIN product_variants pv ON p.id = pv.product_id
          ${where}
@@ -632,9 +1148,13 @@ export class PostgresAdapter {
         name: row.name,
         description: row.description,
         category: row.category,
-        basePrice: parseFloat(row.base_price),
+        basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
+        soldOut: row.sold_out === true,
+        ...openPriceFields(row),
+        hasModifiers: row.has_modifiers === true,
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -656,13 +1176,21 @@ export class PostgresAdapter {
                     'id', pv.id,
                     'size', pv.size,
                     'color', pv.color,
-                    'priceOverride', pv.price_override,
-                    'priceDelta', pv.price_delta,
+                    'priceOverride', pv.price_override_cents / 100.0,
+                    'priceDelta', pv.price_delta_cents / 100.0,
                     'sku', pv.sku,
                     'barcode', pv.barcode,
                     'stock', pv.stock,
                     'enabled', pv.enabled,
-                    'lowStockThreshold', pv.low_stock_threshold
+                    'lowStockThreshold', pv.low_stock_threshold,
+                    'options', (
+                      SELECT COALESCE(json_agg(json_build_object(
+                               'type', t.name, 'value', ov.value, 'sortOrder', t.sort_order)
+                             ORDER BY t.sort_order, t.name), '[]'::json)
+                      FROM variant_option_values ov
+                      JOIN variant_option_types t ON t.id = ov.type_id
+                      WHERE ov.variant_id = pv.id
+                    )
                   )
                   -- Deterministic, because json_agg has no inherent order and
                   -- an UPDATE moves a row in the heap: without this a product's
@@ -689,9 +1217,13 @@ export class PostgresAdapter {
         name: row.name,
         description: row.description,
         category: row.category,
-        basePrice: parseFloat(row.base_price),
+        basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
+        soldOut: row.sold_out === true,
+        modifierGroups: await this.listProductModifierGroups(id),
+        ...openPriceFields(row),
         variants: row.variants || [],
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
@@ -710,16 +1242,21 @@ export class PostgresAdapter {
 
       // Insert product
       const productResult = await client.query(
-        `INSERT INTO products (name, description, category, base_price, image, barcode)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        `INSERT INTO products (name, description, category, base_price_cents, image, barcode, tax_class_id,
+                               open_price, open_price_min_cents, open_price_max_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
           product.name,
           product.description,
           product.category,
-          product.basePrice,
+          toCents(Number(product.basePrice)),
           product.image,
           product.barcode,
+          product.taxClassId ?? null,
+          product.openPrice === true,
+          product.openPriceMinCents ?? null,
+          product.openPriceMaxCents ?? null,
         ]
       );
 
@@ -729,24 +1266,27 @@ export class PostgresAdapter {
       const variants = [];
       if (Array.isArray(product.variants) && product.variants.length > 0) {
         for (const variant of product.variants) {
+          const normalized = normalizeVariantOptions(variant);
           const variantResult = await client.query(
             `INSERT INTO product_variants 
-             (product_id, size, color, price_override, price_delta, sku, barcode, stock, enabled)
+             (product_id, size, color, price_override_cents, price_delta_cents, sku, barcode, stock, enabled)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              RETURNING *`,
             [
               newProduct.id,
-              variant.size,
-              variant.color,
-              variant.priceOverride,
-              variant.priceDelta,
+              normalized.size,
+              normalized.color,
+              toCentsOrNull(variant.priceOverride),
+              toCentsOrNull(variant.priceDelta),
               variant.sku,
               variant.barcode,
               variant.stock || 0,
               variant.enabled !== false,
             ]
           );
-          variants.push(variantResult.rows[0]);
+          const created = variantResult.rows[0];
+          await writeVariantOptions(client, newProduct.id, created.id, normalized.options);
+          variants.push(mapVariantRow(created, await readVariantOptions(client, created.id)));
         }
       }
 
@@ -757,9 +1297,11 @@ export class PostgresAdapter {
         name: newProduct.name,
         description: newProduct.description,
         category: newProduct.category,
-        basePrice: parseFloat(newProduct.base_price),
+        basePrice: centsToDollars(newProduct.base_price_cents),
         image: newProduct.image,
         barcode: newProduct.barcode,
+        taxClassId: newProduct.tax_class_id ?? null,
+        ...openPriceFields(newProduct),
         variants,
         createdAt: new Date(newProduct.created_at).getTime(),
         updatedAt: new Date(newProduct.updated_at).getTime(),
@@ -785,19 +1327,30 @@ export class PostgresAdapter {
          SET name = COALESCE($1, name),
              description = COALESCE($2, description),
              category = COALESCE($3, category),
-             base_price = COALESCE($4, base_price),
+             base_price_cents = COALESCE($4, base_price_cents),
              image = COALESCE($5, image),
              barcode = COALESCE($6, barcode),
+             tax_class_id = CASE WHEN $7::boolean THEN $8::uuid ELSE tax_class_id END,
+             open_price = COALESCE($9::boolean, open_price),
+             open_price_min_cents = CASE WHEN $10::boolean THEN $11::bigint ELSE open_price_min_cents END,
+             open_price_max_cents = CASE WHEN $12::boolean THEN $13::bigint ELSE open_price_max_cents END,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $7
+         WHERE id = $14
          RETURNING *`,
         [
           product.name ?? null,
           product.description ?? null,
           product.category ?? null,
-          product.basePrice ?? null,
+          toCentsOrNull(product.basePrice),
           product.image ?? null,
           product.barcode ?? null,
+          'taxClassId' in product,
+          product.taxClassId ?? null,
+          product.openPrice ?? null,
+          'openPriceMinCents' in product,
+          product.openPriceMinCents ?? null,
+          'openPriceMaxCents' in product,
+          product.openPriceMaxCents ?? null,
           id,
         ]
       );
@@ -812,9 +1365,11 @@ export class PostgresAdapter {
         name: row.name,
         description: row.description,
         category: row.category,
-        basePrice: parseFloat(row.base_price),
+        basePrice: centsToDollars(row.base_price_cents),
         image: row.image,
         barcode: row.barcode,
+        taxClassId: row.tax_class_id ?? null,
+        ...openPriceFields(row),
         createdAt: new Date(row.created_at).getTime(),
         updatedAt: new Date(row.updated_at).getTime(),
       };
@@ -837,23 +1392,665 @@ export class PostgresAdapter {
     }
   }
 
+  // Outbox Operations
+
+  async enqueueOutboxEvent(type: string, data: unknown): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await insertOutboxEvent(client, type, data);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      logger.error('Error enqueueing outbox event:', error);
+      throw new DatabaseError('Failed to enqueue event');
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Whether the subscription behind a delivery gets customer email and phone. Unknown delivery: no. */
+  async getDeliveryContactScope(deliveryId: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `SELECT s.include_customer_contact FROM webhook_deliveries d
+         JOIN webhook_subscriptions s ON s.id = d.subscription_id WHERE d.id = $1::uuid`,
+        [deliveryId]
+      );
+      return result.rows[0] ? result.rows[0].include_customer_contact !== false : false;
+    } catch (error) {
+      logger.error('Error reading webhook data scope:', error);
+      throw new DatabaseError('Failed to read webhook data scope');
+    }
+  }
+
+  async markDelivery(id: string, mark: DeliveryMark): Promise<void> {
+    try {
+      await this.pool.query(
+        `UPDATE webhook_deliveries
+         SET status = $2, attempts = $3, next_attempt_at = to_timestamp($4::double precision / 1000),
+             last_status_code = $5, last_error = $6
+         WHERE id = $1`,
+        [id, mark.status, mark.attempts, mark.nextAttemptAt, mark.lastStatusCode, mark.lastError]
+      );
+    } catch (error) {
+      logger.error('Error marking webhook delivery:', error);
+      throw new DatabaseError('Failed to update webhook delivery');
+    }
+  }
+
+  // Tax engine: jurisdictions, rates, classes
+  async listTaxJurisdictions(): Promise<TaxJurisdiction[]> {
+    try {
+      const result = await this.pool.query('SELECT id, name FROM tax_jurisdictions ORDER BY name');
+      return result.rows.map(toTaxJurisdiction);
+    } catch (error) {
+      logger.error('Error listing tax jurisdictions:', error);
+      throw new DatabaseError('Failed to list tax jurisdictions');
+    }
+  }
+
+  async createTaxJurisdiction(name: string): Promise<TaxJurisdiction> {
+    try {
+      const result = await this.pool.query('INSERT INTO tax_jurisdictions (name) VALUES ($1) RETURNING id, name', [name]);
+      return toTaxJurisdiction(result.rows[0]);
+    } catch (error) {
+      logger.error('Error creating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to create tax jurisdiction');
+    }
+  }
+
+  async updateTaxJurisdiction(id: string, name: string): Promise<TaxJurisdiction | null> {
+    try {
+      const result = await this.pool.query('UPDATE tax_jurisdictions SET name = $2 WHERE id = $1 RETURNING id, name', [id, name]);
+      return result.rows[0] ? toTaxJurisdiction(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating tax jurisdiction:', error);
+      throw new DatabaseError('Failed to update tax jurisdiction');
+    }
+  }
+
+  async deleteTaxJurisdiction(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_jurisdictions WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax jurisdiction:', error);
+      throw new DatabaseError('Failed to delete tax jurisdiction');
+    }
+  }
+
+  async listTaxRates(): Promise<TaxRate[]> {
+    try {
+      const result = await this.pool.query(`SELECT ${TAX_RATE_COLS} FROM tax_rates ORDER BY name`);
+      return result.rows.map(toTaxRate);
+    } catch (error) {
+      logger.error('Error listing tax rates:', error);
+      throw new DatabaseError('Failed to list tax rates');
+    }
+  }
+
+  async createTaxRate(input: TaxRateInput): Promise<TaxRate> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO tax_rates (jurisdiction_id, name, rate_bps, active) VALUES ($1, $2, $3, $4)
+         RETURNING ${TAX_RATE_COLS}`,
+        [input.jurisdictionId, input.name, input.rateBps, input.active]
+      );
+      return toTaxRate(result.rows[0]);
+    } catch (error) {
+      throw taxWriteError(error, 'create tax rate');
+    }
+  }
+
+  async updateTaxRate(id: string, patch: Partial<TaxRateInput>): Promise<TaxRate | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE tax_rates SET jurisdiction_id = COALESCE($2, jurisdiction_id), name = COALESCE($3, name),
+           rate_bps = COALESCE($4, rate_bps), active = COALESCE($5, active)
+         WHERE id = $1 RETURNING ${TAX_RATE_COLS}`,
+        [id, patch.jurisdictionId ?? null, patch.name ?? null, patch.rateBps ?? null, patch.active ?? null]
+      );
+      return result.rows[0] ? toTaxRate(result.rows[0]) : null;
+    } catch (error) {
+      throw taxWriteError(error, 'update tax rate');
+    }
+  }
+
+  async deleteTaxRate(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_rates WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax rate:', error);
+      throw new DatabaseError('Failed to delete tax rate');
+    }
+  }
+
+  async listTaxClasses(): Promise<TaxClass[]> {
+    try {
+      const result = await this.pool.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c ORDER BY c.name`);
+      return result.rows.map(toTaxClass);
+    } catch (error) {
+      logger.error('Error listing tax classes:', error);
+      throw new DatabaseError('Failed to list tax classes');
+    }
+  }
+
+  async createTaxClass(input: TaxClassInput): Promise<TaxClass> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const created = await client.query('INSERT INTO tax_classes (name, kind) VALUES ($1, $2) RETURNING id', [input.name, input.kind]);
+      const id = created.rows[0].id as string;
+      await setTaxClassRates(client, id, input.rateIds);
+      const row = await client.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c WHERE c.id = $1`, [id]);
+      await client.query('COMMIT');
+      return toTaxClass(row.rows[0]);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw taxWriteError(error, 'create tax class');
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateTaxClass(id: string, patch: Partial<TaxClassInput>): Promise<TaxClass | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const updated = await client.query(
+        'UPDATE tax_classes SET name = COALESCE($2, name), kind = COALESCE($3, kind) WHERE id = $1 RETURNING id',
+        [id, patch.name ?? null, patch.kind ?? null]
+      );
+      if (!updated.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      if (patch.rateIds) await setTaxClassRates(client, id, patch.rateIds);
+      const row = await client.query(`SELECT ${TAX_CLASS_COLS} FROM tax_classes c WHERE c.id = $1`, [id]);
+      await client.query('COMMIT');
+      return toTaxClass(row.rows[0]);
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw taxWriteError(error, 'update tax class');
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteTaxClass(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM tax_classes WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting tax class:', error);
+      throw new DatabaseError('Failed to delete tax class');
+    }
+  }
+
+  // Modifiers
+  private async fetchModifierGroups(id?: string): Promise<ModifierGroup[]> {
+    try {
+      const groups = await this.pool.query(
+        `SELECT ${MODIFIER_GROUP_COLS} FROM modifier_groups WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR id = $1) ORDER BY name, id`,
+        [id ?? null]
+      );
+      const options = await this.pool.query(
+        `SELECT ${MODIFIER_OPTION_COLS} FROM modifier_options
+         WHERE deleted_at IS NULL AND group_id = ANY($1::uuid[]) ORDER BY sort_order, name, id`,
+        [groups.rows.map((g) => g.id)]
+      );
+      return buildModifierGroups(groups.rows, options.rows);
+    } catch (error) {
+      logger.error('Error reading modifier groups:', error);
+      throw new DatabaseError('Failed to read modifier groups');
+    }
+  }
+
+  async listModifierGroups(): Promise<ModifierGroup[]> {
+    return this.fetchModifierGroups();
+  }
+
+  async createModifierGroup(input: ModifierGroupInput): Promise<ModifierGroup> {
+    try {
+      const created = await this.pool.query(
+        `INSERT INTO modifier_groups (name, default_min_selections, default_max_selections, default_is_required)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [input.name, input.defaultMinSelections, input.defaultMaxSelections, input.defaultIsRequired]
+      );
+      return (await this.fetchModifierGroups(created.rows[0].id))[0];
+    } catch (error) {
+      logger.error('Error creating modifier group:', error);
+      throw new DatabaseError('Failed to create modifier group');
+    }
+  }
+
+  async updateModifierGroup(id: string, patch: Partial<ModifierGroupInput>): Promise<ModifierGroup | null> {
+    try {
+      const updated = await this.pool.query(
+        `UPDATE modifier_groups SET name = COALESCE($2, name),
+           default_min_selections = COALESCE($3, default_min_selections),
+           default_max_selections = CASE WHEN $4::boolean THEN $5::int ELSE default_max_selections END,
+           default_is_required = COALESCE($6, default_is_required)
+         WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+        [
+          id,
+          patch.name ?? null,
+          patch.defaultMinSelections ?? null,
+          patch.defaultMaxSelections !== undefined,
+          patch.defaultMaxSelections ?? null,
+          patch.defaultIsRequired ?? null,
+        ]
+      );
+      return updated.rows[0] ? (await this.fetchModifierGroups(id))[0] : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating modifier group:', error);
+      throw new DatabaseError('Failed to update modifier group');
+    }
+  }
+
+  async deleteModifierGroup(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE modifier_groups SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting modifier group:', error);
+      throw new DatabaseError('Failed to delete modifier group');
+    }
+  }
+
+  /** Null when the group does not exist (or was deleted). */
+  async createModifierOption(groupId: string, input: ModifierOptionInput): Promise<ModifierOption | null> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO modifier_options (group_id, name, price_delta_cents, sort_order, is_default, sold_out)
+         SELECT id, $2, $3, $4, $5, $6 FROM modifier_groups WHERE id = $1 AND deleted_at IS NULL
+         RETURNING ${MODIFIER_OPTION_COLS}`,
+        [groupId, input.name, toCents(input.priceDelta), input.sortOrder, input.isDefault, input.soldOut]
+      );
+      return result.rows[0] ? mapModifierOption(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error creating modifier option:', error);
+      throw new DatabaseError('Failed to create modifier option');
+    }
+  }
+
+  async updateModifierOption(id: string, patch: Partial<ModifierOptionInput>): Promise<ModifierOption | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE modifier_options SET name = COALESCE($2, name), price_delta_cents = COALESCE($3, price_delta_cents),
+           sort_order = COALESCE($4, sort_order), is_default = COALESCE($5, is_default), sold_out = COALESCE($6, sold_out)
+         WHERE id = $1 AND deleted_at IS NULL RETURNING ${MODIFIER_OPTION_COLS}`,
+        [
+          id,
+          patch.name ?? null,
+          patch.priceDelta === undefined ? null : toCents(patch.priceDelta),
+          patch.sortOrder ?? null,
+          patch.isDefault ?? null,
+          patch.soldOut ?? null,
+        ]
+      );
+      return result.rows[0] ? mapModifierOption(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating modifier option:', error);
+      throw new DatabaseError('Failed to update modifier option');
+    }
+  }
+
+  async deleteModifierOption(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE modifier_options SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting modifier option:', error);
+      throw new DatabaseError('Failed to delete modifier option');
+    }
+  }
+
+  /** The groups a product sells, with the binding's overrides applied and live options only. */
+  async listProductModifierGroups(productId: string): Promise<ProductModifierGroup[]> {
+    try {
+      const rows = await this.pool.query(
+        `SELECT g.id AS group_id, g.name, g.default_min_selections, g.default_max_selections, g.default_is_required,
+                b.sort_order, b.override_min, b.override_max, b.override_is_required
+         FROM product_modifier_groups b JOIN modifier_groups g ON g.id = b.group_id
+         WHERE b.product_id = $1 AND g.deleted_at IS NULL ORDER BY b.sort_order, g.name, g.id`,
+        [productId]
+      );
+      const options = await this.pool.query(
+        `SELECT ${MODIFIER_OPTION_COLS} FROM modifier_options
+         WHERE deleted_at IS NULL AND group_id = ANY($1::uuid[]) ORDER BY sort_order, name, id`,
+        [rows.rows.map((r) => r.group_id)]
+      );
+      return buildProductModifierGroups(rows.rows, options.rows);
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return [];
+      logger.error('Error listing product modifier groups:', error);
+      throw new DatabaseError('Failed to list product modifier groups');
+    }
+  }
+
+  /** Replaces the product's bindings. An unknown product or group is a 400. */
+  async setProductModifierGroups(productId: string, bindings: ProductModifierBinding[]): Promise<ProductModifierGroup[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM product_modifier_groups WHERE product_id = $1', [productId]);
+      for (const b of bindings) {
+        const inserted = await client.query(
+          `INSERT INTO product_modifier_groups (product_id, group_id, sort_order, override_min, override_max, override_is_required)
+           SELECT $1, id, $3, $4, $5, $6 FROM modifier_groups WHERE id = $2 AND deleted_at IS NULL`,
+          [productId, b.groupId, b.sortOrder, b.overrideMin, b.overrideMax, b.overrideIsRequired]
+        );
+        if (inserted.rowCount === 0) throw new ValidationError('Unknown modifier group');
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof ValidationError) throw error;
+      if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+        throw new ValidationError('Unknown product or modifier group');
+      }
+      logger.error('Error setting product modifier groups:', error);
+      throw new DatabaseError('Failed to set product modifier groups');
+    } finally {
+      client.release();
+    }
+    return this.listProductModifierGroups(productId);
+  }
+
+  async setProductSoldOut(productId: string, soldOut: boolean): Promise<boolean> {
+    try {
+      const result = await this.pool.query('UPDATE products SET sold_out = $2 WHERE id = $1', [productId, soldOut]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error setting product sold out:', error);
+      throw new DatabaseError('Failed to update product');
+    }
+  }
+
+  // Quick keys (favorites grid)
+  async listQuickKeys(registerId: string | null): Promise<QuickKey[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT id, register_id, product_id, position FROM quick_keys
+         WHERE register_id IS NOT DISTINCT FROM $1::uuid ORDER BY position`,
+        [registerId]
+      );
+      return result.rows.map(toQuickKey);
+    } catch (error) {
+      logger.error('Error listing quick keys:', error);
+      throw new DatabaseError('Failed to list quick keys');
+    }
+  }
+
+  /** Replaces one grid wholesale; array order becomes `position`. */
+  async replaceQuickKeys(registerId: string | null, productIds: string[]): Promise<QuickKey[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM quick_keys WHERE register_id IS NOT DISTINCT FROM $1::uuid', [registerId]);
+      await client.query(
+        `INSERT INTO quick_keys (register_id, product_id, position)
+         SELECT $1::uuid, t.product_id, t.ord - 1 FROM unnest($2::uuid[]) WITH ORDINALITY AS t(product_id, ord)`,
+        [registerId, productIds]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (isForeignKeyViolation(error) || isInvalidTextRepresentation(error)) {
+        throw new ValidationError('Unknown product or register');
+      }
+      logger.error('Error saving quick keys:', error);
+      throw new DatabaseError('Failed to save quick keys');
+    } finally {
+      client.release();
+    }
+    return this.listQuickKeys(registerId);
+  }
+
+  // Webhook subscriptions (admin)
+  async listWebhookSubscriptions(): Promise<WebhookSubscription[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT ${WEBHOOK_SUB_COLS} FROM webhook_subscriptions ORDER BY created_at DESC`
+      );
+      return result.rows.map(toWebhookSubscription);
+    } catch (error) {
+      logger.error('Error listing webhook subscriptions:', error);
+      throw new DatabaseError('Failed to list webhook subscriptions');
+    }
+  }
+
+  async createWebhookSubscription(
+    url: string,
+    secretEnc: string,
+    events: string[],
+    includeCustomerContact = true
+  ): Promise<WebhookSubscription> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO webhook_subscriptions (url, secret_enc, events, include_customer_contact)
+         VALUES ($1, $2, $3::jsonb, $4)
+         RETURNING ${WEBHOOK_SUB_COLS}`,
+        [url, secretEnc, JSON.stringify(events), includeCustomerContact]
+      );
+      return toWebhookSubscription(result.rows[0]);
+    } catch (error) {
+      logger.error('Error creating webhook subscription:', error);
+      throw new DatabaseError('Failed to create webhook subscription');
+    }
+  }
+
+  async updateWebhookSubscription(
+    id: string,
+    patch: { url?: string; events?: string[]; active?: boolean; includeCustomerContact?: boolean }
+  ): Promise<WebhookSubscription | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE webhook_subscriptions
+         SET url = COALESCE($2, url), events = COALESCE($3::jsonb, events), active = COALESCE($4, active),
+             include_customer_contact = COALESCE($5::boolean, include_customer_contact)
+         WHERE id = $1 RETURNING ${WEBHOOK_SUB_COLS}`,
+        [
+          id,
+          patch.url ?? null,
+          patch.events ? JSON.stringify(patch.events) : null,
+          patch.active ?? null,
+          patch.includeCustomerContact ?? null,
+        ]
+      );
+      return result.rows[0] ? toWebhookSubscription(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error updating webhook subscription:', error);
+      throw new DatabaseError('Failed to update webhook subscription');
+    }
+  }
+
+  async deleteWebhookSubscription(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query('DELETE FROM webhook_subscriptions WHERE id = $1', [id]);
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error deleting webhook subscription:', error);
+      throw new DatabaseError('Failed to delete webhook subscription');
+    }
+  }
+
+  /** The old secret keeps signing until `prevExpiresAt` (epoch ms). */
+  async rotateWebhookSecret(id: string, secretEnc: string, prevExpiresAt: number): Promise<WebhookSubscription | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE webhook_subscriptions
+         SET secret_prev_enc = secret_enc, secret_prev_expires_at = to_timestamp($3::double precision / 1000),
+             secret_enc = $2
+         WHERE id = $1 RETURNING ${WEBHOOK_SUB_COLS}`,
+        [id, secretEnc, prevExpiresAt]
+      );
+      return result.rows[0] ? toWebhookSubscription(result.rows[0]) : null;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return null;
+      logger.error('Error rotating webhook secret:', error);
+      throw new DatabaseError('Failed to rotate webhook secret');
+    }
+  }
+
+  async listWebhookDeliveries(status: string | undefined, limit: number): Promise<WebhookDeliveryRow[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT d.id, d.event_id, e.event_type, d.subscription_id, d.status, d.attempts, d.next_attempt_at,
+                d.last_status_code, d.last_error, d.created_at
+         FROM webhook_deliveries d JOIN outbox_events e ON e.id = d.event_id
+         WHERE ($1::text IS NULL OR d.status = $1)
+         ORDER BY d.created_at DESC LIMIT $2`,
+        [status ?? null, limit]
+      );
+      return result.rows.map((r) => ({
+        id: r.id,
+        eventId: r.event_id,
+        eventType: r.event_type,
+        subscriptionId: r.subscription_id,
+        status: r.status,
+        attempts: r.attempts,
+        nextAttemptAt: new Date(r.next_attempt_at).getTime(),
+        lastStatusCode: r.last_status_code,
+        lastError: r.last_error,
+        createdAt: new Date(r.created_at).getTime(),
+      }));
+    } catch (error) {
+      logger.error('Error listing webhook deliveries:', error);
+      throw new DatabaseError('Failed to list webhook deliveries');
+    }
+  }
+
+  async redeliverWebhook(id: string): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE webhook_deliveries SET status = 'pending', attempts = 0, next_attempt_at = NOW(), last_error = NULL
+         WHERE id = $1`,
+        [id]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      if (isInvalidTextRepresentation(error)) return false;
+      logger.error('Error redelivering webhook:', error);
+      throw new DatabaseError('Failed to redeliver webhook');
+    }
+  }
+
   // Order Operations
+  /**
+   * Payments, and any store credit or gift card they spend, on the caller's client so a failure rolls
+   * the sale back with them: redeeming a credit in a separate step could burn it for a sale that never
+   * happened. Shared by createOrder and payPickupOrder.
+   */
+  private async applyPaymentsTx(
+    client: PoolClient,
+    orderId: string,
+    inputs: unknown,
+    ctx: { registerId?: unknown; giftCardActorId?: unknown }
+  ): Promise<{ payments: DbRow[]; giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> }> {
+    const payments = [];
+    const giftCardsRedeemed: Array<{ id: string; last4: string; balanceCents: number }> = [];
+    if (Array.isArray(inputs)) {
+      for (const payment of inputs as Array<Record<string, unknown>>) {
+        if (payment.method === 'store_credit') {
+          const redeemed = await client.query(
+            `UPDATE store_credits
+             SET remaining_amount_cents = remaining_amount_cents - $2,
+                 status = CASE WHEN remaining_amount_cents - $2 <= 0 THEN 'used' ELSE status END,
+                 used_at = CASE WHEN remaining_amount_cents - $2 <= 0 THEN NOW() ELSE used_at END,
+                 used_order_id = $3
+             WHERE UPPER(code) = UPPER($1)
+               AND status = 'active'
+               AND remaining_amount_cents >= $2
+               AND (expires_at IS NULL OR expires_at > NOW())
+             RETURNING id`,
+            [payment.reference, toCents(Number(payment.amount)), orderId]
+          );
+
+          if (redeemed.rowCount === 0) {
+            throw new ValidationError(
+              'That store credit is not available for the amount requested'
+            );
+          }
+        }
+
+        if (payment.method === 'membership_credit') {
+          // `reference` is the subscription id, bound by the route from the order's customer.
+          await this.spendMembershipCreditTx(client, {
+            subscriptionId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId,
+          });
+        }
+
+        if (payment.method === 'gift_card') {
+          // Row-locks the card (FOR UPDATE) and re-reads its balance on this transaction's client, so
+          // concurrent checkouts queue and cannot overdraw; a shortfall rolls the whole sale back.
+          // `reference` is the card id.
+          const card = await this.redeemGiftCardTx(client, {
+            cardId: String(payment.reference),
+            amountCents: toCents(Number(payment.amount)),
+            orderId: orderId,
+            actorId: (ctx.giftCardActorId as string | null | undefined) ?? null,
+            nowMs: Date.now(),
+          });
+          giftCardsRedeemed.push({ id: card.id, last4: card.last4, balanceCents: card.balanceCents });
+        }
+
+        const inserted = await client.query(
+          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id, tender_type_id, tender_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING *`,
+          [
+            orderId,
+            payment.method,
+            toCents(Number(payment.amount)),
+            payment.reference ?? null,
+            ctx.registerId ?? null,
+            payment.tenderTypeId ?? null,
+            payment.tenderName ?? null,
+          ]
+        );
+        payments.push(mapPaymentRow(inserted.rows[0]));
+      }
+    }
+    return { payments, giftCardsRedeemed };
+  }
+
   async createOrder(order: Record<string, unknown>): Promise<Record<string, unknown>> {
     const client = await this.pool.connect();
     
     try {
       await client.query('BEGIN');
 
+      // Row-level security hides another org's campaign here, where a foreign key would not.
+      const campaign = order.campaignId ? await this.campaignTag(client, String(order.campaignId)) : null;
+
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal, discount_total, tax_total, total, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered, change_given, register_id, cashier_user_id, drawer_session_id, override_by_user_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents, campaign_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
          RETURNING *`,
         [
-          order.subtotal,
-          order.discountTotal || 0,
-          order.taxTotal || 0,
-          order.total,
+          toCents(Number(order.subtotal)),
+          toCents(Number(order.discountTotal || 0)),
+          toCents(Number(order.taxTotal || 0)),
+          toCents(Number(order.total)),
           order.paymentMethod,
           order.customerEmail,
           order.customerPhone,
@@ -862,12 +2059,29 @@ export class PostgresAdapter {
           order.cardReceipt === undefined || order.cardReceipt === null
             ? null
             : JSON.stringify(order.cardReceipt),
-          order.amountTendered ?? null,
-          order.changeGiven ?? null,
+          toCentsOrNull(order.amountTendered),
+          toCentsOrNull(order.changeGiven),
           order.registerId ?? null,
           order.cashierUserId ?? null,
           order.drawerSessionId ?? null,
           order.overrideByUserId ?? null,
+          toCents(Number(order.tip || 0)),
+          order.taxExemptCertificate ?? null,
+          order.taxExemptReason ?? null,
+          Number(order.giftCardSoldCents || 0),
+          order.externalSource ?? null,
+          order.externalId ?? null,
+          order.customerName ?? null,
+          order.fulfillmentStatus ?? null,
+          order.pickupCode ?? null,
+          order.paid !== false,
+          order.externalPaidCents ?? null,
+          order.priceMismatch === true,
+          order.idempotencyKey ?? null,
+          order.offlineCreatedAt ?? null,
+          order.offlinePriceDiffCents ?? null,
+          Number(order.donationCents || 0),
+          order.campaignId ?? null,
         ]
       );
 
@@ -879,8 +2093,8 @@ export class PostgresAdapter {
         for (const item of order.items) {
           const itemResult = await client.query(
             `INSERT INTO order_items 
-             (order_id, product_id, variant_id, name_snapshot, size, color, quantity, unit_price, line_discount, line_total, notes)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             (order_id, product_id, variant_id, name_snapshot, size, color, quantity, unit_price_cents, line_discount_cents, line_total_cents, notes, tax_cents, tax_detail)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
              RETURNING *`,
             [
               newOrder.id,
@@ -890,13 +2104,24 @@ export class PostgresAdapter {
               item.size,
               item.color,
               item.quantity,
-              item.unitPrice,
-              item.lineDiscount || 0,
-              item.lineTotal,
+              toCents(Number(item.unitPrice)),
+              toCents(Number(item.lineDiscount || 0)),
+              toCents(Number(item.lineTotal)),
               item.notes,
+              item.taxCents === undefined ? null : item.taxCents,
+              item.taxDetail === undefined ? null : JSON.stringify(item.taxDetail),
             ]
           );
-          items.push(itemResult.rows[0]);
+          const itemModifiers: OrderItemModifier[] = [];
+          for (const m of (item.modifiers as OrderItemModifier[] | undefined) ?? []) {
+            await client.query(
+              `INSERT INTO order_item_modifiers (order_item_id, option_id, name, price_delta_cents)
+               VALUES ($1, $2, $3, $4)`,
+              [itemResult.rows[0].id, m.optionId, m.name, toCents(m.priceDelta)]
+            );
+            itemModifiers.push(m);
+          }
+          items.push({ ...itemResult.rows[0], modifiers: itemModifiers });
 
           // Decrement stock, conditionally.
           //
@@ -909,7 +2134,7 @@ export class PostgresAdapter {
           // The previous `GREATEST(0, stock - $1)` did the opposite - it clamped
           // at zero and reported success, so an oversold item silently sat at 0
           // stock while both sales were recorded.
-          if (item.variantId) {
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID && item.productId !== DONATION_LINE_ID) {
             const stockResult = await client.query(
               `UPDATE product_variants 
                SET stock = stock - $1
@@ -926,71 +2151,253 @@ export class PostgresAdapter {
         }
       }
 
-      // Payments, and any store credit they spend, inside the same transaction as
-      // the order and its stock movements. Redeeming a credit in a separate step
-      // would mean a failure between the two either burns a credit for a sale
-      // that never happened, or records a sale paid with a credit still worth
-      // its full value.
-      const payments = [];
-      if (Array.isArray(order.payments)) {
-        for (const payment of order.payments as Array<Record<string, unknown>>) {
-          if (payment.method === 'store_credit') {
-            const redeemed = await client.query(
-              `UPDATE store_credits
-               SET remaining_amount = remaining_amount - $2,
-                   status = CASE WHEN remaining_amount - $2 <= 0 THEN 'used' ELSE status END,
-                   used_at = CASE WHEN remaining_amount - $2 <= 0 THEN NOW() ELSE used_at END,
-                   used_order_id = $3
-               WHERE UPPER(code) = UPPER($1)
-                 AND status = 'active'
-                 AND remaining_amount >= $2
-                 AND (expires_at IS NULL OR expires_at > NOW())
-               RETURNING id`,
-              [payment.reference, payment.amount, newOrder.id]
-            );
-
-            if (redeemed.rowCount === 0) {
-              throw new ValidationError(
-                'That store credit is not available for the amount requested'
-              );
-            }
-          }
-
-          const inserted = await client.query(
-            `INSERT INTO payments (order_id, method, amount, reference, register_id)
-             VALUES ($1, $2, $3, $4, $5)
-             RETURNING *`,
-            [
-              newOrder.id,
-              payment.method,
-              payment.amount,
-              payment.reference ?? null,
-              order.registerId ?? null,
-            ]
-          );
-          payments.push(mapPaymentRow(inserted.rows[0]));
-        }
+      // The per-rate tax breakdown rides in the same transaction as the order it explains.
+      for (const t of (order.taxLines as OrderTaxLineInput[] | undefined) ?? []) {
+        await client.query(
+          `INSERT INTO order_tax_lines (order_id, rate_id, name, rate_bps, taxable_cents, tax_cents)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [newOrder.id, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents]
+        );
       }
+
+      // Payments and any credit they spend share the order's transaction (see applyPaymentsTx).
+      const { payments, giftCardsRedeemed } = await this.applyPaymentsTx(client, newOrder.id, order.payments, {
+        registerId: order.registerId,
+        giftCardActorId: order.giftCardActorId,
+      });
+
+      // Points spent on this sale are debited here, on the order's own client: a balance another register
+      // already spent makes this throw and the whole sale rolls back, so a discount is never given without a debit.
+      const redemption = order.loyaltyRedemption as { customerId: string; points: number; discountCents: number } | undefined;
+      if (redemption) {
+        await applyLoyaltyPointsOnClient(client, {
+          customerId: redemption.customerId,
+          type: 'redeem',
+          points: -redemption.points,
+          orderId: newOrder.id,
+          description: 'Redeemed at checkout',
+          orderTotalCents: toCents(Number(order.total ?? 0)),
+          discountCents: redemption.discountCents,
+          actorId: (order.loyaltyActorId as string | null | undefined) ?? null,
+        });
+      }
+
+      // Free membership items are counted in the order's transaction, under the usage row lock.
+      const membershipUse = (order.membershipUse as BenefitUse[] | undefined) ?? [];
+      for (const use of membershipUse) {
+        await this.recordBenefitUseTx(client, use);
+      }
+      // Kept on the order so a return knows which units were free.
+      if (membershipUse.length > 0) {
+        await client.query('UPDATE orders SET membership_use = $1::jsonb WHERE id = $2', [JSON.stringify(membershipUse), newOrder.id]);
+      }
+
+      // Cards sold in this order are issued in the same transaction, so a paid sale always has its card.
+      const giftCardsIssued = [];
+      for (const sale of (order.giftCardsToIssue as NewGiftCard[] | undefined) ?? []) {
+        const card = await this.issueGiftCardTx(client, { ...sale, orderId: newOrder.id });
+        giftCardsIssued.push({ id: card.id, last4: card.last4, amountCents: sale.amountCents, expiresAt: card.expiresAt });
+      }
+
+      const created = {
+        ...mapOrderRow(newOrder),
+        items: items.map((row) => ({ ...mapOrderItemRow(row), modifiers: row.modifiers })),
+        payments,
+        giftCardsRedeemed,
+        giftCardsIssued,
+        campaign,
+      };
+      await insertOutboxEvent(client, 'order.created', withOrderCreatedData(created));
 
       await client.query('COMMIT');
 
-      return {
-        ...mapOrderRow(newOrder),
-        items: items.map(mapOrderItemRow),
-        payments,
-      };
+      return created;
     } catch (error) {
       await client.query('ROLLBACK');
 
-      // A stock conflict is the caller's problem, not the server's: let it
-      // through as the 400 it is, rather than flattening it into a generic
+      // A stock or gift card conflict is the caller's problem, not the server's: let it
+      // through as the 4xx it is, rather than flattening it into a generic
       // "Failed to create order" 500 that tells the cashier nothing.
-      if (error instanceof ValidationError) throw error;
+      if (isDuplicateExternalOrder(error)) {
+        throw new ConflictError('That external order was already received', DUPLICATE_EXTERNAL_ORDER);
+      }
+      if (isDuplicateIdempotencyKey(error)) {
+        throw new ConflictError('That sale was already received', DUPLICATE_IDEMPOTENCY_KEY);
+      }
+      if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
     } finally {
       client.release();
+    }
+  }
+
+  /** The order a till already created under this idempotency key, or null (the unique index makes it at most one). */
+  async getOrderByIdempotencyKey(orgId: string, key: string): Promise<Record<string, unknown> | null> {
+    try {
+      const result = await this.pool.query(
+        'SELECT id FROM orders WHERE org_id = $1::uuid AND idempotency_key = $2::text',
+        [orgId, key]
+      );
+      return result.rows[0] ? await this.getOrderById(result.rows[0].id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by idempotency key:', error);
+      throw new DatabaseError('Failed to get order by idempotency key');
+    }
+  }
+
+  /** The order an inbound sender already created under this id, or null (the unique index makes it at most one). */
+  async getOrderByExternalId(orgId: string, source: string, externalId: string): Promise<Record<string, unknown> | null> {
+    try {
+      const result = await this.pool.query(
+        'SELECT id FROM orders WHERE org_id = $1 AND external_source = $2 AND external_id = $3',
+        [orgId, source, externalId]
+      );
+      return result.rows[0] ? await this.getOrderById(result.rows[0].id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by external id:', error);
+      throw new DatabaseError('Failed to get order by external id');
+    }
+  }
+
+  /** Ids of pickup orders in these states (newest first), narrowed to a search when one is given. The caller loads each. */
+  async findPickupOrderIds(statuses: string[], search: PickupSearch | null, limit: number): Promise<string[]> {
+    try {
+      const match = search
+        ? "AND (pickup_code = $2::text OR LOWER(customer_name) LIKE $3::text ESCAPE '\\' OR customer_phone LIKE $4::text ESCAPE '\\')"
+        : '';
+      const args = search ? [search.code, search.namePattern, search.phonePattern] : [];
+      const result = await this.pool.query(
+        `SELECT id FROM orders WHERE fulfillment_status = ANY($1::text[]) ${match} ORDER BY created_at DESC LIMIT $${args.length + 2}`,
+        [statuses, ...args, limit]
+      );
+      return result.rows.map((r) => r.id);
+    } catch (error) {
+      logger.error('Error finding pickup orders:', error);
+      throw new DatabaseError('Failed to find pickup orders');
+    }
+  }
+
+  /** Moves an order between fulfillment states and queues `order.status_changed` in the same transaction; refuses if it is no longer in `from`. */
+  async transitionFulfillment(id: string, from: string, to: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const moved = await client.query(
+        'UPDATE orders SET fulfillment_status = $2 WHERE id = $1::uuid AND fulfillment_status = $3 RETURNING *',
+        [id, to, from]
+      );
+      if (moved.rowCount === 0) throw new ConflictError('This order was changed by someone else; reload and try again');
+      await insertOutboxEvent(client, 'order.status_changed', statusChangedPayload(moved.rows[0], from, to));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error changing fulfillment status:', error);
+      throw new DatabaseError('Failed to change fulfillment status');
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Takes the one cancel claim on a not-yet-handed-over order; false when another request holds a fresh claim or the order is not cancellable. */
+  async claimPickupCancel(id: string, now: number): Promise<boolean> {
+    try {
+      const claimed = await this.pool.query(
+        `UPDATE orders SET cancel_claimed_at = $2
+         WHERE id = $1::uuid AND fulfillment_status = ANY($3::text[]) AND (cancel_claimed_at IS NULL OR cancel_claimed_at < $4)`,
+        [id, now, [...CANCELLABLE_STATUSES], now - CANCEL_CLAIM_STALE_MS]
+      );
+      return claimed.rowCount === 1;
+    } catch (error) {
+      logger.error('Error claiming pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    }
+  }
+
+  /** Gives the claim back after a refund failed, so the cancel can be retried straight away. */
+  async releasePickupCancel(id: string): Promise<void> {
+    try {
+      await this.pool.query("UPDATE orders SET cancel_claimed_at = NULL WHERE id = $1::uuid AND fulfillment_status != 'CANCELED'", [id]);
+    } catch (error) {
+      logger.error('Error releasing pickup cancel:', error);
+      throw new DatabaseError('Failed to release the cancel claim');
+    }
+  }
+
+  /** Under the claim: marks the order CANCELED, puts its stock back and queues order.status_changed saying who refunds, atomically. */
+  async completePickupCancel(id: string, refund: CancelRefund): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const locked = await client.query('SELECT * FROM orders WHERE id = $1::uuid AND cancel_claimed_at IS NOT NULL FOR UPDATE', [id]);
+      const before = locked.rows[0];
+      const from = String(before?.fulfillment_status);
+      if (!before || !(CANCELLABLE_STATUSES as readonly string[]).includes(from)) {
+        throw new ConflictError('This order can no longer be cancelled');
+      }
+      await client.query("UPDATE orders SET fulfillment_status = 'CANCELED' WHERE id = $1::uuid", [id]);
+      await client.query(
+        `UPDATE product_variants v SET stock = v.stock + i.quantity
+         FROM order_items i WHERE i.order_id = $1::uuid AND i.variant_id = v.id AND i.product_id IS DISTINCT FROM $2::uuid`,
+        [id, GIFT_CARD_LINE_ID]
+      );
+      await insertOutboxEvent(client, 'order.status_changed', statusChangedPayload(before, from, 'CANCELED', { refund }));
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error completing pickup cancel:', error);
+      throw new DatabaseError('Failed to cancel the order');
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Records tender against an unpaid inbound order and marks it paid, atomically; refuses an order that is already paid. */
+  async payPickupOrder(id: string, input: PickupPaymentInput): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const marked = await client.query(
+        `UPDATE orders SET paid = TRUE, payment_method = $2, amount_tendered_cents = $3, change_given_cents = $4,
+                register_id = $5::uuid, cashier_user_id = $6::uuid, drawer_session_id = $7::uuid
+         WHERE id = $1::uuid AND paid = FALSE AND fulfillment_status IS NOT NULL AND cancel_claimed_at IS NULL`,
+        [
+          id,
+          input.paymentMethod,
+          toCentsOrNull(input.amountTendered),
+          toCentsOrNull(input.changeGiven),
+          input.registerId,
+          input.cashierUserId ?? null,
+          input.drawerSessionId,
+        ]
+      );
+      if (marked.rowCount === 0) throw new ConflictError('This order is already paid');
+      await this.applyPaymentsTx(client, id, input.payments, { registerId: input.registerId, giftCardActorId: input.giftCardActorId });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      if (error instanceof AppError) throw error;
+      logger.error('Error paying pickup order:', error);
+      throw new DatabaseError('Failed to record payment');
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Enabled variants with this exact SKU; two or more means the SKU is ambiguous and the caller must refuse it. */
+  async findVariantsBySku(sku: string): Promise<Array<{ productId: string; variantId: string }>> {
+    try {
+      const result = await this.pool.query(
+        'SELECT id, product_id FROM product_variants WHERE sku = $1 AND enabled IS NOT FALSE LIMIT 2',
+        [sku]
+      );
+      return result.rows.map((r) => ({ productId: r.product_id, variantId: r.id }));
+    } catch (error) {
+      logger.error('Error trying to find variants by sku:', error);
+      throw new DatabaseError('Failed to find variants by sku');
     }
   }
 
@@ -1064,10 +2471,24 @@ export class PostgresAdapter {
         [id]
       );
 
+      const taxLinesResult = await this.pool.query(
+        'SELECT * FROM order_tax_lines WHERE order_id = $1 AND return_id IS NULL ORDER BY name, rate_bps',
+        [id]
+      );
+
+      const modifiersResult = await this.pool.query(
+        'SELECT * FROM order_item_modifiers WHERE order_item_id = ANY($1::uuid[]) ORDER BY name, id',
+        [itemsResult.rows.map((item) => item.id)]
+      );
+
       return {
         ...mapOrderRow(order),
-        items: itemsResult.rows.map(mapOrderItemRow),
+        items: itemsResult.rows.map((item) => ({
+          ...mapOrderItemRow(item),
+          modifiers: modifiersResult.rows.filter((m) => m.order_item_id === item.id).map(mapOrderItemModifierRow),
+        })),
         payments: paymentsResult.rows.map(mapPaymentRow),
+        taxLines: taxLinesResult.rows.map(mapOrderTaxLineRow),
       };
     } catch (error) {
       logger.error('Error getting order by ID:', error);
@@ -1093,6 +2514,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         createdAt: new Date(c.created_at).getTime(),
         updatedAt: new Date(c.updated_at).getTime(),
       }));
@@ -1105,8 +2527,8 @@ export class PostgresAdapter {
   async createCustomer(customer: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
       const result = await this.pool.query(
-        `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        `INSERT INTO customers (name, org, email, phone, address, city, state, zip, country, notes, tax_exempt_certificate)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *`,
         [
           customer.name,
@@ -1119,6 +2541,7 @@ export class PostgresAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
         ]
       );
 
@@ -1135,6 +2558,7 @@ export class PostgresAdapter {
         zip: created.zip,
         country: created.country,
         notes: created.notes,
+        taxExemptCertificate: created.tax_exempt_certificate ?? null,
         createdAt: new Date(created.created_at).getTime(),
         updatedAt: new Date(created.updated_at).getTime(),
       };
@@ -1168,6 +2592,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: new Date(c.created_at).getTime(),
@@ -1193,8 +2618,9 @@ export class PostgresAdapter {
            zip = COALESCE($8, zip),
            country = COALESCE($9, country),
            notes = COALESCE($10, notes),
+           tax_exempt_certificate = COALESCE($11, tax_exempt_certificate),
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $11
+         WHERE id = $12
          RETURNING *`,
         [
           customer.name,
@@ -1207,6 +2633,7 @@ export class PostgresAdapter {
           customer.zip,
           customer.country,
           customer.notes,
+          customer.taxExemptCertificate ?? null,
           id,
         ]
       );
@@ -1228,6 +2655,7 @@ export class PostgresAdapter {
         zip: c.zip,
         country: c.country,
         notes: c.notes,
+        taxExemptCertificate: c.tax_exempt_certificate ?? null,
         tags: [],
         lifetimeValue: 0,
         createdAt: new Date(c.created_at).getTime(),
@@ -1305,16 +2733,16 @@ export class PostgresAdapter {
 
         await client.query(
           `INSERT INTO archived_quotes
-           (id, customer_id, status, items, subtotal, tax, total, notes, valid_until, created_at)
+           (id, customer_id, status, items, subtotal_cents, tax_cents, total_cents, notes, valid_until, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [
             quote.id,
             quote.customer_id,
             quote.status,
             JSON.stringify(itemsResult.rows),
-            quote.subtotal,
-            quote.tax_total,
-            quote.total,
+            quote.subtotal_cents,
+            quote.tax_total_cents,
+            quote.total_cents,
             quote.notes,
             quote.expires_at,
             quote.created_at,
@@ -1338,6 +2766,16 @@ export class PostgresAdapter {
 
       await client.query('DELETE FROM quote_items WHERE quote_id IN (SELECT id FROM quotes WHERE customer_id = $1)', [id]);
       await client.query('DELETE FROM quotes WHERE customer_id = $1', [id]);
+      // Returns, store credit and discount usage are ledger rows like orders: keep them, unlinked.
+      // Loyalty accounts belong to the person and have no archive table, so they go with them.
+      await client.query('UPDATE returns SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query('UPDATE store_credits SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query('UPDATE discount_usage SET customer_id = NULL WHERE customer_id = $1', [id]);
+      await client.query(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = $1)',
+        [id]
+      );
+      await client.query('DELETE FROM customer_loyalty WHERE customer_id = $1', [id]);
       await client.query('DELETE FROM customers WHERE id = $1', [id]);
 
       await client.query('COMMIT');
@@ -1416,8 +2854,16 @@ export class PostgresAdapter {
       if (customerEmail) {
         await client.query('DELETE FROM orders WHERE customer_email = $1', [customerEmail]);
       }
-      
-      // 6. Finally delete the customer
+
+      // 6. Discount usage and loyalty accounts linked to the customer directly, not through an order
+      await client.query('DELETE FROM discount_usage WHERE customer_id = $1', [id]);
+      await client.query(
+        'DELETE FROM loyalty_transactions WHERE customer_loyalty_id IN (SELECT id FROM customer_loyalty WHERE customer_id = $1)',
+        [id]
+      );
+      await client.query('DELETE FROM customer_loyalty WHERE customer_id = $1', [id]);
+
+      // 7. Finally delete the customer
       await client.query('DELETE FROM customers WHERE id = $1', [id]);
 
       await client.query('COMMIT');
@@ -1437,6 +2883,1431 @@ export class PostgresAdapter {
     logger.info('PostgreSQL connection pool closed');
   }
 
+  // ===== Gift cards =====
+  // The balance is always the ledger sum. Every write locks the card row (FOR UPDATE) and only then
+  // reads the sum, so two concurrent redemptions queue on the lock and the second sees the first's row.
+
+  private async inTransaction<T>(what: string, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error instanceof AppError) throw error;
+      logger.error(`Error in ${what}:`, error);
+      throw new DatabaseError(`Failed to ${what}`);
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Outstanding liability at `range.to` (every ledger row up to then) and per-kind movement in the range. */
+  async getGiftCardLiability(range: ReportRange): Promise<GiftCardLiabilityCents> {
+    try {
+      const outstanding = await this.pool.query(
+        'SELECT COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger WHERE created_at <= to_timestamp($1 / 1000.0)',
+        [range.to]
+      );
+      const rows = await this.pool.query(
+        `SELECT kind, COALESCE(SUM(amount_cents), 0) AS total FROM gift_card_ledger
+         WHERE created_at >= to_timestamp($1 / 1000.0) AND created_at <= to_timestamp($2 / 1000.0)
+         GROUP BY kind`,
+        [range.from, range.to]
+      );
+      return liabilityFromSums(
+        Number(outstanding.rows[0].total),
+        Object.fromEntries(rows.rows.map((r) => [String(r.kind), Number(r.total)]))
+      );
+    } catch (error) {
+      logger.error('Error getting gift card liability:', error);
+      throw new DatabaseError('Failed to get gift card liability');
+    }
+  }
+
+  async listGiftCards(limit: number, offset: number): Promise<{ cards: GiftCard[]; total: number }> {
+    try {
+      const rows = await this.pool.query(`${GIFT_CARD_SELECT} ORDER BY c.created_at DESC, c.id LIMIT $1 OFFSET $2`, [limit, offset]);
+      const total = await this.pool.query('SELECT COUNT(*) AS n FROM gift_cards');
+      return { cards: rows.rows.map(toGiftCard), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing gift cards:', error);
+      throw new DatabaseError('Failed to list gift cards');
+    }
+  }
+
+  // ---- Loyalty (T-26). Rules live in loyaltyLedger.ts so both adapters agree. ----
+
+  async getLoyaltyProgram(): Promise<LoyaltyProgram | null> {
+    try {
+      const r = await this.pool.query(`${LOYALTY_PROGRAM_SELECT} WHERE is_active ORDER BY created_at LIMIT 1`);
+      return r.rows[0] ? toLoyaltyProgram(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading loyalty program:', error);
+      throw new DatabaseError('Failed to read loyalty program');
+    }
+  }
+
+  /** One program per store: updates the active one, or creates it. */
+  async saveLoyaltyProgram(input: LoyaltyProgramInput): Promise<LoyaltyProgram> {
+    return this.inTransaction('save loyalty program', async (client) => {
+      const values = [input.name, input.description ?? null, input.pointsPerDollar, input.pointsRedemptionRate, input.minPointsRedemption, JSON.stringify(input.tiers)];
+      const existing = await client.query('SELECT id FROM loyalty_programs WHERE is_active ORDER BY created_at LIMIT 1 FOR UPDATE');
+      const returning = 'RETURNING id, name, description, points_per_dollar, points_redemption_rate, min_points_redemption, tiers, is_active';
+      const r = existing.rows[0]
+        ? await client.query(
+            `UPDATE loyalty_programs SET name = $1, description = $2, points_per_dollar = $3, points_redemption_rate = $4,
+               min_points_redemption = $5, tiers = $6::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $7 ${returning}`,
+            [...values, existing.rows[0].id]
+          )
+        : await client.query(
+            `INSERT INTO loyalty_programs (name, description, points_per_dollar, points_redemption_rate, min_points_redemption, tiers)
+             VALUES ($1, $2, $3, $4, $5, $6::jsonb) ${returning}`,
+            values
+          );
+      return toLoyaltyProgram(r.rows[0]);
+    });
+  }
+
+  async getLoyaltyAccount(customerId: string): Promise<LoyaltyAccount | null> {
+    try {
+      const r = await this.pool.query(
+        `SELECT cl.customer_id, cl.program_id, cl.current_points, cl.lifetime_points, cl.current_tier,
+                EXTRACT(EPOCH FROM cl.last_earn_at) * 1000 AS last_earn_ms
+           FROM customer_loyalty cl JOIN loyalty_programs p ON p.id = cl.program_id
+          WHERE cl.customer_id = $1 AND p.is_active ORDER BY p.created_at LIMIT 1`,
+        [customerId]
+      );
+      return r.rows[0] ? toLoyaltyAccount(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading loyalty account:', error);
+      throw new DatabaseError('Failed to read loyalty account');
+    }
+  }
+
+  /** Posts one signed change atomically; the account row is locked so a balance can never go negative. */
+  async applyLoyaltyPoints(change: LoyaltyPointsChange): Promise<LoyaltyBalance> {
+    return this.inTransaction('apply loyalty points', (client) => applyLoyaltyPointsOnClient(client, change));
+  }
+
+  async getLoyaltyOrderTransactions(orderId: string): Promise<LoyaltyOrderTxn[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT cl.customer_id, t.transaction_type, t.points, t.description
+           FROM loyalty_transactions t JOIN customer_loyalty cl ON cl.id = t.customer_loyalty_id
+          WHERE t.order_id = $1 ORDER BY t.created_at`,
+        [orderId]
+      );
+      return r.rows.map(toLoyaltyOrderTxn);
+    } catch (error) {
+      logger.error('Error reading loyalty transactions:', error);
+      throw new DatabaseError('Failed to read loyalty transactions');
+    }
+  }
+
+  /** Accounts holding points whose last earn (or creation) is before `cutoffMs`. */
+  async listIdleLoyaltyAccounts(cutoffMs: number): Promise<Array<{ customerId: string; points: number }>> {
+    try {
+      const r = await this.pool.query(
+        `SELECT customer_id, current_points FROM customer_loyalty
+          WHERE current_points > 0 AND COALESCE(last_earn_at, created_at) < $1`,
+        [new Date(cutoffMs)]
+      );
+      return r.rows.map((row) => ({ customerId: row.customer_id, points: Number(row.current_points) }));
+    } catch (error) {
+      logger.error('Error listing idle loyalty accounts:', error);
+      throw new DatabaseError('Failed to list idle loyalty accounts');
+    }
+  }
+
+  async getExternalLoyaltyId(customerId: string): Promise<string | null> {
+    try {
+      const r = await this.pool.query('SELECT external_loyalty_id FROM customers WHERE id = $1', [customerId]);
+      return r.rows[0]?.external_loyalty_id ?? null;
+    } catch (error) {
+      logger.error('Error reading external loyalty id:', error);
+      throw new DatabaseError('Failed to read external loyalty id');
+    }
+  }
+
+  async setExternalLoyaltyId(customerId: string, externalId: string | null): Promise<boolean> {
+    try {
+      const r = await this.pool.query('UPDATE customers SET external_loyalty_id = $1 WHERE id = $2', [externalId, customerId]);
+      return (r.rowCount ?? 0) > 0;
+    } catch (error) {
+      logger.error('Error saving external loyalty id:', error);
+      throw new DatabaseError('Failed to save external loyalty id');
+    }
+  }
+
+  async getGiftCardHistory(id: string): Promise<GiftCardLedgerEntry[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT id, kind, amount_cents, order_id, created_at FROM gift_card_ledger
+         WHERE gift_card_id = $1 ORDER BY created_at DESC, id`,
+        [id]
+      );
+      return r.rows.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        amountCents: Number(row.amount_cents),
+        orderId: row.order_id ?? null,
+        createdAt: new Date(row.created_at).getTime(),
+      }));
+    } catch (error) {
+      logger.error('Error reading gift card history:', error);
+      throw new DatabaseError('Failed to read gift card history');
+    }
+  }
+
+  async getGiftCard(id: string): Promise<GiftCard | null> {
+    try {
+      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.id = $1`, [id]);
+      return r.rows[0] ? toGiftCard(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading gift card:', error);
+      throw new DatabaseError('Failed to read gift card');
+    }
+  }
+
+  async findGiftCardByHash(codeHash: string): Promise<GiftCard | null> {
+    try {
+      const r = await this.pool.query(`${GIFT_CARD_SELECT} WHERE c.code_hash = $1 AND c.org_id = current_setting('app.org_id')::uuid`, [codeHash]);
+      return r.rows[0] ? toGiftCard(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error finding gift card:', error);
+      throw new DatabaseError('Failed to find gift card');
+    }
+  }
+
+  /** Issue on the caller's client (createOrder, for a card sold in a sale). */
+  async issueGiftCardTx(client: PoolClient, input: NewGiftCard): Promise<GiftCard> {
+    assertPositiveCents(input.amountCents);
+    const ins = await client.query(
+      'INSERT INTO gift_cards (code_hash, last4, expires_at) VALUES ($1, $2, $3) RETURNING id',
+      [input.codeHash, input.last4, input.expiresAt === null ? null : new Date(input.expiresAt)]
+    );
+    const id = ins.rows[0].id as string;
+    await insertGiftCardLedger(client, id, 'issue', input.amountCents, input.orderId ?? null, input.actorId);
+    const card = await readGiftCard(client, id);
+    await insertOutboxEvent(
+      client,
+      'gift_card.issued',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId ?? null })
+    );
+    return card;
+  }
+
+  async createGiftCard(input: NewGiftCard): Promise<GiftCard> {
+    return this.inTransaction('issue gift card', (client) => this.issueGiftCardTx(client, input));
+  }
+
+  /**
+   * Puts a refund back on the gift cards the sale was paid with (an `adjust` row each), never more
+   * than each paid net of what was already put back. Refuses a card that is void or expired.
+   */
+  async refundToGiftCards(
+    orderId: string,
+    amountCents: number,
+    actorId: string | null,
+    nowMs: number
+  ): Promise<Array<{ cardId: string; last4: string; amountCents: number }>> {
+    return this.inTransaction('refund to gift card', async (client) => {
+      const paid = await client.query(
+        `SELECT reference AS card_id, SUM(amount_cents) AS paid FROM payments
+         WHERE order_id = $1 AND method = 'gift_card' GROUP BY reference ORDER BY MIN(created_at), reference`,
+        [orderId]
+      );
+      // Lock in id order, then read what has been put back, so two refunds on one sale queue.
+      const ids: string[] = paid.rows.map((row) => String(row.card_id)).sort();
+      const refs = new Map<string, GiftCardRef>();
+      for (const id of ids) refs.set(id, await lockGiftCard(client, id));
+      const capacities = [];
+      for (const row of paid.rows) {
+        const back = await client.query(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS back FROM gift_card_ledger
+           WHERE gift_card_id = $1 AND order_id = $2 AND kind = 'adjust' AND amount_cents > 0`,
+          [row.card_id, orderId]
+        );
+        capacities.push({ cardId: String(row.card_id), capacityCents: Number(row.paid) - Number(back.rows[0].back) });
+      }
+      const parts = allocateRefund(capacities, amountCents);
+      for (const part of parts) {
+        assertSpendable(refs.get(part.cardId) as GiftCardRef, nowMs);
+        await insertGiftCardLedger(client, part.cardId, 'adjust', part.amountCents, orderId, actorId);
+      }
+      return parts.map((part) => ({ ...part, last4: (refs.get(part.cardId) as GiftCardRef).last4 }));
+    });
+  }
+
+  async reloadGiftCard(id: string, amountCents: number, actorId: string | null, nowMs: number): Promise<GiftCard> {
+    assertPositiveCents(amountCents);
+    return this.inTransaction('reload gift card', async (client) => {
+      assertSpendable(await lockGiftCard(client, id), nowMs);
+      await insertGiftCardLedger(client, id, 'reload', amountCents, null, actorId);
+      return readGiftCard(client, id);
+    });
+  }
+
+  /**
+   * Redeem on the caller's client, so checkout can do it inside the order transaction (T-20): the
+   * redemption then commits or rolls back with the sale. Locks the card row, re-reads the balance
+   * and refuses to go below zero.
+   */
+  async redeemGiftCardTx(client: PoolClient, input: GiftCardRedemption): Promise<GiftCard> {
+    assertPositiveCents(input.amountCents);
+    assertSpendable(await lockGiftCard(client, input.cardId), input.nowMs);
+    assertCovers(await giftCardLedgerSum(client, input.cardId), input.amountCents);
+    await insertGiftCardLedger(client, input.cardId, 'redeem', -input.amountCents, input.orderId, input.actorId);
+    const card = await readGiftCard(client, input.cardId);
+    await insertOutboxEvent(
+      client,
+      'gift_card.redeemed',
+      giftCardEventPayload(card, { amountCents: input.amountCents, orderId: input.orderId })
+    );
+    return card;
+  }
+
+  async redeemGiftCard(input: GiftCardRedemption): Promise<GiftCard> {
+    return this.inTransaction('redeem gift card', (client) => this.redeemGiftCardTx(client, input));
+  }
+
+  /** Only a card nobody has redeemed against; writes a `void` row for what is left. */
+  async voidGiftCard(id: string, actorId: string | null): Promise<GiftCard> {
+    return this.inTransaction('void gift card', async (client) => {
+      const ref = await lockGiftCard(client, id);
+      if (ref.status !== 'active') throw new ConflictError(`This gift card is ${ref.status}`, 'GIFT_CARD_NOT_ACTIVE');
+      const redeemed = await client.query(
+        "SELECT 1 FROM gift_card_ledger WHERE gift_card_id = $1 AND kind = 'redeem' LIMIT 1",
+        [id]
+      );
+      if (redeemed.rows.length > 0) {
+        throw new ConflictError('A gift card that has been redeemed cannot be voided', 'GIFT_CARD_REDEEMED');
+      }
+      const balance = await giftCardLedgerSum(client, id);
+      if (balance > 0) await insertGiftCardLedger(client, id, 'void', -balance, null, actorId);
+      await client.query("UPDATE gift_cards SET status = 'void' WHERE id = $1", [id]);
+      const card = await readGiftCard(client, id);
+      await insertOutboxEvent(client, 'gift_card.voided', giftCardEventPayload(card, { voidedCents: balance }));
+      return card;
+    });
+  }
+
+  /** Writes an `expire` row for the remaining balance of every active card past its date. */
+  async expireGiftCards(nowMs: number): Promise<number> {
+    return this.inTransaction('expire gift cards', async (client) => {
+      const due = await client.query(
+        "SELECT id FROM gift_cards WHERE status = 'active' AND expires_at <= $1 FOR UPDATE SKIP LOCKED",
+        [new Date(nowMs)]
+      );
+      for (const row of due.rows) {
+        const balance = await giftCardLedgerSum(client, row.id);
+        if (balance > 0) await insertGiftCardLedger(client, row.id, 'expire', -balance, null, null);
+        await client.query("UPDATE gift_cards SET status = 'expired' WHERE id = $1", [row.id]);
+      }
+      return due.rows.length;
+    });
+  }
+
+  // ===== Invoices =====
+  // Numbers come from invoice_counters, bumped by an upsert in the same transaction as the insert:
+  // the upsert row-locks the counter until commit, so concurrent creators queue and a rolled-back
+  // invoice gives its number back (sequential, gap-free). Payments and voids lock the invoice row
+  // (FOR UPDATE) before reading paid_cents, so two payments cannot both fit in one balance.
+
+  private async readInvoice(client: PoolClient, id: string, lock = false): Promise<Invoice | null> {
+    const r = await client.query(`${INVOICE_SELECT} WHERE i.id = $1${lock ? ' FOR UPDATE OF i' : ''}`, [id]);
+    return r.rows[0] ? invoiceFromRow(r.rows[0]) : null;
+  }
+
+  async createInvoice(input: NewInvoice): Promise<CreatedInvoice> {
+    return this.inTransaction('create invoice', (client) => this.createInvoiceOn(client, input));
+  }
+
+  /** The body of createInvoice on the caller's transaction, so a renewal can bill atomically. */
+  private async createInvoiceOn(client: PoolClient, input: NewInvoice): Promise<CreatedInvoice> {
+    {
+      const { source } = input;
+      let customerId: string | null;
+      let notes = input.notes;
+      let totals: { subtotalCents: number; taxCents: number; totalCents: number };
+      let quoteId: string | null = null;
+      let quoteAccepted = false;
+
+      if (source.kind === 'quote') {
+        const q = await client.query(
+          `SELECT id, customer_id, status, notes, subtotal_cents, tax_total_cents, total_cents, expires_at
+           FROM quotes WHERE id = $1 FOR UPDATE`,
+          [source.quoteId]
+        );
+        if (!q.rows[0]) throw new NotFoundError('Quote');
+        const existing = await client.query('SELECT 1 FROM invoices WHERE quote_id = $1', [source.quoteId]);
+        if (existing.rows.length > 0) {
+          throw new ConflictError('This quote has already been invoiced', 'QUOTE_ALREADY_INVOICED');
+        }
+        const quote = quoteForInvoice(q.rows[0], input.nowMs);
+        customerId = quote.customerId;
+        notes = notes ?? quote.notes;
+        totals = quote;
+        quoteId = source.quoteId;
+        quoteAccepted = quote.status !== 'accepted';
+      } else {
+        assertInvoiceable(source.totalCents);
+        customerId = source.customerId;
+        totals = source;
+      }
+
+      const counter = await client.query(
+        `INSERT INTO invoice_counters (org_id, next_number) VALUES ($1, 2)
+         ON CONFLICT (org_id) DO UPDATE SET next_number = invoice_counters.next_number + 1
+         RETURNING next_number - 1 AS number`,
+        [currentOrgId()]
+      );
+      const created = await client.query(
+        `INSERT INTO invoices (org_id, number, customer_id, quote_id, status, issue_date, due_date,
+                               subtotal_cents, tax_cents, total_cents, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+        [
+          currentOrgId(), counter.rows[0].number, customerId, quoteId, input.status, input.issueDate, input.dueDate,
+          totals.subtotalCents, totals.taxCents, totals.totalCents, notes, input.actorId,
+        ]
+      );
+      const id: string = created.rows[0].id;
+
+      if (source.kind === 'quote') {
+        // Copied in SQL from the locked quote's own frozen cents, so nothing is repriced or rounded.
+        await client.query(
+          `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                      modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+           SELECT $1::uuid, $2::uuid, ROW_NUMBER() OVER (), qi.service_id, qi.product_id, qi.variant_id,
+                  qi.modifier_option_ids, qi.notes, qi.description, qi.quantity, qi.unit_price_cents, qi.line_total_cents
+           FROM quote_items qi WHERE qi.quote_id = $3`,
+          [currentOrgId(), id, source.quoteId]
+        );
+        if (quoteAccepted) await client.query("UPDATE quotes SET status = 'accepted' WHERE id = $1", [source.quoteId]);
+      } else {
+        for (const [position, line] of source.lines.entries()) {
+          await client.query(
+            `INSERT INTO invoice_lines (org_id, invoice_id, position, service_id, product_id, variant_id,
+                                        modifier_option_ids, notes, description, quantity, unit_price_cents, line_total_cents)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            [currentOrgId(), id, position + 1, ...invoiceLineColumns(line)]
+          );
+        }
+      }
+
+      const invoice = (await this.readInvoice(client, id)) as Invoice;
+      await insertOutboxEvent(client, 'invoice.created', invoiceEventPayload(invoice));
+      if (quoteId && quoteAccepted) {
+        await insertOutboxEvent(client, 'quote.accepted', {
+          id: quoteId, customerId, invoiceId: id, totalCents: invoice.totalCents,
+        });
+      }
+      return { invoice: await this.loadInvoiceDetail(client, invoice), quoteAccepted };
+    }
+  }
+
+  private async loadInvoiceDetail(q: Pick<PoolClient, 'query'>, invoice: Invoice): Promise<InvoiceDetail> {
+    const lines = await q.query('SELECT * FROM invoice_lines WHERE invoice_id = $1 ORDER BY position', [invoice.id]);
+    const payments = await q.query('SELECT * FROM invoice_payments WHERE invoice_id = $1 ORDER BY created_at, id', [invoice.id]);
+    return { ...invoice, lines: lines.rows.map(invoiceLineFromRow), payments: payments.rows.map(invoicePaymentFromRow) };
+  }
+
+  async getInvoice(id: string): Promise<InvoiceDetail | null> {
+    try {
+      const r = await this.pool.query(`${INVOICE_SELECT} WHERE i.id = $1`, [id]);
+      return r.rows[0] ? await this.loadInvoiceDetail(this.pool, invoiceFromRow(r.rows[0])) : null;
+    } catch (error) {
+      logger.error('Error reading invoice:', error);
+      throw new DatabaseError('Failed to read invoice');
+    }
+  }
+
+  async listInvoices(filter: InvoiceListFilter, limit: number, offset: number): Promise<{ invoices: Invoice[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) where.push(`i.status = $${params.push(filter.status)}`);
+      if (filter.customerId) where.push(`i.customer_id = $${params.push(filter.customerId)}`);
+      if (filter.number) where.push(`i.number = $${params.push(filter.number)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = await this.pool.query(
+        `${INVOICE_SELECT}${clause} ORDER BY i.number DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      );
+      const total = await this.pool.query(`SELECT COUNT(*) AS n FROM invoices i${clause}`, params);
+      return { invoices: rows.rows.map(invoiceFromRow), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing invoices:', error);
+      throw new DatabaseError('Failed to list invoices');
+    }
+  }
+
+  async recordInvoicePayment(input: NewInvoicePayment): Promise<RecordedInvoicePayment> {
+    return this.inTransaction('record invoice payment', async (client) => {
+      const before = await this.readInvoice(client, input.invoiceId, true);
+      if (!before) throw new NotFoundError('Invoice');
+      assertPayable(before, input.amountCents);
+      const inserted = await client.query(
+        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by, tender_type_id, tender_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId, input.tenderTypeId ?? null, input.tenderName ?? null]
+      );
+      const paidCents = before.paidCents + input.amountCents;
+      const status = statusAfterPayment(before.totalCents, paidCents);
+      await client.query('UPDATE invoices SET paid_cents = $2, status = $3 WHERE id = $1', [input.invoiceId, paidCents, status]);
+      const invoice = (await this.readInvoice(client, input.invoiceId)) as Invoice;
+      const paidInFull = status === 'paid';
+      if (paidInFull) await insertOutboxEvent(client, 'invoice.paid', invoiceEventPayload(invoice));
+      return { invoice, payment: invoicePaymentFromRow(inserted.rows[0]), paidInFull };
+    });
+  }
+
+  /** Only an invoice with no payments; void is final. */
+  async voidInvoice(id: string): Promise<Invoice> {
+    return this.inTransaction('void invoice', async (client) => {
+      const before = await this.readInvoice(client, id, true);
+      if (!before) throw new NotFoundError('Invoice');
+      const count = await client.query('SELECT COUNT(*) AS n FROM invoice_payments WHERE invoice_id = $1', [id]);
+      assertVoidable(before, Number(count.rows[0].n));
+      await client.query("UPDATE invoices SET status = 'void' WHERE id = $1", [id]);
+      const invoice = (await this.readInvoice(client, id)) as Invoice;
+      await insertOutboxEvent(client, 'invoice.voided', invoiceEventPayload(invoice));
+      return invoice;
+    });
+  }
+
+  /** One statement, so it is idempotent and cannot race a payment: the row lock re-checks the balance. */
+  async markInvoicesOverdue(today: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE invoices SET status = 'overdue'
+         WHERE status IN ('sent', 'partly_paid') AND due_date < $1::date AND paid_cents < total_cents
+         RETURNING id`,
+        [today]
+      );
+      return r.rows.length;
+    } catch (error) {
+      logger.error('Error marking invoices overdue:', error);
+      throw new DatabaseError('Failed to mark invoices overdue');
+    }
+  }
+
+  /** Draft to sent in one statement, so it cannot overwrite a payment's status. False when it was not a draft. */
+  async markInvoiceSent(id: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query("UPDATE invoices SET status = 'sent' WHERE id = $1 AND status = 'draft' RETURNING id", [id]);
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error marking invoice sent:', error);
+      throw new DatabaseError('Failed to mark invoice sent');
+    }
+  }
+
+  /** Open invoices (not void, not paid, balance above zero) issued by `asOf`, bucketed by days past due. */
+  async getArAging(asOf: string): Promise<ArAging> {
+    try {
+      const r = await this.pool.query(
+        `SELECT i.id, i.number, i.customer_id, c.name AS customer_name, i.due_date::text AS due_date,
+                (i.total_cents - i.paid_cents) AS balance_cents
+         FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id
+         WHERE i.status NOT IN ('draft', 'void', 'paid') AND i.total_cents > i.paid_cents AND i.issue_date <= $1::date`,
+        [asOf]
+      );
+      return buildArAging(r.rows.map(openInvoiceFromRow), asOf);
+    } catch (error) {
+      logger.error('Error getting AR aging:', error);
+      throw new DatabaseError('Failed to get AR aging');
+    }
+  }
+
+  // ===== Accounting =====
+
+  async getJournalFacts(fromMs: number, toMs: number): Promise<JournalFact[]> {
+    try {
+      const sql = journalFactsSql({
+        ts: (col) => `CAST(EXTRACT(EPOCH FROM ${col}) * 1000 AS BIGINT)`,
+        within: (col) => `${col} >= to_timestamp($1 / 1000.0) AND ${col} < to_timestamp($2 / 1000.0)`,
+      });
+      const r = await this.pool.query(sql, [fromMs, toMs]);
+      return r.rows.map((row) => ({
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents), campaign: String(row.campaign ?? ''),
+      }));
+    } catch (error) {
+      logger.error('Error reading journal facts:', error);
+      throw new DatabaseError('Failed to read journal facts');
+    }
+  }
+
+  async listAccountMappings(): Promise<AccountMapping[]> {
+    try {
+      const r = await this.pool.query('SELECT id, source_kind, source_id, account_ref FROM account_mappings ORDER BY source_kind, source_id NULLS FIRST');
+      return r.rows.map(mappingFromRow);
+    } catch (error) {
+      logger.error('Error listing account mappings:', error);
+      throw new DatabaseError('Failed to list account mappings');
+    }
+  }
+
+  async setAccountMapping(sourceKind: string, sourceId: string | null, accountRef: string): Promise<AccountMapping> {
+    try {
+      const updated = await this.pool.query(
+        `UPDATE account_mappings SET account_ref = $3
+         WHERE source_kind = $1 AND source_id IS NOT DISTINCT FROM $2::text
+         RETURNING id, source_kind, source_id, account_ref`,
+        [sourceKind, sourceId, accountRef]
+      );
+      if (updated.rows[0]) return mappingFromRow(updated.rows[0]);
+      const r = await this.pool.query(
+        `INSERT INTO account_mappings (source_kind, source_id, account_ref) VALUES ($1, $2, $3)
+         RETURNING id, source_kind, source_id, account_ref`,
+        [sourceKind, sourceId, accountRef]
+      );
+      return mappingFromRow(r.rows[0]);
+    } catch (error) {
+      logger.error('Error saving account mapping:', error);
+      throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  // ===== Tender types (T-68) =====
+
+  async listTenderTypes(): Promise<TenderType[]> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types ORDER BY sort_order, lower(name)`);
+      return r.rows.map(tenderTypeFromRow);
+    } catch (error) {
+      logger.error('Error listing tender types:', error);
+      throw new DatabaseError('Failed to list tender types');
+    }
+  }
+
+  /** Row-level security hides another org's type, so it reads as missing here. */
+  async getTenderType(id: string): Promise<TenderType | null> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types WHERE id = $1`, [id]);
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading tender type:', error);
+      throw new DatabaseError('Failed to read tender type');
+    }
+  }
+
+  async createTenderType(input: NewTenderType): Promise<TenderType> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label, cashier_note)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), $3, $4, $5)
+         RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [input.name, input.enabled, input.referenceMode, input.referenceLabel, input.cashierNote ?? null]
+      );
+      return tenderTypeFromRow(r.rows[0]);
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error creating tender type:', error);
+      throw new DatabaseError('Failed to create tender type');
+    }
+  }
+
+  async updateTenderType(id: string, patch: TenderTypePatch): Promise<TenderType | null> {
+    const sets = tenderTypePatchColumns(patch);
+    if (sets.length === 0) return this.getTenderType(id);
+    try {
+      const r = await this.pool.query(
+        `UPDATE tender_types SET ${sets.map(([column], i) => `${column} = $${i + 2}`).join(', ')}
+         WHERE id = $1 RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [id, ...sets.map(([, value]) => value)]
+      );
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error updating tender type:', error);
+      throw new DatabaseError('Failed to update tender type');
+    }
+  }
+
+  async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
+    try {
+      const r = await this.pool.query(
+        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = t.id) RETURNING t.id',
+        [id]
+      );
+      if (r.rows.length > 0) return 'deleted';
+      return (await this.getTenderType(id)) ? 'in_use' : 'missing';
+    } catch (error) {
+      logger.error('Error deleting tender type:', error);
+      throw new DatabaseError('Failed to delete tender type');
+    }
+  }
+
+  /** What a drawer session took, by tender (register sales since it opened, plus invoice payments taken on it); a custom tender by the name it was rung under. */
+  async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT MAX(glabel) AS name, COUNT(*) AS count, SUM(cents) AS cents
+         FROM (
+           SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+           FROM cash_drawer_sessions s
+           JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                          AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+           WHERE s.id = $1
+           UNION ALL
+           SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+           FROM invoice_payments p
+           WHERE p.drawer_session_id = $1
+         ) t
+         GROUP BY gkey ORDER BY 3 DESC, 1`,
+        [sessionId]
+      );
+      return r.rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
+    } catch (error) {
+      logger.error('Error reading drawer tender totals:', error);
+      throw new DatabaseError('Failed to read drawer tender totals');
+    }
+  }
+
+  async deleteAccountMapping(id: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query('DELETE FROM account_mappings WHERE id = $1 RETURNING id', [id]);
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error deleting account mapping:', error);
+      throw new DatabaseError('Failed to delete account mapping');
+    }
+  }
+
+  async recordAccountingSync(input: AccountingSync): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO accounting_sync_log (provider, business_date, status, external_ref, error)
+         VALUES ($1, $2::date, $3, $4, $5)
+         ON CONFLICT (org_id, provider, business_date)
+         DO UPDATE SET status = EXCLUDED.status, external_ref = EXCLUDED.external_ref, error = EXCLUDED.error`,
+        [input.provider, input.businessDate, input.status, input.externalRef, input.error]
+      );
+    } catch (error) {
+      logger.error('Error recording accounting sync:', error);
+      throw new DatabaseError('Failed to record accounting sync');
+    }
+  }
+
+  async listAccountingSyncs(provider: string): Promise<AccountingSync[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT provider, business_date::text AS business_date, status, external_ref, error
+         FROM accounting_sync_log WHERE provider = $1 ORDER BY business_date`,
+        [provider]
+      );
+      return r.rows.map(syncFromRow);
+    } catch (error) {
+      logger.error('Error listing accounting syncs:', error);
+      throw new DatabaseError('Failed to list accounting syncs');
+    }
+  }
+
+  async getAccountingConnection(provider: string): Promise<AccountingConnection | null> {
+    try {
+      const r = await this.pool.query(`SELECT ${CONNECTION_COLUMNS} FROM accounting_connections WHERE provider = $1`, [provider]);
+      return r.rows[0] ? connectionFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading accounting connection:', error);
+      throw new DatabaseError('Failed to read accounting connection');
+    }
+  }
+
+  async saveAccountingConnection(c: AccountingConnection): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO accounting_connections (${CONNECTION_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (org_id, provider) DO UPDATE SET credentials = EXCLUDED.credentials, realm_id = EXCLUDED.realm_id,
+           environment = EXCLUDED.environment, connect_nonce = EXCLUDED.connect_nonce,
+           connect_expires_at = EXCLUDED.connect_expires_at, connected_at = EXCLUDED.connected_at`,
+        [c.provider, c.credentials, c.realmId, c.environment, c.connectNonce, c.connectExpiresAt, c.connectedAt]
+      );
+    } catch (error) {
+      logger.error('Error saving accounting connection:', error);
+      throw new DatabaseError('Failed to save accounting connection');
+    }
+  }
+
+  /** Spends the OAuth nonce: true for exactly one caller, and only before it expires. */
+  async consumeConnectNonce(provider: string, nonce: string, nowMs: number): Promise<boolean> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE accounting_connections SET connect_nonce = NULL
+         WHERE provider = $1 AND connect_nonce = $2 AND connect_expires_at > $3::bigint RETURNING id`,
+        [provider, nonce, nowMs]
+      );
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error spending accounting connect nonce:', error);
+      throw new DatabaseError('Failed to spend accounting connect nonce');
+    }
+  }
+
+  async deleteAccountingConnection(provider: string): Promise<void> {
+    try {
+      await this.pool.query('DELETE FROM accounting_connections WHERE provider = $1', [provider]);
+    } catch (error) {
+      logger.error('Error deleting accounting connection:', error);
+      throw new DatabaseError('Failed to delete accounting connection');
+    }
+  }
+
+  // ===== Memberships =====
+  // A renewal inserts its (subscription, period) row, the invoice and the move to the next period in one
+  // transaction, under the subscription's row lock: the unique key plus the locked re-check mean two runs
+  // can never bill the same period twice.
+
+  async listMembershipPlans(): Promise<MembershipPlan[]> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} ORDER BY name, id`);
+      return r.rows.map(planFromRow);
+    } catch (error) {
+      logger.error('Error listing membership plans:', error);
+      throw new DatabaseError('Failed to list membership plans');
+    }
+  }
+
+  async getMembershipPlan(id: string): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(`${PLAN_SELECT} WHERE id = $1`, [id]);
+      return r.rows[0] ? planFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading membership plan:', error);
+      throw new DatabaseError('Failed to read membership plan');
+    }
+  }
+
+  async createMembershipPlan(input: NewMembershipPlan): Promise<MembershipPlan> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO membership_plans (name, price_cents, "interval", benefits, active)
+         VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING id`,
+        [input.name, input.priceCents, input.interval, JSON.stringify(input.benefits), input.active]
+      );
+      return (await this.getMembershipPlan(r.rows[0].id)) as MembershipPlan;
+    } catch (error) {
+      logger.error('Error creating membership plan:', error);
+      throw new DatabaseError('Failed to create membership plan');
+    }
+  }
+
+  async updateMembershipPlan(id: string, patch: Partial<NewMembershipPlan>): Promise<MembershipPlan | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE membership_plans SET name = COALESCE($2, name), price_cents = COALESCE($3::bigint, price_cents),
+           "interval" = COALESCE($4, "interval"), benefits = COALESCE($5::jsonb, benefits), active = COALESCE($6::boolean, active)
+         WHERE id = $1 RETURNING id`,
+        [id, patch.name ?? null, patch.priceCents ?? null, patch.interval ?? null,
+         patch.benefits ? JSON.stringify(patch.benefits) : null, patch.active ?? null]
+      );
+      return r.rows[0] ? await this.getMembershipPlan(id) : null;
+    } catch (error) {
+      logger.error('Error updating membership plan:', error);
+      throw new DatabaseError('Failed to update membership plan');
+    }
+  }
+
+  async createSubscription(input: NewSubscription): Promise<Subscription> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO subscriptions (customer_id, plan_id, current_period_start, next_renewal_at)
+         VALUES ($1, $2, $3::date, $3::date) RETURNING id`,
+        [input.customerId, input.planId, input.startDate]
+      );
+      return (await this.getSubscription(r.rows[0].id)) as Subscription;
+    } catch (error) {
+      logger.error('Error creating subscription:', error);
+      throw new DatabaseError('Failed to create subscription');
+    }
+  }
+
+  private async readSubscription(q: Pick<PoolClient, 'query'>, id: string): Promise<Subscription | null> {
+    const r = await q.query(`${SUBSCRIPTION_SELECT} WHERE s.id = $1`, [id]);
+    return r.rows[0] ? subscriptionFromRow(r.rows[0]) : null;
+  }
+
+  async getSubscription(id: string): Promise<Subscription | null> {
+    try {
+      return await this.readSubscription(this.pool, id);
+    } catch (error) {
+      logger.error('Error reading subscription:', error);
+      throw new DatabaseError('Failed to read subscription');
+    }
+  }
+
+  async listSubscriptions(filter: SubscriptionFilter): Promise<Subscription[]> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.customerId) where.push(`s.customer_id = $${params.push(filter.customerId)}`);
+      if (filter.status) where.push(`s.status = $${params.push(filter.status)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const r = await this.pool.query(`${SUBSCRIPTION_SELECT}${clause} ORDER BY s.created_at DESC, s.id`, params);
+      return r.rows.map(subscriptionFromRow);
+    } catch (error) {
+      logger.error('Error listing subscriptions:', error);
+      throw new DatabaseError('Failed to list subscriptions');
+    }
+  }
+
+  /** Null when the subscription is not in one of `change.from`; the event is queued in the same transaction. */
+  async changeSubscriptionStatus(id: string, change: SubscriptionStatusChange): Promise<Subscription | null> {
+    return this.inTransaction('change subscription status', async (client) => {
+      const u = await client.query(
+        `UPDATE subscriptions SET status = $2, next_renewal_at = COALESCE($3::date, next_renewal_at)
+         WHERE id = $1 AND status = ANY($4::text[]) RETURNING id`,
+        [id, change.to, change.nextRenewalAt ?? null, change.from]
+      );
+      if (!u.rows[0]) return null;
+      const sub = (await this.readSubscription(client, id)) as Subscription;
+      if (change.event) await insertOutboxEvent(client, change.event, subscriptionEventPayload(sub));
+      return sub;
+    });
+  }
+
+  /** Null when the period is not due any more (already billed, paused, cancelled): nothing is written. */
+  async renewSubscription(input: SubscriptionRenewal): Promise<RenewedSubscription | null> {
+    return this.inTransaction('renew subscription', async (client) => {
+      const locked = await client.query(
+        "SELECT id FROM subscriptions WHERE id = $1 AND status = 'active' AND next_renewal_at = $2::date FOR UPDATE",
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!locked.rows[0]) return null;
+      const renewal = await client.query(
+        `INSERT INTO subscription_renewals (subscription_id, period_start) VALUES ($1, $2::date)
+         ON CONFLICT ON CONSTRAINT subscription_renewals_period DO NOTHING RETURNING id`,
+        [input.subscriptionId, input.periodStart]
+      );
+      if (!renewal.rows[0]) return null;
+      const { invoice } = await this.createInvoiceOn(client, input.invoice);
+      await client.query('UPDATE subscription_renewals SET invoice_id = $2 WHERE id = $1', [renewal.rows[0].id, invoice.id]);
+      await client.query(
+        'UPDATE subscriptions SET current_period_start = $2::date, next_renewal_at = $3::date WHERE id = $1',
+        [input.subscriptionId, input.periodStart, input.nextRenewalAt]
+      );
+      const subscription = (await this.readSubscription(client, input.subscriptionId)) as Subscription;
+      const credit = subscription.benefits.prepaidCreditCents ?? 0;
+      if (credit > 0) {
+        // The renewal row above is already unique per period; the partial unique index backs it up.
+        await client.query(
+          `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, period_start)
+           VALUES ($1::uuid, 'grant', $2::bigint, $3::date) ON CONFLICT DO NOTHING`,
+          [input.subscriptionId, credit, input.periodStart]
+        );
+      }
+      await insertOutboxEvent(client, 'subscription.renewed', subscriptionEventPayload(subscription, {
+        invoiceId: invoice.id, totalCents: invoice.totalCents,
+      }));
+      return { invoice, subscription };
+    });
+  }
+
+  /** Stores the processor references and sets the payment mode to match; null when cancelled or unknown. */
+  async setSubscriptionCard(id: string, card: SubscriptionCard): Promise<Subscription | null> {
+    try {
+      const r = await this.pool.query(
+        `UPDATE subscriptions SET stripe_customer_ref = $2::text, card_token_ref = $3::text,
+           payment_mode = CASE WHEN $3::text IS NULL THEN 'manual' ELSE 'card' END
+         WHERE id = $1 AND status <> 'cancelled' RETURNING id`,
+        [id, card.customerRef, card.paymentMethodRef]
+      );
+      return r.rows[0] ? await this.getSubscription(id) : null;
+    } catch (error) {
+      logger.error('Error saving subscription card:', error);
+      throw new DatabaseError('Failed to save subscription card');
+    }
+  }
+
+  /** True for the one caller that records `key`; a repeat of the same key is false, so a message goes out once. */
+  async claimSubscriptionReminder(id: string, key: string): Promise<boolean> {
+    try {
+      const r = await this.pool.query(
+        'UPDATE subscriptions SET last_reminder = $2 WHERE id = $1 AND last_reminder IS DISTINCT FROM $2 RETURNING id',
+        [id, key]
+      );
+      return r.rows.length > 0;
+    } catch (error) {
+      logger.error('Error claiming subscription reminder:', error);
+      throw new DatabaseError('Failed to claim subscription reminder');
+    }
+  }
+
+  /** What a subscription has already taken free in a period, per product. */
+  async listBenefitUsage(subscriptionId: string, periodStart: string): Promise<Array<{ productId: string; qty: number }>> {
+    try {
+      const r = await this.pool.query(
+        'SELECT product_id, qty FROM membership_benefit_usage WHERE subscription_id = $1::uuid AND period_start = $2::date',
+        [subscriptionId, periodStart]
+      );
+      return r.rows.map((row) => ({ productId: String(row.product_id), qty: Number(row.qty) }));
+    } catch (error) {
+      logger.error('Error listing membership benefit usage:', error);
+      throw new DatabaseError('Failed to list membership benefit usage');
+    }
+  }
+
+  /** Prepaid credit left on a subscription: the sum of its ledger, in cents. */
+  async getMembershipCreditCents(subscriptionId: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+        [subscriptionId]
+      );
+      return Number(r.rows[0].cents);
+    } catch (error) {
+      logger.error('Error reading membership credit:', error);
+      throw new DatabaseError('Failed to read membership credit');
+    }
+  }
+
+  /**
+   * Adds to the period's usage only while it stays within the limit. The upsert's WHERE is evaluated
+   * after the row lock, so two sales racing for the last free item serialise and the loser matches nothing.
+   */
+  private async recordBenefitUseTx(client: PoolClient, use: BenefitUse): Promise<void> {
+    const r = await client.query(
+      `INSERT INTO membership_benefit_usage (subscription_id, period_start, product_id, qty)
+       SELECT $1::uuid, $2::date, $3::uuid, $4::int WHERE $4::int <= $5::int
+       ON CONFLICT ON CONSTRAINT membership_benefit_usage_key
+       DO UPDATE SET qty = membership_benefit_usage.qty + EXCLUDED.qty
+       WHERE membership_benefit_usage.qty + EXCLUDED.qty <= $5::int
+       RETURNING qty`,
+      [use.subscriptionId, use.periodStart, use.productId, use.qty, use.limit]
+    );
+    if (r.rowCount === 0) {
+      throw new ConflictError('A free membership item was already used; price the cart again', 'MEMBERSHIP_BENEFIT_LIMIT');
+    }
+  }
+
+  /** Spends prepaid credit under the subscription's row lock, so concurrent sales cannot overdraw it. */
+  private async spendMembershipCreditTx(
+    client: PoolClient,
+    input: { subscriptionId: string; amountCents: number; orderId: string }
+  ): Promise<void> {
+    const locked = await client.query(
+      "SELECT id FROM subscriptions WHERE id = $1::uuid AND status = 'active' FOR UPDATE",
+      [input.subscriptionId]
+    );
+    if (!locked.rows[0]) throw new ValidationError('That membership is not active');
+    const balance = await client.query(
+      'SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger WHERE subscription_id = $1::uuid',
+      [input.subscriptionId]
+    );
+    if (Number(balance.rows[0].cents) < input.amountCents) {
+      throw new ValidationError('The membership credit does not cover that amount');
+    }
+    await client.query(
+      `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id)
+       VALUES ($1::uuid, 'spend', $2::bigint, $3::uuid)`,
+      [input.subscriptionId, -input.amountCents, input.orderId]
+    );
+  }
+
+  /** The credit a sale was paid with and how much of it earlier returns already put back; null when none was used. */
+  async getMembershipCreditRefundRoom(orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
+    try {
+      return await this.creditRefundRoom(this.pool, orderId, excludeReturnId);
+    } catch (error) {
+      logger.error('Error reading membership credit refund room:', error);
+      throw new DatabaseError('Failed to read membership credit refund room');
+    }
+  }
+
+  private async creditRefundRoom(q: Pick<PoolClient, 'query'>, orderId: string, excludeReturnId?: string): Promise<CreditRefundRoom | null> {
+    const paid = await q.query(
+      `SELECT reference, SUM(amount_cents)::bigint AS cents FROM payments
+       WHERE order_id = $1::uuid AND method = 'membership_credit' GROUP BY reference`,
+      [orderId]
+    );
+    if (!paid.rows[0]) return null;
+    const refunded = await q.query(
+      `SELECT COALESCE(SUM(amount_cents), 0)::bigint AS cents FROM membership_credit_ledger
+       WHERE order_id = $1::uuid AND kind = 'refund' AND return_id IS DISTINCT FROM $2::uuid`,
+      [orderId, excludeReturnId ?? null]
+    );
+    return { subscriptionId: String(paid.rows[0].reference), paidCents: Number(paid.rows[0].cents), refundedCents: Number(refunded.rows[0].cents) };
+  }
+
+  /**
+   * Gives a settled return's membership benefits back, once: free units return to the subscription's
+   * usage while the sale's period is still current, and `creditCents` (capped at the credit still
+   * unrefunded) goes back on the ledger as a `refund` row linked to the return. The claim on
+   * returns.benefits_restored makes a repeat call a no-op.
+   */
+  async restoreMembershipBenefitsForReturn(returnId: string, creditCents: number): Promise<BenefitRestoreResult> {
+    return this.inTransaction('restore membership benefits', async (client) => {
+      const claim = await client.query(
+        `UPDATE returns SET benefits_restored = '[]'::jsonb WHERE id = $1::uuid AND benefits_restored IS NULL RETURNING original_order_id`,
+        [returnId]
+      );
+      const result: BenefitRestoreResult = { restoredUnits: 0, creditCents: 0 };
+      if (!claim.rows[0]) return result;
+      const orderId = String(claim.rows[0].original_order_id);
+
+      const order = await client.query('SELECT membership_use FROM orders WHERE id = $1::uuid', [orderId]);
+      const uses = (order.rows[0]?.membership_use as BenefitUse[] | null) ?? [];
+      if (uses.length > 0) {
+        const returned = await client.query(
+          'SELECT product_id, SUM(return_quantity)::int AS qty FROM return_items WHERE return_id = $1::uuid GROUP BY product_id',
+          [returnId]
+        );
+        const prior = await client.query(
+          'SELECT benefits_restored FROM returns WHERE original_order_id = $1::uuid AND id <> $2::uuid AND benefits_restored IS NOT NULL',
+          [orderId, returnId]
+        );
+        const plan = planBenefitRestore(
+          uses,
+          new Map(returned.rows.map((r) => [String(r.product_id), Number(r.qty)])),
+          sumClaimed(prior.rows.map((r) => r.benefits_restored))
+        );
+        await client.query('UPDATE returns SET benefits_restored = $1::jsonb WHERE id = $2::uuid', [JSON.stringify(plan), returnId]);
+        for (const use of plan) {
+          const sub = await client.query('SELECT CAST(current_period_start AS TEXT) AS period FROM subscriptions WHERE id = $1::uuid', [use.subscriptionId]);
+          if (sub.rows[0]?.period !== use.periodStart) continue; // an old period is not reopened
+          await client.query(
+            `UPDATE membership_benefit_usage SET qty = GREATEST(qty - $4::int, 0)
+             WHERE subscription_id = $1::uuid AND period_start = $2::date AND product_id = $3::uuid`,
+            [use.subscriptionId, use.periodStart, use.productId, use.qty]
+          );
+          result.restoredUnits += use.qty;
+        }
+      }
+
+      if (creditCents > 0) {
+        const room = await this.creditRefundRoom(client, orderId);
+        const cents = room ? Math.min(creditCents, room.paidCents - room.refundedCents) : 0;
+        if (room && cents > 0) {
+          await client.query(
+            `INSERT INTO membership_credit_ledger (subscription_id, kind, amount_cents, order_id, return_id)
+             VALUES ($1::uuid, 'refund', $2::bigint, $3::uuid, $4::uuid)`,
+            [room.subscriptionId, cents, orderId, returnId]
+          );
+          result.creditCents = cents;
+        }
+      }
+      return result;
+    });
+  }
+
+  // ===== Vendors, purchase orders and receiving =====
+  // PO numbers come from po_counters (the invoice_counters upsert). Every change after creation
+  // locks the PO row (FOR UPDATE) first, so two receives of the same PO queue: the second reads the
+  // first's qty_received and cannot over-receive. The stock add rides in the same transaction.
+
+  async createVendor(input: NewVendor): Promise<Vendor> {
+    return this.inTransaction('create vendor', async (client) => {
+      const r = await client.query(
+        `INSERT INTO vendors (org_id, name, email, phone, external_source, external_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [currentOrgId(), input.name, input.email ?? null, input.phone ?? null, input.externalSource ?? null, input.externalId ?? null]
+      );
+      return vendorFromRow(r.rows[0]);
+    });
+  }
+
+  async updateVendor(id: string, patch: Partial<NewVendor>): Promise<Vendor | null> {
+    return this.inTransaction('update vendor', async (client) => {
+      const current = await client.query('SELECT * FROM vendors WHERE id = $1 FOR UPDATE', [id]);
+      if (!current.rows[0]) return null;
+      const merged = { ...vendorFromRow(current.rows[0]), ...patch };
+      const r = await client.query(
+        `UPDATE vendors SET name = $2, email = $3, phone = $4, external_source = $5, external_id = $6
+         WHERE id = $1 RETURNING *`,
+        [id, merged.name, merged.email ?? null, merged.phone ?? null, merged.externalSource ?? null, merged.externalId ?? null]
+      );
+      return vendorFromRow(r.rows[0]);
+    });
+  }
+
+  async getVendor(id: string): Promise<Vendor | null> {
+    try {
+      const r = await this.pool.query('SELECT * FROM vendors WHERE id = $1', [id]);
+      return r.rows[0] ? vendorFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading vendor:', error);
+      throw new DatabaseError('Failed to read vendor');
+    }
+  }
+
+  async listVendors(): Promise<Vendor[]> {
+    try {
+      const r = await this.pool.query('SELECT * FROM vendors ORDER BY name, id');
+      return r.rows.map(vendorFromRow);
+    } catch (error) {
+      logger.error('Error listing vendors:', error);
+      throw new DatabaseError('Failed to list vendors');
+    }
+  }
+
+  // ===== Campaigns (T-70) =====
+  // Names are unique per org ignoring case. A campaign's sales are its orders; refunds follow the original order.
+
+  /** `{ id, name }` of a campaign in this org, or the unknown-campaign error. */
+  private async campaignTag(q: PgQuery, id: string): Promise<{ id: string; name: string }> {
+    const r = await q.query('SELECT id, name FROM campaigns WHERE id = $1', [id]);
+    if (!r.rows[0]) throw new ValidationError(UNKNOWN_CAMPAIGN);
+    return { id: String(r.rows[0].id), name: String(r.rows[0].name) };
+  }
+
+  async createCampaign(input: NewCampaign): Promise<Campaign> {
+    return this.inTransaction('create campaign', async (client) => {
+      try {
+        const r = await client.query(
+          `INSERT INTO campaigns (name, starts_on, ends_on, goal_cents, active, external_source, external_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+          [input.name, input.startsOn ?? null, input.endsOn ?? null, input.goalCents ?? null, input.active ?? true,
+           input.externalSource ?? null, input.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async updateCampaign(id: string, patch: Partial<NewCampaign>): Promise<Campaign | null> {
+    return this.inTransaction('update campaign', async (client) => {
+      const current = await client.query('SELECT * FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!current.rows[0]) return null;
+      const m = { ...campaignFromRow(current.rows[0]), ...patch };
+      try {
+        const r = await client.query(
+          `UPDATE campaigns SET name = $2, starts_on = $3, ends_on = $4, goal_cents = $5, active = $6,
+             external_source = $7, external_id = $8 WHERE id = $1 RETURNING *`,
+          [id, m.name, m.startsOn ?? null, m.endsOn ?? null, m.goalCents ?? null, m.active, m.externalSource ?? null, m.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async getCampaign(id: string): Promise<Campaign | null> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns WHERE id = $1', [id]);
+      return r.rows[0] ? campaignFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading campaign:', error);
+      throw new DatabaseError('Failed to read campaign');
+    }
+  }
+
+  async listCampaigns(): Promise<Campaign[]> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns ORDER BY active DESC, LOWER(name), id');
+      return r.rows.map(campaignFromRow);
+    } catch (error) {
+      logger.error('Error listing campaigns:', error);
+      throw new DatabaseError('Failed to list campaigns');
+    }
+  }
+
+  /** 'has_sales' when any order carries the campaign: such a campaign can only be deactivated. */
+  async deleteCampaign(id: string): Promise<'deleted' | 'not_found' | 'has_sales'> {
+    return this.inTransaction('delete campaign', async (client) => {
+      const locked = await client.query('SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!locked.rows[0]) return 'not_found';
+      const used = await client.query('SELECT 1 FROM orders WHERE campaign_id = $1 LIMIT 1', [id]);
+      if (used.rows[0]) return 'has_sales';
+      await client.query('DELETE FROM campaigns WHERE id = $1', [id]);
+      return 'deleted';
+    });
+  }
+
+  /** Sets the campaign of an order after the sale; returns the old and new tag, or null when there is no such order. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<{ before: string | null; after: string | null } | null> {
+    return this.inTransaction('retag order', async (client) => {
+      if (campaignId) await this.campaignTag(client, campaignId);
+      const r = await client.query(
+        `WITH old AS (SELECT id, campaign_id FROM orders WHERE id = $1 FOR UPDATE)
+         UPDATE orders o SET campaign_id = $2 FROM old WHERE o.id = old.id RETURNING old.campaign_id AS before`,
+        [orderId, campaignId]
+      );
+      return r.rows[0] ? { before: r.rows[0].before ?? null, after: campaignId } : null;
+    });
+  }
+
+  /** Per-campaign cents for orders placed in `range` and refunds raised in it; no range means all time. */
+  async getCampaignTotals(range: ReportRange | null, campaignId?: string): Promise<CampaignTotals[]> {
+    try {
+      const where = (col: string, idCol: string, params: unknown[]): string => {
+        const parts: string[] = [`${idCol} IS NOT NULL`];
+        if (range) {
+          params.push(range.from, range.to);
+          parts.push(`${col} >= to_timestamp($${params.length - 1} / 1000.0)`, `${col} <= to_timestamp($${params.length} / 1000.0)`);
+        }
+        if (campaignId) {
+          params.push(campaignId);
+          parts.push(`${idCol} = $${params.length}::uuid`);
+        }
+        return parts.join(' AND ');
+      };
+      const orderParams: unknown[] = [];
+      const orders = await this.pool.query(
+        `SELECT campaign_id, COUNT(*) AS order_count,
+                COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) AS gross,
+                COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) AS net,
+                COALESCE(SUM(donation_cents), 0) AS donations
+           FROM orders WHERE ${where('created_at', 'campaign_id', orderParams)} GROUP BY campaign_id`,
+        orderParams
+      );
+      const refundParams: unknown[] = [];
+      const refunds = await this.pool.query(
+        `SELECT o.campaign_id, COALESCE(SUM(r.total_cents), 0) AS refunded,
+                COALESCE(SUM((SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri
+                               WHERE ri.return_id = r.id AND ri.product_id = '${DONATION_LINE_ID}')), 0) AS donation_refunded
+           FROM returns r JOIN orders o ON o.id = r.original_order_id
+          WHERE r.status = 'completed' AND ${where('r.created_at', 'o.campaign_id', refundParams)} GROUP BY o.campaign_id`,
+        refundParams
+      );
+      return totalsFromRows(orders.rows, refunds.rows);
+    } catch (error) {
+      logger.error('Error getting campaign totals:', error);
+      throw new DatabaseError('Failed to get campaign totals');
+    }
+  }
+
+  async createPurchaseOrder(input: NewPurchaseOrder): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('create purchase order', async (client) => {
+      await requireVendor(client, input.vendorId);
+      const counter = await client.query(
+        `INSERT INTO po_counters (org_id, next_number) VALUES ($1, 2)
+         ON CONFLICT (org_id) DO UPDATE SET next_number = po_counters.next_number + 1
+         RETURNING next_number - 1 AS number`,
+        [currentOrgId()]
+      );
+      const created = await client.query(
+        `INSERT INTO purchase_orders (org_id, number, vendor_id, expected_at, notes, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+        [currentOrgId(), counter.rows[0].number, input.vendorId, input.expectedAt, input.notes, input.actorId]
+      );
+      await insertPoLines(client, created.rows[0].id, input.lines);
+      return readPoDetail(client, (await readPo(client, created.rows[0].id)) as PurchaseOrder);
+    });
+  }
+
+  async getLastPoVendors(variantIds: string[]): Promise<LastPoVendor[]> {
+    try {
+      if (variantIds.length === 0) return [];
+      const result = await this.pool.query(
+        `SELECT l.variant_id, p.vendor_id, v.name AS vendor_name, l.unit_cost_cents
+         FROM purchase_order_lines l
+         JOIN purchase_orders p ON p.id = l.po_id JOIN vendors v ON v.id = p.vendor_id
+         WHERE p.status <> 'cancelled' AND l.variant_id = ANY($1::uuid[])
+         ORDER BY p.number DESC`,
+        [variantIds]
+      );
+      return lastVendorsFromRows(result.rows);
+    } catch (error) {
+      logger.error('Error reading last purchase order vendors:', error);
+      throw new DatabaseError('Failed to read last vendors');
+    }
+  }
+
+  async getPurchaseOrder(id: string): Promise<PurchaseOrderDetail | null> {
+    try {
+      const po = await readPo(this.pool, id);
+      return po ? await readPoDetail(this.pool, po) : null;
+    } catch (error) {
+      logger.error('Error reading purchase order:', error);
+      throw new DatabaseError('Failed to read purchase order');
+    }
+  }
+
+  async listPurchaseOrders(
+    filter: PurchaseOrderFilter,
+    limit: number,
+    offset: number
+  ): Promise<{ purchaseOrders: PurchaseOrder[]; total: number }> {
+    try {
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (filter.status) where.push(`p.status = $${params.push(filter.status)}`);
+      if (filter.vendorId) where.push(`p.vendor_id = $${params.push(filter.vendorId)}`);
+      const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+      const rows = await this.pool.query(
+        `${PO_SELECT}${clause} ORDER BY p.number DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset]
+      );
+      const total = await this.pool.query(`SELECT COUNT(*) AS n FROM purchase_orders p${clause}`, params);
+      return { purchaseOrders: rows.rows.map(purchaseOrderFromRow), total: Number(total.rows[0].n) };
+    } catch (error) {
+      logger.error('Error listing purchase orders:', error);
+      throw new DatabaseError('Failed to list purchase orders');
+    }
+  }
+
+  async updatePurchaseOrder(id: string, patch: PurchaseOrderPatch): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('update purchase order', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertEditable(before);
+      if (patch.vendorId !== undefined) await requireVendor(client, patch.vendorId);
+      await client.query(
+        'UPDATE purchase_orders SET vendor_id = $2, expected_at = $3, notes = $4 WHERE id = $1',
+        [
+          id,
+          patch.vendorId ?? before.vendorId,
+          patch.expectedAt === undefined ? before.expectedAt : patch.expectedAt,
+          patch.notes === undefined ? before.notes : patch.notes,
+        ]
+      );
+      if (patch.lines) {
+        await client.query('DELETE FROM purchase_order_lines WHERE po_id = $1', [id]);
+        await insertPoLines(client, id, patch.lines);
+      }
+      return readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+    });
+  }
+
+  /** Send, cancel or close. Only sending emits an event (`purchase_order.sent`). */
+  async transitionPurchaseOrder(id: string, action: PoAction): Promise<PurchaseOrderDetail> {
+    return this.inTransaction('change purchase order status', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      assertAction(before, action);
+      await client.query('UPDATE purchase_orders SET status = $2 WHERE id = $1', [id, action]);
+      const po = await readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+      if (action === 'sent') await insertOutboxEvent(client, 'purchase_order.sent', purchaseOrderEventPayload(po));
+      return po;
+    });
+  }
+
+  /** Adds stock and records the cost for each line, then moves the status; all or nothing. */
+  async receivePurchaseOrder(id: string, requested: ReceiveLine[]): Promise<ReceivedPurchaseOrder> {
+    return this.inTransaction('receive purchase order', async (client) => {
+      const before = await readPo(client, id, true);
+      if (!before) throw new NotFoundError('Purchase order');
+      const current = await readPoDetail(client, before);
+      const plan = planReceive(before, current.lines, requested);
+      for (const { line, qty, unitCostCents } of plan.items) {
+        const moved = await client.query(
+          `UPDATE purchase_order_lines SET qty_received = qty_received + $2
+           WHERE id = $1 AND qty_received + $2 <= qty_ordered`,
+          [line.id, qty]
+        );
+        const stocked = await client.query(
+          'UPDATE product_variants SET stock = stock + $2, unit_cost_cents = $3 WHERE id = $1',
+          [line.variantId, qty, unitCostCents]
+        );
+        if (moved.rowCount === 0) throw new ConflictError('Cannot receive more than was ordered', 'PO_OVER_RECEIVE');
+        if (stocked.rowCount === 0) throw new ValidationError('A received product no longer exists');
+      }
+      await client.query('UPDATE purchase_orders SET status = $2 WHERE id = $1', [id, plan.status]);
+      const po = await readPoDetail(client, (await readPo(client, id)) as PurchaseOrder);
+      const receivedInFull = plan.status === 'received';
+      if (receivedInFull) await insertOutboxEvent(client, 'purchase_order.received', purchaseOrderEventPayload(po));
+      return { purchaseOrder: po, receivedInFull };
+    });
+  }
+
   // ===== Service Operations =====
   async getAllServices(): Promise<DbRow[]> {
     try {
@@ -1449,7 +4320,7 @@ export class PostgresAdapter {
         name: s.name,
         category: s.category,
         description: s.description,
-        basePrice: s.base_price ? parseFloat(s.base_price) : null,
+        basePrice: centsToDollarsOrNull(s.base_price_cents),
         unitType: s.unit_type,
         isActive: s.is_active,
         createdAt: new Date(s.created_at).getTime(),
@@ -1478,7 +4349,7 @@ export class PostgresAdapter {
         name: s.name,
         category: s.category,
         description: s.description,
-        basePrice: s.base_price ? parseFloat(s.base_price) : null,
+        basePrice: centsToDollarsOrNull(s.base_price_cents),
         unitType: s.unit_type,
         isActive: s.is_active,
         createdAt: new Date(s.created_at).getTime(),
@@ -1493,14 +4364,14 @@ export class PostgresAdapter {
   async createService(service: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
       const result = await this.pool.query(
-        `INSERT INTO services (name, category, description, base_price, unit_type, is_active)
+        `INSERT INTO services (name, category, description, base_price_cents, unit_type, is_active)
          VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING *`,
         [
           service.name,
           service.category,
           service.description,
-          service.basePrice,
+          toCentsOrNull(service.basePrice),
           service.unitType || 'flat',
           service.isActive !== false,
         ]
@@ -1512,7 +4383,7 @@ export class PostgresAdapter {
         name: s.name,
         category: s.category,
         description: s.description,
-        basePrice: s.base_price ? parseFloat(s.base_price) : null,
+        basePrice: centsToDollarsOrNull(s.base_price_cents),
         unitType: s.unit_type,
         isActive: s.is_active,
         createdAt: new Date(s.created_at).getTime(),
@@ -1531,7 +4402,7 @@ export class PostgresAdapter {
          SET name = COALESCE($1, name),
              category = COALESCE($2, category),
              description = COALESCE($3, description),
-             base_price = COALESCE($4, base_price),
+             base_price_cents = COALESCE($4, base_price_cents),
              unit_type = COALESCE($5, unit_type),
              is_active = COALESCE($6, is_active),
              updated_at = CURRENT_TIMESTAMP
@@ -1541,7 +4412,7 @@ export class PostgresAdapter {
           service.name,
           service.category,
           service.description,
-          service.basePrice,
+          toCentsOrNull(service.basePrice),
           service.unitType,
           service.isActive,
           id,
@@ -1558,7 +4429,7 @@ export class PostgresAdapter {
         name: s.name,
         category: s.category,
         description: s.description,
-        basePrice: s.base_price ? parseFloat(s.base_price) : null,
+        basePrice: centsToDollarsOrNull(s.base_price_cents),
         unitType: s.unit_type,
         isActive: s.is_active,
         createdAt: new Date(s.created_at).getTime(),
@@ -1612,10 +4483,12 @@ export class PostgresAdapter {
         email: u.email,
         name: u.name,
         status: u.status,
+        identityId: u.identity_id ?? null,
         roleIds: u.role_ids || [],
         roles: u.roles || [],
         pinSetAt: u.pin_set_at ? new Date(u.pin_set_at).getTime() : null,
         pinLockedUntil: u.pin_locked_until ? new Date(u.pin_locked_until).getTime() : null,
+        canOverride: Boolean(u.can_override),
         // The password lockout's counterpart to pinLockedUntil, so the admin
         // screen can offer the unlock for one exactly as it does for the other.
         passwordLockedUntil: u.password_locked_until
@@ -1693,6 +4566,8 @@ export class PostgresAdapter {
       if (user.passwordHash !== undefined) {
         updates.push(`password_hash = $${paramIndex++}`);
         values.push(user.passwordHash);
+        // A new password is a chosen one: it ends a provisioned account's forced change.
+        updates.push('must_change_password = false');
       }
       if (user.status !== undefined) {
         updates.push(`status = $${paramIndex++}`);
@@ -1708,10 +4583,13 @@ export class PostgresAdapter {
 
       values.push(id);
 
-      const result = await client.query(
-        `UPDATE users SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING *`,
-        values
-      );
+      // A roleIds-only patch has no columns to set; just load the row.
+      const result = updates.length > 0
+        ? await client.query(
+            `UPDATE users SET ${updates.join(', ')} WHERE id = $${paramIndex} RETURNING *`,
+            values
+          )
+        : await client.query('SELECT * FROM users WHERE id = $1', [id]);
 
       if (result.rows.length === 0) {
         await client.query('ROLLBACK');
@@ -1880,7 +4758,7 @@ export class PostgresAdapter {
   // ===== Settings Operations =====
   async getSettings(): Promise<any | null> {
     try {
-      const result = await this.pool.query('SELECT * FROM settings WHERE id = 1');
+      const result = await this.pool.query("SELECT * FROM settings WHERE org_id = current_setting('app.org_id')::uuid");
 
       if (result.rows.length === 0) {
         return null;
@@ -1889,6 +4767,9 @@ export class PostgresAdapter {
       const s = result.rows[0];
       return {
         taxRateDefault: s.tax_rate_default ? parseFloat(s.tax_rate_default) : 0,
+        taxMode: s.tax_mode,
+        taxRounding: s.tax_rounding,
+        taxDefaultTaxable: s.tax_default_taxable !== false,
         storeName: s.store_name,
         storeEmail: s.store_email,
         storePhone: s.store_phone,
@@ -1908,6 +4789,8 @@ export class PostgresAdapter {
         receiptFooterText: s.receipt_footer_text,
         receiptShowLogo: s.receipt_show_logo !== false,
         receiptShowBarcode: s.receipt_show_barcode !== false,
+        features: s.features || {},
+        providers: s.providers || {},
       };
     } catch (error) {
       logger.error('Error getting settings:', error);
@@ -1920,13 +4803,15 @@ export class PostgresAdapter {
       // Build dynamic update query for all fields
       const result = await this.pool.query(
         `INSERT INTO settings (
-          id, tax_rate_default, store_name, store_email, store_phone, timezone, 
+          tax_rate_default, store_name, store_email, store_phone, timezone, 
           logo_url, icon_url, brand_color, config,
           store_address, store_city, store_state, store_zip, store_number,
-          receipt_logo_url, receipt_header_text, receipt_footer_text, receipt_show_logo, receipt_show_barcode
+          receipt_logo_url, receipt_header_text, receipt_footer_text, receipt_show_logo, receipt_show_barcode,
+          features, providers
         )
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-         ON CONFLICT (id) DO UPDATE SET
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19,
+           COALESCE($20::jsonb, '{}'::jsonb), COALESCE($21::jsonb, '{}'::jsonb))
+         ON CONFLICT (org_id) DO UPDATE SET
            tax_rate_default = COALESCE($1, settings.tax_rate_default),
            store_name = COALESCE($2, settings.store_name),
            store_email = COALESCE($3, settings.store_email),
@@ -1945,7 +4830,9 @@ export class PostgresAdapter {
            receipt_header_text = COALESCE($16, settings.receipt_header_text),
            receipt_footer_text = COALESCE($17, settings.receipt_footer_text),
            receipt_show_logo = COALESCE($18, settings.receipt_show_logo),
-           receipt_show_barcode = COALESCE($19, settings.receipt_show_barcode)
+           receipt_show_barcode = COALESCE($19, settings.receipt_show_barcode),
+           features = COALESCE($20::jsonb, settings.features),
+           providers = COALESCE($21::jsonb, settings.providers)
          RETURNING *`,
         [
           settings.taxRateDefault,
@@ -1967,6 +4854,8 @@ export class PostgresAdapter {
           settings.receiptFooterText,
           settings.receiptShowLogo,
           settings.receiptShowBarcode,
+          settings.features ? JSON.stringify(settings.features) : null,
+          settings.providers ? JSON.stringify(settings.providers) : null,
         ]
       );
 
@@ -1991,6 +4880,8 @@ export class PostgresAdapter {
         receiptFooterText: s.receipt_footer_text,
         receiptShowLogo: s.receipt_show_logo !== false,
         receiptShowBarcode: s.receipt_show_barcode !== false,
+        features: s.features || {},
+        providers: s.providers || {},
       };
     } catch (error) {
       logger.error('Error updating settings:', error);
@@ -2143,16 +5034,7 @@ export class PostgresAdapter {
           if (!itemsMap.has(quoteId)) {
             itemsMap.set(quoteId, []);
           }
-          itemsMap.get(quoteId)!.push({
-            id: item.id,
-            quoteId: item.quote_id,
-            serviceId: item.service_id,
-            serviceName: item.service_name,
-            description: item.description,
-            quantity: parseFloat(item.quantity),
-            unitPrice: parseFloat(item.unit_price),
-            lineTotal: parseFloat(item.line_total),
-          });
+          itemsMap.get(quoteId)!.push(quoteItemFromRow(item));
         });
       }
 
@@ -2162,9 +5044,9 @@ export class PostgresAdapter {
         customerName: q.customer_name,
         customerEmail: q.customer_email,
         status: q.status,
-        subtotal: parseFloat(q.subtotal),
-        taxTotal: parseFloat(q.tax_total),
-        total: parseFloat(q.total),
+        subtotal: centsToDollars(q.subtotal_cents),
+        taxTotal: centsToDollars(q.tax_total_cents),
+        total: centsToDollars(q.total_cents),
         notes: q.notes,
         createdAt: new Date(q.created_at).getTime(),
         expiresAt: q.expires_at ? new Date(q.expires_at).getTime() : null,
@@ -2206,22 +5088,13 @@ export class PostgresAdapter {
         customerName: q.customer_name,
         customerEmail: q.customer_email,
         status: q.status,
-        subtotal: parseFloat(q.subtotal),
-        taxTotal: parseFloat(q.tax_total),
-        total: parseFloat(q.total),
+        subtotal: centsToDollars(q.subtotal_cents),
+        taxTotal: centsToDollars(q.tax_total_cents),
+        total: centsToDollars(q.total_cents),
         notes: q.notes,
         createdAt: new Date(q.created_at).getTime(),
         expiresAt: q.expires_at ? new Date(q.expires_at).getTime() : null,
-        items: itemsResult.rows.map((item) => ({
-          id: item.id,
-          quoteId: item.quote_id,
-          serviceId: item.service_id,
-          serviceName: item.service_name,
-          description: item.description,
-          quantity: parseFloat(item.quantity),
-          unitPrice: parseFloat(item.unit_price),
-          lineTotal: parseFloat(item.line_total),
-        })),
+        items: itemsResult.rows.map(quoteItemFromRow),
       };
     } catch (error) {
       logger.error('Error getting quote by ID:', error);
@@ -2258,16 +5131,7 @@ export class PostgresAdapter {
           if (!itemsMap.has(quoteId)) {
             itemsMap.set(quoteId, []);
           }
-          itemsMap.get(quoteId)!.push({
-            id: item.id,
-            quoteId: item.quote_id,
-            serviceId: item.service_id,
-            serviceName: item.service_name,
-            description: item.description,
-            quantity: parseFloat(item.quantity),
-            unitPrice: parseFloat(item.unit_price),
-            lineTotal: parseFloat(item.line_total),
-          });
+          itemsMap.get(quoteId)!.push(quoteItemFromRow(item));
         });
       }
 
@@ -2277,9 +5141,9 @@ export class PostgresAdapter {
         customerName: q.customer_name,
         customerEmail: q.customer_email,
         status: q.status,
-        subtotal: parseFloat(q.subtotal),
-        taxTotal: parseFloat(q.tax_total),
-        total: parseFloat(q.total),
+        subtotal: centsToDollars(q.subtotal_cents),
+        taxTotal: centsToDollars(q.tax_total_cents),
+        total: centsToDollars(q.total_cents),
         notes: q.notes,
         createdAt: new Date(q.created_at).getTime(),
         expiresAt: q.expires_at ? new Date(q.expires_at).getTime() : null,
@@ -2297,15 +5161,15 @@ export class PostgresAdapter {
       await client.query('BEGIN');
 
       const quoteResult = await client.query(
-        `INSERT INTO quotes (customer_id, status, subtotal, tax_total, total, notes, expires_at)
+        `INSERT INTO quotes (customer_id, status, subtotal_cents, tax_total_cents, total_cents, notes, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          RETURNING *`,
         [
           quote.customerId,
           quote.status || 'draft',
-          quote.subtotal,
-          quote.taxTotal || 0,
-          quote.total,
+          toCents(Number(quote.subtotal)),
+          toCents(Number(quote.taxTotal || 0)),
+          toCents(Number(quote.total)),
           quote.notes,
           quote.expiresAt ? new Date(quote.expiresAt as string) : null,
         ]
@@ -2317,27 +5181,20 @@ export class PostgresAdapter {
       if (Array.isArray(quote.items) && quote.items.length > 0) {
         for (const item of asRows(quote.items)) {
           const itemResult = await client.query(
-            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price, line_total)
-             VALUES ($1, $2, $3, $4, $5, $6)
+            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
              RETURNING *`,
             [
               newQuote.id,
               item.serviceId,
               item.description,
               item.quantity,
-              item.unitPrice,
-              item.lineTotal,
+              toCents(Number(item.unitPrice)),
+              toCents(Number(item.lineTotal)),
+              ...quoteItemProductColumns(item),
             ]
           );
-          items.push({
-            id: itemResult.rows[0].id,
-            quoteId: newQuote.id,
-            serviceId: itemResult.rows[0].service_id,
-            description: itemResult.rows[0].description,
-            quantity: parseFloat(itemResult.rows[0].quantity),
-            unitPrice: parseFloat(itemResult.rows[0].unit_price),
-            lineTotal: parseFloat(itemResult.rows[0].line_total),
-          });
+          items.push(quoteItemFromRow(itemResult.rows[0]));
         }
       }
 
@@ -2347,9 +5204,9 @@ export class PostgresAdapter {
         id: newQuote.id,
         customerId: newQuote.customer_id,
         status: newQuote.status,
-        subtotal: parseFloat(newQuote.subtotal),
-        taxTotal: parseFloat(newQuote.tax_total),
-        total: parseFloat(newQuote.total),
+        subtotal: centsToDollars(newQuote.subtotal_cents),
+        taxTotal: centsToDollars(newQuote.tax_total_cents),
+        total: centsToDollars(newQuote.total_cents),
         notes: newQuote.notes,
         createdAt: new Date(newQuote.created_at).getTime(),
         expiresAt: newQuote.expires_at ? new Date(newQuote.expires_at).getTime() : null,
@@ -2373,9 +5230,9 @@ export class PostgresAdapter {
         `UPDATE quotes SET
            customer_id = COALESCE($1, customer_id),
            status = COALESCE($2, status),
-           subtotal = COALESCE($3, subtotal),
-           tax_total = COALESCE($4, tax_total),
-           total = COALESCE($5, total),
+           subtotal_cents = COALESCE($3, subtotal_cents),
+           tax_total_cents = COALESCE($4, tax_total_cents),
+           total_cents = COALESCE($5, total_cents),
            notes = COALESCE($6, notes),
            expires_at = COALESCE($7, expires_at)
          WHERE id = $8
@@ -2383,9 +5240,9 @@ export class PostgresAdapter {
         [
           quote.customerId,
           quote.status,
-          quote.subtotal,
-          quote.taxTotal,
-          quote.total,
+          toCentsOrNull(quote.subtotal),
+          toCentsOrNull(quote.taxTotal),
+          toCentsOrNull(quote.total),
           quote.notes,
           quote.expiresAt ? new Date(quote.expiresAt as string) : null,
           id,
@@ -2402,9 +5259,9 @@ export class PostgresAdapter {
         await client.query('DELETE FROM quote_items WHERE quote_id = $1', [id]);
         for (const item of asRows(quote.items)) {
           await client.query(
-            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price, line_total)
-             VALUES ($1, $2, $3, $4, $5, $6)`,
-            [id, item.serviceId, item.description, item.quantity, item.unitPrice, item.lineTotal]
+            `INSERT INTO quote_items (quote_id, service_id, description, quantity, unit_price_cents, line_total_cents, product_id, variant_id, modifier_option_ids, notes)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [id, item.serviceId, item.description, item.quantity, toCents(Number(item.unitPrice)), toCents(Number(item.lineTotal)), ...quoteItemProductColumns(item)]
           );
         }
       }
@@ -2454,10 +5311,22 @@ export class PostgresAdapter {
 
   // ===== Order Operations Extended =====
   async getOrdersByCustomerEmail(email: string): Promise<DbRow[]> {
+    return this.getOrdersByCustomerField('customer_email', email);
+  }
+
+  /** Exact match on the phone stored with the sale (the POS copies it from the customer record). */
+  async getOrdersByCustomerPhone(phone: string): Promise<DbRow[]> {
+    return this.getOrdersByCustomerField('customer_phone', phone);
+  }
+
+  private async getOrdersByCustomerField(
+    column: 'customer_email' | 'customer_phone',
+    value: string
+  ): Promise<DbRow[]> {
     try {
       const result = await this.pool.query(
-        `SELECT * FROM orders WHERE customer_email = $1 ORDER BY created_at DESC`,
-        [email]
+        `SELECT * FROM orders WHERE ${column} = $1 ORDER BY created_at DESC`,
+        [value]
       );
 
       const orderIds = result.rows.map(o => o.id);
@@ -2483,7 +5352,7 @@ export class PostgresAdapter {
         items: itemsMap.get(order.id) || [],
       }));
     } catch (error) {
-      logger.error('Error getting orders by customer email:', error);
+      logger.error(`Error getting orders by ${column}:`, error);
       throw new DatabaseError('Failed to get orders');
     }
   }
@@ -2570,17 +5439,7 @@ export class PostgresAdapter {
         return null;
       }
 
-      const k = result.rows[0];
-      return {
-        id: k.id,
-        name: k.name,
-        keyPrefix: k.key_prefix,
-        keyHash: k.key_hash,
-        scopes: k.scopes || ['read'],
-        rateLimit: k.rate_limit,
-        isActive: k.is_active,
-        expiresAt: k.expires_at ? new Date(k.expires_at).getTime() : null,
-      };
+      return mapApiKeyForAuth(result.rows[0]);
     } catch (error) {
       logger.error('Error getting API key by prefix:', error);
       throw new DatabaseError('Failed to get API key');
@@ -2689,7 +5548,7 @@ export class PostgresAdapter {
     try {
       let query = `
         SELECT r.*, 
-               o.total as original_order_total,
+               o.total_cents as original_order_total_cents,
                u.name as created_by_name,
                c.name as customer_name
         FROM returns r
@@ -2733,7 +5592,7 @@ export class PostgresAdapter {
     try {
       const returnResult = await this.pool.query(
         `SELECT r.*, 
-                o.total as original_order_total,
+                o.total_cents as original_order_total_cents,
                 u.name as created_by_name,
                 a.name as approved_by_name,
                 c.name as customer_name
@@ -2768,8 +5627,8 @@ export class PostgresAdapter {
         color: item.color,
         originalQuantity: item.original_quantity,
         returnQuantity: item.return_quantity,
-        unitPrice: parseFloat(item.unit_price),
-        lineTotal: parseFloat(item.line_total),
+        unitPrice: centsToDollars(item.unit_price_cents),
+        lineTotal: centsToDollars(item.line_total_cents),
         condition: item.condition,
         restocked: item.restocked,
         restockedAt: item.restocked_at ? new Date(item.restocked_at).getTime() : null,
@@ -2820,8 +5679,8 @@ export class PostgresAdapter {
             variantId: item.variant_id,
             nameSnapshot: item.name_snapshot,
             returnQuantity: item.return_quantity,
-            unitPrice: parseFloat(item.unit_price),
-            lineTotal: parseFloat(item.line_total),
+            unitPrice: centsToDollars(item.unit_price_cents),
+            lineTotal: centsToDollars(item.line_total_cents),
           });
           itemsByReturn.set(item.return_id, bucket);
         }
@@ -2872,7 +5731,7 @@ export class PostgresAdapter {
   async getReturnsByCustomer(customerId: string): Promise<DbRow[]> {
     try {
       const result = await this.pool.query(
-        `SELECT r.*, o.total as original_order_total
+        `SELECT r.*, o.total_cents as original_order_total_cents
          FROM returns r
          LEFT JOIN orders o ON r.original_order_id = o.id
          WHERE r.customer_id = $1
@@ -2897,12 +5756,12 @@ export class PostgresAdapter {
         `INSERT INTO returns (
           original_order_id, return_number, return_type, status,
           customer_email, customer_phone, customer_id,
-          subtotal, tax_total, total,
+          subtotal_cents, tax_total_cents, total_cents,
           refund_method, refund_status,
           reason_code, reason_details, internal_notes,
-          restock_items, restocking_fee, created_by,
-          register_id, cashier_user_id, override_by_user_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+          restock_items, restocking_fee_cents, created_by,
+          register_id, cashier_user_id, override_by_user_id, tip_cents
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
         RETURNING *`,
         [
           returnData.originalOrderId,
@@ -2912,24 +5771,34 @@ export class PostgresAdapter {
           returnData.customerEmail,
           returnData.customerPhone,
           returnData.customerId,
-          returnData.subtotal,
-          returnData.taxTotal || 0,
-          returnData.total,
+          toCents(Number(returnData.subtotal)),
+          toCents(Number(returnData.taxTotal || 0)),
+          toCents(Number(returnData.total)),
           returnData.refundMethod,
           returnData.refundStatus || 'pending',
           returnData.reasonCode,
           returnData.reasonDetails,
           returnData.internalNotes,
           returnData.restockItems !== false,
-          returnData.restockingFee || 0,
+          toCents(Number(returnData.restockingFee || 0)),
           returnData.createdBy,
           returnData.registerId ?? null,
           returnData.cashierUserId ?? null,
           returnData.overrideByUserId ?? null,
+          toCents(Number(returnData.tip || 0)),
         ]
       );
 
       const returnId = returnResult.rows[0].id;
+
+      // Negative per-rate rows, so the tax-by-rate report nets the refund against the sale.
+      for (const t of (returnData.taxLines as OrderTaxLineInput[] | undefined) ?? []) {
+        await client.query(
+          `INSERT INTO order_tax_lines (order_id, return_id, rate_id, name, rate_bps, taxable_cents, tax_cents)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [returnData.originalOrderId, returnId, t.rateId, t.name, t.rateBps, t.taxableCents, t.taxCents]
+        );
+      }
 
       // Insert return items
       for (const item of asRows(returnData.items)) {
@@ -2938,7 +5807,7 @@ export class PostgresAdapter {
             return_id, original_order_item_id, product_id, variant_id,
             name_snapshot, size, color,
             original_quantity, return_quantity,
-            unit_price, line_total, condition, notes
+            unit_price_cents, line_total_cents, condition, notes
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
           [
             returnId,
@@ -2950,13 +5819,20 @@ export class PostgresAdapter {
             item.color,
             item.originalQuantity,
             item.returnQuantity,
-            item.unitPrice,
-            item.lineTotal,
+            toCents(Number(item.unitPrice)),
+            toCents(Number(item.lineTotal)),
             item.condition || 'good',
             item.notes,
           ]
         );
       }
+
+      await insertOutboxEvent(client, 'order.refunded', {
+        id: returnId,
+        originalOrderId: returnData.originalOrderId,
+        returnNumber: returnData.returnNumber,
+        total: returnData.total,
+      });
 
       await client.query('COMMIT');
 
@@ -3002,7 +5878,7 @@ export class PostgresAdapter {
           refund_method = COALESCE($2, refund_method),
           refund_processed_at = COALESCE(to_timestamp($3 / 1000.0), refund_processed_at),
           store_credit_code = COALESCE($4, store_credit_code),
-          store_credit_amount = COALESCE($5, store_credit_amount),
+          store_credit_amount_cents = COALESCE($5, store_credit_amount_cents),
           updated_at = NOW()
         WHERE id = $6
         RETURNING *`,
@@ -3011,7 +5887,7 @@ export class PostgresAdapter {
           data.refundMethod,
           data.refundProcessedAt,
           data.storeCreditCode,
-          data.storeCreditAmount,
+          toCentsOrNull(data.storeCreditAmount),
           id,
         ]
       );
@@ -3047,8 +5923,8 @@ export class PostgresAdapter {
           COUNT(CASE WHEN status = 'completed' THEN 1 END) as completed_returns,
           COUNT(CASE WHEN status = 'pending' THEN 1 END) as pending_returns,
           COUNT(CASE WHEN status = 'rejected' THEN 1 END) as rejected_returns,
-          COALESCE(SUM(CASE WHEN status = 'completed' THEN total ELSE 0 END), 0) as total_refunded,
-          COALESCE(SUM(CASE WHEN refund_method = 'store_credit' THEN store_credit_amount ELSE 0 END), 0) as total_store_credits,
+          COALESCE(SUM(CASE WHEN status = 'completed' THEN total_cents ELSE 0 END), 0) as total_refunded_cents,
+          COALESCE(SUM(CASE WHEN refund_method = 'store_credit' THEN store_credit_amount_cents ELSE 0 END), 0) as total_store_credits_cents,
           COUNT(DISTINCT customer_id) as unique_customers
         FROM returns
         WHERE 1=1 ${whereClause}`,
@@ -3061,8 +5937,8 @@ export class PostgresAdapter {
         completedReturns: parseInt(stats.completed_returns),
         pendingReturns: parseInt(stats.pending_returns),
         rejectedReturns: parseInt(stats.rejected_returns),
-        totalRefunded: parseFloat(stats.total_refunded),
-        totalStoreCredits: parseFloat(stats.total_store_credits),
+        totalRefunded: centsToDollars(stats.total_refunded_cents),
+        totalStoreCredits: centsToDollars(stats.total_store_credits_cents),
         uniqueCustomers: parseInt(stats.unique_customers),
       };
     } catch (error) {
@@ -3080,7 +5956,7 @@ export class PostgresAdapter {
       const completedAt = status === 'completed' || status === 'succeeded' ? new Date() : null;
       const result = await this.pool.query(
         `INSERT INTO refund_transactions (
-          return_id, order_id, transaction_type, amount, currency,
+          return_id, order_id, transaction_type, amount_cents, currency,
           payment_method, processor_transaction_id, processor_response,
           status, failure_reason, processed_by, completed_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
@@ -3089,7 +5965,7 @@ export class PostgresAdapter {
           data.returnId,
           data.orderId,
           data.transactionType,
-          data.amount,
+          toCents(Number(data.amount)),
           data.currency || 'USD',
           data.paymentMethod,
           data.processorTransactionId,
@@ -3101,7 +5977,7 @@ export class PostgresAdapter {
         ]
       );
 
-      return result.rows[0];
+      return mapRefundTransactionRow(result.rows[0]);
     } catch (error) {
       logger.error('Error creating refund transaction:', error);
       throw new DatabaseError('Failed to create refund transaction');
@@ -3113,7 +5989,7 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `INSERT INTO store_credits (
           customer_id, customer_email, return_id, code,
-          original_amount, remaining_amount, status, expires_at
+          original_amount_cents, remaining_amount_cents, status, expires_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8 / 1000.0))
         RETURNING *`,
         [
@@ -3121,8 +5997,8 @@ export class PostgresAdapter {
           data.customerEmail,
           data.returnId,
           data.code,
-          data.originalAmount,
-          data.remainingAmount,
+          toCents(Number(data.originalAmount)),
+          toCents(Number(data.remainingAmount)),
           data.status || 'active',
           data.expiresAt,
         ]
@@ -3164,16 +6040,16 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `UPDATE store_credits
-         SET remaining_amount = remaining_amount - $2,
-             status = CASE WHEN remaining_amount - $2 <= 0 THEN 'used' ELSE status END,
-             used_at = CASE WHEN remaining_amount - $2 <= 0 THEN NOW() ELSE used_at END,
+         SET remaining_amount_cents = remaining_amount_cents - $2,
+             status = CASE WHEN remaining_amount_cents - $2 <= 0 THEN 'used' ELSE status END,
+             used_at = CASE WHEN remaining_amount_cents - $2 <= 0 THEN NOW() ELSE used_at END,
              used_order_id = COALESCE($3, used_order_id)
          WHERE UPPER(code) = UPPER($1)
            AND status = 'active'
-           AND remaining_amount >= $2
+           AND remaining_amount_cents >= $2
            AND (expires_at IS NULL OR expires_at > NOW())
          RETURNING *`,
-        [code, amount, orderId ?? null]
+        [code, toCents(amount), orderId ?? null]
       );
 
       return result.rows[0] ? mapStoreCreditRow(result.rows[0]) : null;
@@ -3236,6 +6112,104 @@ export class PostgresAdapter {
   }
 
   // Receipt email logging
+  async createMessageLog(entry: MessageLogEntry): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO message_log (channel, template, recipient, status, provider_message_id, error, via)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [entry.channel, entry.template, entry.recipient, entry.status, entry.providerMessageId ?? null, entry.error ?? null, entry.via ?? null]
+      );
+    } catch (error) {
+      logger.error('Error writing message log:', error);
+      throw new DatabaseError('Failed to write message log');
+    }
+  }
+
+  async countPlatformMessagesSince(channel: 'email' | 'sms', since: Date): Promise<number> {
+    try {
+      const result = await this.pool.query(
+        `SELECT COUNT(*)::int AS n FROM message_log WHERE channel = $1 AND via = 'platform' AND status = 'sent' AND created_at >= $2`,
+        [channel, since]
+      );
+      return Number(result.rows[0]?.n ?? 0);
+    } catch (error) {
+      logger.error('Error counting platform messages:', error);
+      throw new DatabaseError('Failed to count platform messages');
+    }
+  }
+
+  async getMessageLogs(limit: number, offset: number): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query(
+        'SELECT * FROM message_log ORDER BY created_at DESC LIMIT $1 OFFSET $2',
+        [limit, offset]
+      );
+      return result.rows.map(mapMessageLogRow);
+    } catch (error) {
+      logger.error('Error getting message logs:', error);
+      throw new DatabaseError('Failed to get message logs');
+    }
+  }
+
+  async getMessageTemplates(): Promise<MessageTemplateRow[]> {
+    try {
+      const result = await this.pool.query('SELECT key, channel, subject, body, enabled FROM message_templates');
+      return result.rows.map(mapMessageTemplateRow);
+    } catch (error) {
+      logger.error('Error getting message templates:', error);
+      throw new DatabaseError('Failed to get message templates');
+    }
+  }
+
+  async upsertMessageTemplate(t: MessageTemplateRow): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO message_templates (key, channel, subject, body, enabled)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (org_id, key, channel)
+         DO UPDATE SET subject = EXCLUDED.subject, body = EXCLUDED.body, enabled = EXCLUDED.enabled, updated_at = NOW()`,
+        [t.key, t.channel, t.subject, t.body, t.enabled]
+      );
+    } catch (error) {
+      logger.error('Error saving message template:', error);
+      throw new DatabaseError('Failed to save message template');
+    }
+  }
+
+  // SMS consent
+  async getSmsConsent(phone: string): Promise<'opted_in' | 'opted_out' | null> {
+    try {
+      const result = await this.pool.query('SELECT status FROM sms_consent WHERE phone = $1', [phone]);
+      return (result.rows[0]?.status as 'opted_in' | 'opted_out' | undefined) ?? null;
+    } catch (error) {
+      logger.error('Error getting SMS consent:', error);
+      throw new DatabaseError('Failed to get SMS consent');
+    }
+  }
+
+  async listSmsConsent(): Promise<Array<{ phone: string; status: 'opted_in' | 'opted_out' }>> {
+    try {
+      const result = await this.pool.query('SELECT phone, status FROM sms_consent');
+      return result.rows;
+    } catch (error) {
+      logger.error('Error listing SMS consent:', error);
+      throw new DatabaseError('Failed to list SMS consent');
+    }
+  }
+
+  async setSmsConsent(phone: string, status: 'opted_in' | 'opted_out', source: string): Promise<void> {
+    try {
+      await this.pool.query(
+        `INSERT INTO sms_consent (phone, status, source) VALUES ($1, $2, $3)
+         ON CONFLICT (org_id, phone) DO UPDATE SET status = EXCLUDED.status, source = EXCLUDED.source, updated_at = NOW()`,
+        [phone, status, source]
+      );
+    } catch (error) {
+      logger.error('Error setting SMS consent:', error);
+      throw new DatabaseError('Failed to set SMS consent');
+    }
+  }
+
   async logReceiptEmail(data: any): Promise<any> {
     try {
       const result = await this.pool.query(
@@ -3323,16 +6297,28 @@ export class PostgresAdapter {
         params.push(filters.customerEmail);
       }
       if (filters.minAmount !== undefined) {
-        query += ` AND o.total >= $${paramIndex++}`;
-        params.push(filters.minAmount);
+        query += ` AND o.total_cents >= $${paramIndex++}`;
+        params.push(toCents(Number(filters.minAmount)));
       }
       if (filters.maxAmount !== undefined) {
-        query += ` AND o.total <= $${paramIndex++}`;
-        params.push(filters.maxAmount);
+        query += ` AND o.total_cents <= $${paramIndex++}`;
+        params.push(toCents(Number(filters.maxAmount)));
       }
       if (filters.paymentMethod) {
         query += ` AND o.payment_method = $${paramIndex++}`;
         params.push(filters.paymentMethod);
+      }
+      // 'instore' is the sales rung at a register (no external source); anything else names a sender.
+      if (filters.source === 'instore') {
+        query += ' AND o.external_source IS NULL';
+      } else if (filters.source) {
+        query += ` AND o.external_source = $${paramIndex++}`;
+        params.push(filters.source);
+      }
+
+      if (filters.campaignId) {
+        query += ` AND o.campaign_id = $${paramIndex++}`;
+        params.push(filters.campaignId);
       }
 
       query += ' GROUP BY o.id ORDER BY o.created_at DESC';
@@ -3369,25 +6355,26 @@ export class PostgresAdapter {
       customerPhone: row.customer_phone,
       customerId: row.customer_id,
       customerName: row.customer_name,
-      subtotal: parseFloat(row.subtotal),
-      taxTotal: parseFloat(row.tax_total),
-      total: parseFloat(row.total),
+      subtotal: centsToDollars(row.subtotal_cents),
+      taxTotal: centsToDollars(row.tax_total_cents),
+      tip: centsToDollars(row.tip_cents ?? 0),
+      total: centsToDollars(row.total_cents),
       refundMethod: row.refund_method,
       refundStatus: row.refund_status,
       refundProcessedAt: row.refund_processed_at ? new Date(row.refund_processed_at).getTime() : null,
       refundReference: row.refund_reference,
-      storeCreditAmount: row.store_credit_amount ? parseFloat(row.store_credit_amount) : 0,
+      storeCreditAmount: centsToDollars(row.store_credit_amount_cents ?? 0),
       storeCreditCode: row.store_credit_code,
       reasonCode: row.reason_code,
       reasonDetails: row.reason_details,
       internalNotes: row.internal_notes,
       restockItems: row.restock_items,
-      restockingFee: row.restocking_fee ? parseFloat(row.restocking_fee) : 0,
+      restockingFee: centsToDollars(row.restocking_fee_cents ?? 0),
       createdBy: row.created_by,
       createdByName: row.created_by_name,
       approvedBy: row.approved_by,
       approvedByName: row.approved_by_name,
-      originalOrderTotal: row.original_order_total ? parseFloat(row.original_order_total) : null,
+      originalOrderTotal: centsToDollarsOrNull(row.original_order_total_cents),
       createdAt: new Date(row.created_at).getTime(),
       updatedAt: new Date(row.updated_at).getTime(),
       registerId: row.register_id ?? null,
@@ -3436,16 +6423,16 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `INSERT INTO discount_types (
-          name, description, code, discount_type, discount_value,
-          min_purchase, max_discount, applies_to, applicable_ids,
-          requires_approval, approval_threshold, requires_employee_id,
+          name, description, code, discount_type, discount_value_scaled,
+          min_purchase_cents, max_discount_cents, applies_to, applicable_ids,
+          requires_approval, approval_threshold_cents, requires_employee_id,
           display_order, color, icon, show_in_pos, is_active
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         RETURNING *`,
         [
-          data.name, data.description, data.code, data.discountType, data.discountValue,
-          data.minPurchase || 0, data.maxDiscount, data.appliesTo || 'all', data.applicableIds || [],
-          data.requiresApproval || false, data.approvalThreshold, data.requiresEmployeeId || false,
+          data.name, data.description, data.code, data.discountType, toCents(Number(data.discountValue)),
+          toCents(Number(data.minPurchase || 0)), toCentsOrNull(data.maxDiscount), data.appliesTo || 'all', data.applicableIds || [],
+          data.requiresApproval || false, toCentsOrNull(data.approvalThreshold), data.requiresEmployeeId || false,
           data.displayOrder || 0, data.color || 'gray', data.icon, data.showInPos !== false, data.isActive !== false
         ]
       );
@@ -3466,13 +6453,13 @@ export class PostgresAdapter {
       if (data.description !== undefined) { fields.push(`description = $${idx++}`); values.push(data.description); }
       if (data.code !== undefined) { fields.push(`code = $${idx++}`); values.push(data.code); }
       if (data.discountType !== undefined) { fields.push(`discount_type = $${idx++}`); values.push(data.discountType); }
-      if (data.discountValue !== undefined) { fields.push(`discount_value = $${idx++}`); values.push(data.discountValue); }
-      if (data.minPurchase !== undefined) { fields.push(`min_purchase = $${idx++}`); values.push(data.minPurchase); }
-      if (data.maxDiscount !== undefined) { fields.push(`max_discount = $${idx++}`); values.push(data.maxDiscount); }
+      if (data.discountValue !== undefined) { fields.push(`discount_value_scaled = $${idx++}`); values.push(toCentsOrNull(data.discountValue)); }
+      if (data.minPurchase !== undefined) { fields.push(`min_purchase_cents = $${idx++}`); values.push(toCentsOrNull(data.minPurchase)); }
+      if (data.maxDiscount !== undefined) { fields.push(`max_discount_cents = $${idx++}`); values.push(toCentsOrNull(data.maxDiscount)); }
       if (data.appliesTo !== undefined) { fields.push(`applies_to = $${idx++}`); values.push(data.appliesTo); }
       if (data.applicableIds !== undefined) { fields.push(`applicable_ids = $${idx++}`); values.push(data.applicableIds); }
       if (data.requiresApproval !== undefined) { fields.push(`requires_approval = $${idx++}`); values.push(data.requiresApproval); }
-      if (data.approvalThreshold !== undefined) { fields.push(`approval_threshold = $${idx++}`); values.push(data.approvalThreshold); }
+      if (data.approvalThreshold !== undefined) { fields.push(`approval_threshold_cents = $${idx++}`); values.push(toCentsOrNull(data.approvalThreshold)); }
       if (data.requiresEmployeeId !== undefined) { fields.push(`requires_employee_id = $${idx++}`); values.push(data.requiresEmployeeId); }
       if (data.displayOrder !== undefined) { fields.push(`display_order = $${idx++}`); values.push(data.displayOrder); }
       if (data.color !== undefined) { fields.push(`color = $${idx++}`); values.push(data.color); }
@@ -3513,13 +6500,13 @@ export class PostgresAdapter {
       description: row.description,
       code: row.code,
       discountType: row.discount_type,
-      discountValue: parseFloat(row.discount_value),
-      minPurchase: parseFloat(row.min_purchase || 0),
-      maxDiscount: row.max_discount ? parseFloat(row.max_discount) : null,
+      discountValue: centsToDollars(row.discount_value_scaled),
+      minPurchase: centsToDollars(row.min_purchase_cents || 0),
+      maxDiscount: centsToDollarsOrNull(row.max_discount_cents),
       appliesTo: row.applies_to,
       applicableIds: row.applicable_ids || [],
       requiresApproval: row.requires_approval,
-      approvalThreshold: row.approval_threshold ? parseFloat(row.approval_threshold) : null,
+      approvalThreshold: centsToDollarsOrNull(row.approval_threshold_cents),
       requiresEmployeeId: row.requires_employee_id,
       displayOrder: row.display_order,
       color: row.color,
@@ -3569,9 +6556,9 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `INSERT INTO promo_codes (
-          code, name, description, discount_type, discount_value,
+          code, name, description, discount_type, discount_value_scaled,
           buy_quantity, get_quantity, get_product_id,
-          min_purchase, max_discount, min_items,
+          min_purchase_cents, max_discount_cents, min_items,
           applies_to, applicable_ids, excluded_ids,
           first_order_only, specific_customers, customer_groups,
           max_uses, max_uses_per_customer,
@@ -3579,9 +6566,9 @@ export class PostgresAdapter {
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
         RETURNING *`,
         [
-          data.code.toUpperCase(), data.name, data.description, data.discountType, data.discountValue,
+          data.code.toUpperCase(), data.name, data.description, data.discountType, toCents(Number(data.discountValue)),
           data.buyQuantity, data.getQuantity, data.getProductId,
-          data.minPurchase || 0, data.maxDiscount, data.minItems || 0,
+          toCents(Number(data.minPurchase || 0)), toCentsOrNull(data.maxDiscount), data.minItems || 0,
           data.appliesTo || 'all', data.applicableIds || [], data.excludedIds || [],
           data.firstOrderOnly || false, data.specificCustomers || [], data.customerGroups || [],
           data.maxUses, data.maxUsesPerCustomer || 1,
@@ -3606,15 +6593,26 @@ export class PostgresAdapter {
       if (data.name !== undefined) { fields.push(`name = $${idx++}`); values.push(data.name); }
       if (data.description !== undefined) { fields.push(`description = $${idx++}`); values.push(data.description); }
       if (data.discountType !== undefined) { fields.push(`discount_type = $${idx++}`); values.push(data.discountType); }
-      if (data.discountValue !== undefined) { fields.push(`discount_value = $${idx++}`); values.push(data.discountValue); }
-      if (data.minPurchase !== undefined) { fields.push(`min_purchase = $${idx++}`); values.push(data.minPurchase); }
-      if (data.maxDiscount !== undefined) { fields.push(`max_discount = $${idx++}`); values.push(data.maxDiscount); }
+      if (data.discountValue !== undefined) { fields.push(`discount_value_scaled = $${idx++}`); values.push(toCentsOrNull(data.discountValue)); }
+      if (data.minPurchase !== undefined) { fields.push(`min_purchase_cents = $${idx++}`); values.push(toCentsOrNull(data.minPurchase)); }
+      if (data.maxDiscount !== undefined) { fields.push(`max_discount_cents = $${idx++}`); values.push(toCentsOrNull(data.maxDiscount)); }
       if (data.maxUses !== undefined) { fields.push(`max_uses = $${idx++}`); values.push(data.maxUses); }
       if (data.maxUsesPerCustomer !== undefined) { fields.push(`max_uses_per_customer = $${idx++}`); values.push(data.maxUsesPerCustomer); }
       if (data.startsAt !== undefined) { fields.push(`starts_at = $${idx++}`); values.push(new Date(data.startsAt)); }
       if (data.expiresAt !== undefined) { fields.push(`expires_at = $${idx++}`); values.push(data.expiresAt ? new Date(data.expiresAt) : null); }
       if (data.isActive !== undefined) { fields.push(`is_active = $${idx++}`); values.push(data.isActive); }
       if (data.stackable !== undefined) { fields.push(`stackable = $${idx++}`); values.push(data.stackable); }
+      if (data.minItems !== undefined) { fields.push(`min_items = $${idx++}`); values.push(data.minItems); }
+      if (data.firstOrderOnly !== undefined) { fields.push(`first_order_only = $${idx++}`); values.push(data.firstOrderOnly); }
+      if (data.specificCustomers !== undefined) { fields.push(`specific_customers = $${idx++}`); values.push(data.specificCustomers); }
+      if (data.appliesTo !== undefined) { fields.push(`applies_to = $${idx++}`); values.push(data.appliesTo); }
+      if (data.applicableIds !== undefined) { fields.push(`applicable_ids = $${idx++}`); values.push(data.applicableIds); }
+      if (data.excludedIds !== undefined) { fields.push(`excluded_ids = $${idx++}`); values.push(data.excludedIds); }
+      if (data.buyQuantity !== undefined) { fields.push(`buy_quantity = $${idx++}`); values.push(data.buyQuantity); }
+      if (data.getQuantity !== undefined) { fields.push(`get_quantity = $${idx++}`); values.push(data.getQuantity); }
+      if (data.getProductId !== undefined) { fields.push(`get_product_id = $${idx++}`); values.push(data.getProductId); }
+      if (data.customerGroups !== undefined) { fields.push(`customer_groups = $${idx++}`); values.push(data.customerGroups); }
+      if (data.priority !== undefined) { fields.push(`priority = $${idx++}`); values.push(data.priority); }
 
       if (fields.length === 0) return this.getPromoCodeById(id);
 
@@ -3650,6 +6648,7 @@ export class PostgresAdapter {
       );
     } catch (error) {
       logger.error('Error incrementing promo code usage:', error);
+      throw new DatabaseError('Failed to increment promo code usage');
     }
   }
 
@@ -3662,7 +6661,7 @@ export class PostgresAdapter {
       return parseInt(result.rows[0].count);
     } catch (error) {
       logger.error('Error getting promo code usage by customer:', error);
-      return 0;
+      throw new DatabaseError('Failed to get promo code usage');
     }
   }
 
@@ -3673,12 +6672,12 @@ export class PostgresAdapter {
       name: row.name,
       description: row.description,
       discountType: row.discount_type,
-      discountValue: parseFloat(row.discount_value),
+      discountValue: centsToDollars(row.discount_value_scaled),
       buyQuantity: row.buy_quantity,
       getQuantity: row.get_quantity,
       getProductId: row.get_product_id,
-      minPurchase: parseFloat(row.min_purchase || 0),
-      maxDiscount: row.max_discount ? parseFloat(row.max_discount) : null,
+      minPurchase: centsToDollars(row.min_purchase_cents || 0),
+      maxDiscount: centsToDollarsOrNull(row.max_discount_cents),
       minItems: row.min_items || 0,
       appliesTo: row.applies_to,
       applicableIds: row.applicable_ids || [],
@@ -3739,14 +6738,14 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `INSERT INTO employee_discounts (
-          user_id, discount_percentage, max_discount_amount,
-          requires_manager_approval_above, allowed_categories,
+          user_id, discount_percentage, max_discount_amount_cents,
+          requires_manager_approval_above_cents, allowed_categories,
           is_active, approved_by, approved_at
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8 / 1000.0))
         ON CONFLICT (user_id) DO UPDATE SET
           discount_percentage = EXCLUDED.discount_percentage,
-          max_discount_amount = EXCLUDED.max_discount_amount,
-          requires_manager_approval_above = EXCLUDED.requires_manager_approval_above,
+          max_discount_amount_cents = EXCLUDED.max_discount_amount_cents,
+          requires_manager_approval_above_cents = EXCLUDED.requires_manager_approval_above_cents,
           allowed_categories = EXCLUDED.allowed_categories,
           is_active = EXCLUDED.is_active,
           approved_by = EXCLUDED.approved_by,
@@ -3754,8 +6753,8 @@ export class PostgresAdapter {
           updated_at = NOW()
         RETURNING *`,
         [
-          data.userId, data.discountPercentage || 10, data.maxDiscountAmount,
-          data.requiresManagerApprovalAbove, data.allowedCategories || [],
+          data.userId, data.discountPercentage || 10, toCentsOrNull(data.maxDiscountAmount),
+          toCentsOrNull(data.requiresManagerApprovalAbove), data.allowedCategories || [],
           data.isActive !== false, data.approvedBy, data.approvedAt
         ]
       );
@@ -3786,10 +6785,10 @@ export class PostgresAdapter {
       userName: row.user_name,
       userEmail: row.user_email,
       discountPercentage: parseFloat(row.discount_percentage),
-      maxDiscountAmount: row.max_discount_amount ? parseFloat(row.max_discount_amount) : null,
-      currentMonthUsage: parseFloat(row.current_month_usage || 0),
+      maxDiscountAmount: centsToDollarsOrNull(row.max_discount_amount_cents),
+      currentMonthUsage: centsToDollars(row.current_month_usage_cents || 0),
       lastResetAt: row.last_reset_at ? new Date(row.last_reset_at).getTime() : null,
-      requiresManagerApprovalAbove: row.requires_manager_approval_above ? parseFloat(row.requires_manager_approval_above) : null,
+      requiresManagerApprovalAbove: centsToDollarsOrNull(row.requires_manager_approval_above_cents),
       allowedCategories: row.allowed_categories || [],
       isActive: row.is_active,
       approvedBy: row.approved_by,
@@ -3845,8 +6844,8 @@ export class PostgresAdapter {
         discountCode: r.discount_code,
         discountName: r.discount_name,
         discountType: r.discount_type,
-        discountValue: r.discount_value ? parseFloat(r.discount_value) : null,
-        discountAmount: parseFloat(r.discount_amount),
+        discountValue: centsToDollarsOrNull(r.discount_value_scaled),
+        discountAmount: centsToDollars(r.discount_amount_cents),
         manualReason: r.manual_reason,
         customerId: r.customer_id,
         customerEmail: r.customer_email,
@@ -3870,7 +6869,7 @@ export class PostgresAdapter {
         `INSERT INTO discount_usage (
           order_id, quote_id, discount_source,
           discount_type_id, promo_code_id, employee_discount_id,
-          discount_code, discount_name, discount_type, discount_value, discount_amount,
+          discount_code, discount_name, discount_type, discount_value_scaled, discount_amount_cents,
           manual_reason, customer_id, customer_email,
           requires_approval, approved_by, approval_status, applied_by
         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
@@ -3878,12 +6877,17 @@ export class PostgresAdapter {
         [
           data.orderId, data.quoteId, data.discountSource,
           data.discountTypeId, data.promoCodeId, data.employeeDiscountId,
-          data.discountCode, data.discountName, data.discountType, data.discountValue, data.discountAmount,
+          data.discountCode, data.discountName, data.discountType, toCentsOrNull(data.discountValue), toCents(Number(data.discountAmount)),
           data.manualReason, data.customerId, data.customerEmail,
           data.requiresApproval || false, data.approvedBy, data.approvalStatus || 'none', data.appliedBy
         ]
       );
-      return result.rows[0];
+      const { discount_value_scaled, discount_amount_cents, ...rest } = result.rows[0];
+      return {
+        ...rest,
+        discount_value: centsToDollarsOrNull(discount_value_scaled),
+        discount_amount: centsToDollars(discount_amount_cents),
+      };
     } catch (error) {
       logger.error('Error logging discount usage:', error);
       throw new DatabaseError('Failed to log discount usage');
@@ -3907,15 +6911,15 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT
           COUNT(*) as total_discounts,
-          COALESCE(SUM(discount_amount), 0) as total_discount_amount,
+          COALESCE(SUM(discount_amount_cents), 0) as total_discount_amount,
           COUNT(CASE WHEN discount_source = 'promo_code' THEN 1 END) as promo_code_count,
-          COALESCE(SUM(CASE WHEN discount_source = 'promo_code' THEN discount_amount ELSE 0 END), 0) as promo_code_amount,
+          COALESCE(SUM(CASE WHEN discount_source = 'promo_code' THEN discount_amount_cents ELSE 0 END), 0) as promo_code_amount,
           COUNT(CASE WHEN discount_source = 'quick_discount' THEN 1 END) as quick_discount_count,
-          COALESCE(SUM(CASE WHEN discount_source = 'quick_discount' THEN discount_amount ELSE 0 END), 0) as quick_discount_amount,
+          COALESCE(SUM(CASE WHEN discount_source = 'quick_discount' THEN discount_amount_cents ELSE 0 END), 0) as quick_discount_amount,
           COUNT(CASE WHEN discount_source = 'employee' THEN 1 END) as employee_discount_count,
-          COALESCE(SUM(CASE WHEN discount_source = 'employee' THEN discount_amount ELSE 0 END), 0) as employee_discount_amount,
+          COALESCE(SUM(CASE WHEN discount_source = 'employee' THEN discount_amount_cents ELSE 0 END), 0) as employee_discount_amount,
           COUNT(CASE WHEN discount_source = 'manual' THEN 1 END) as manual_discount_count,
-          COALESCE(SUM(CASE WHEN discount_source = 'manual' THEN discount_amount ELSE 0 END), 0) as manual_discount_amount
+          COALESCE(SUM(CASE WHEN discount_source = 'manual' THEN discount_amount_cents ELSE 0 END), 0) as manual_discount_amount
         FROM discount_usage
         WHERE 1=1 ${whereClause}`,
         params
@@ -3924,15 +6928,15 @@ export class PostgresAdapter {
       const stats = result.rows[0];
       return {
         totalDiscounts: parseInt(stats.total_discounts),
-        totalDiscountAmount: parseFloat(stats.total_discount_amount),
+        totalDiscountAmount: centsToDollars(stats.total_discount_amount),
         promoCodeCount: parseInt(stats.promo_code_count),
-        promoCodeAmount: parseFloat(stats.promo_code_amount),
+        promoCodeAmount: centsToDollars(stats.promo_code_amount),
         quickDiscountCount: parseInt(stats.quick_discount_count),
-        quickDiscountAmount: parseFloat(stats.quick_discount_amount),
+        quickDiscountAmount: centsToDollars(stats.quick_discount_amount),
         employeeDiscountCount: parseInt(stats.employee_discount_count),
-        employeeDiscountAmount: parseFloat(stats.employee_discount_amount),
+        employeeDiscountAmount: centsToDollars(stats.employee_discount_amount),
         manualDiscountCount: parseInt(stats.manual_discount_count),
-        manualDiscountAmount: parseFloat(stats.manual_discount_amount),
+        manualDiscountAmount: centsToDollars(stats.manual_discount_amount),
       };
     } catch (error) {
       logger.error('Error getting discount stats:', error);
@@ -3973,7 +6977,8 @@ export class PostgresAdapter {
     filter: RegisterFilter | undefined,
     registerCol: string,
     cashierCol: string | undefined,
-    nextIndex: number
+    nextIndex: number,
+    orderIdCol?: string
   ): { clause: string; params: unknown[]; nextIndex: number } {
     const parts: string[] = [];
     const params: unknown[] = [];
@@ -3996,6 +7001,12 @@ export class PostgresAdapter {
       params.push(filter.cashierUserIds);
       idx += 1;
     }
+    // A refund follows the campaign of the sale it came from.
+    if (orderIdCol && filter?.campaignId) {
+      parts.push(`${orderIdCol} IN (SELECT id FROM orders WHERE campaign_id = $${idx}::uuid)`);
+      params.push(filter.campaignId);
+      idx += 1;
+    }
 
     return { clause: parts.length ? ` AND ${parts.join(' AND ')}` : '', params, nextIndex: idx };
   }
@@ -4006,15 +7017,18 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'id'
       );
       const result = await this.pool.query(
         `SELECT
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal), 0) as gross,
-           COALESCE(SUM(discount_total), 0) as discounts,
-           COALESCE(SUM(tax_total), 0) as tax,
-           COALESCE(SUM(total), 0) as net
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
+           COALESCE(SUM(discount_total_cents), 0) as discounts,
+           COALESCE(SUM(tax_total_cents), 0) as tax,
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net,
+           COALESCE(SUM(tip_cents), 0) as tips,
+           COALESCE(SUM(donation_cents), 0) as donations
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
@@ -4024,10 +7038,12 @@ export class PostgresAdapter {
       const row = result.rows[0];
       return {
         orderCount: parseInt(row.order_count, 10),
-        gross: parseFloat(row.gross),
-        discounts: parseFloat(row.discounts),
-        tax: parseFloat(row.tax),
-        net: parseFloat(row.net),
+        gross: centsToDollars(row.gross),
+        discounts: centsToDollars(row.discounts),
+        tax: centsToDollars(row.tax),
+        tips: centsToDollars(row.tips),
+        donations: centsToDollars(row.donations),
+        net: centsToDollars(row.net),
       };
     } catch (error) {
       logger.error('Error getting sales totals:', error);
@@ -4047,8 +7063,8 @@ export class PostgresAdapter {
         `SELECT
            to_char(created_at, 'YYYY-MM-DD') as date,
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal), 0) as gross,
-           COALESCE(SUM(total), 0) as net
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}
@@ -4060,12 +7076,50 @@ export class PostgresAdapter {
       return result.rows.map((row) => ({
         date: row.date as string,
         orderCount: parseInt(row.order_count, 10),
-        gross: parseFloat(row.gross),
-        net: parseFloat(row.net),
+        gross: centsToDollars(row.gross),
+        net: centsToDollars(row.net),
       }));
     } catch (error) {
       logger.error('Error getting sales by day:', error);
       throw new DatabaseError('Failed to get sales by day');
+    }
+  }
+
+  async getTaxByRate(range: ReportRange, filter?: RegisterFilter): Promise<TaxByRateRow[]> {
+    try {
+      const { clause, params: filterParams } = this.registerFilterSQL(
+        filter,
+        'o.register_id',
+        'o.cashier_user_id',
+        3
+      );
+      // Grouped on the snapshot columns, so a rate renamed or repriced mid-range reports as two rows.
+      const result = await this.pool.query(
+        `SELECT
+           t.name AS name,
+           t.rate_bps AS rate_bps,
+           COUNT(DISTINCT t.order_id) AS order_count,
+           COALESCE(SUM(t.taxable_cents), 0) AS taxable,
+           COALESCE(SUM(t.tax_cents), 0) AS tax
+         FROM order_tax_lines t
+         JOIN orders o ON o.id = t.order_id
+         WHERE o.created_at >= to_timestamp($1 / 1000.0)
+           AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
+         GROUP BY t.name, t.rate_bps
+         ORDER BY t.name, t.rate_bps`,
+        [range.from, range.to, ...filterParams]
+      );
+
+      return result.rows.map((row) => ({
+        name: row.name as string,
+        rateBps: Number(row.rate_bps),
+        orderCount: Number(row.order_count),
+        taxableAmount: centsToDollars(row.taxable),
+        taxAmount: centsToDollars(row.tax),
+      }));
+    } catch (error) {
+      logger.error('Error getting tax by rate:', error);
+      throw new DatabaseError('Failed to get tax by rate');
     }
   }
 
@@ -4090,11 +7144,12 @@ export class PostgresAdapter {
            oi.product_id,
            MIN(oi.name_snapshot) as name,
            COALESCE(SUM(oi.quantity), 0) as quantity,
-           COALESCE(SUM(oi.line_total), 0) as revenue
+           COALESCE(SUM(oi.line_total_cents), 0) as revenue
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
-           AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
+           AND o.created_at <= to_timestamp($2 / 1000.0)
+           AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
          GROUP BY oi.product_id
          ORDER BY revenue DESC, quantity DESC
          LIMIT $${nextIndex}`,
@@ -4105,11 +7160,37 @@ export class PostgresAdapter {
         productId: row.product_id as string,
         name: row.name as string,
         quantity: parseInt(row.quantity, 10),
-        revenue: parseFloat(row.revenue),
+        revenue: centsToDollars(row.revenue),
       }));
     } catch (error) {
       logger.error('Error getting top products:', error);
       throw new DatabaseError('Failed to get top products');
+    }
+  }
+
+  async getMarginRows(range: ReportRange): Promise<MarginRow[]> {
+    try {
+      const result = await this.pool.query(
+        `SELECT oi.product_id, MIN(oi.name_snapshot) AS name,
+           COALESCE(SUM(oi.quantity), 0) AS quantity,
+           COALESCE(SUM(oi.line_total_cents), 0) AS revenue_cents,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.quantity ELSE 0 END), 0) AS costed_quantity,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.line_total_cents ELSE 0 END), 0) AS costed_revenue_cents,
+           COALESCE(SUM(CASE WHEN pv.unit_cost_cents IS NOT NULL THEN oi.quantity * pv.unit_cost_cents ELSE 0 END), 0) AS cost_cents
+         FROM order_items oi
+         JOIN orders o ON o.id = oi.order_id
+         LEFT JOIN product_variants pv ON pv.id = oi.variant_id
+         WHERE o.created_at >= to_timestamp($1 / 1000.0)
+           AND o.created_at <= to_timestamp($2 / 1000.0)
+           AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
+         GROUP BY oi.product_id
+         ORDER BY revenue_cents DESC`,
+        [range.from, range.to]
+      );
+      return result.rows.map(marginRowFromRow);
+    } catch (error) {
+      logger.error('Error getting margin rows:', error);
+      throw new DatabaseError('Failed to get margin');
     }
   }
 
@@ -4133,21 +7214,21 @@ export class PostgresAdapter {
         3
       );
       const result = await this.pool.query(
-        `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+        `SELECT MAX(method) as method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
          FROM (
-           SELECT LOWER(p.method) as method, p.amount as amount
+           SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
            FROM payments p
            JOIN orders o ON o.id = p.order_id
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
            UNION ALL
-           SELECT LOWER(o.payment_method) as method, o.total as amount
+           SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
            FROM orders o
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
              AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
          ) mix
-         GROUP BY method
+         GROUP BY gkey
          ORDER BY amount DESC, method`,
         [range.from, range.to, ...filterParams]
       );
@@ -4155,7 +7236,7 @@ export class PostgresAdapter {
       return result.rows.map((row) => ({
         method: row.method as string,
         count: parseInt(row.count, 10),
-        amount: parseFloat(row.amount),
+        amount: centsToDollars(row.amount),
       }));
     } catch (error) {
       logger.error('Error getting payment mix:', error);
@@ -4169,14 +7250,16 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'original_order_id'
       );
       const result = await this.pool.query(
         `SELECT
            COUNT(*) FILTER (WHERE status = 'completed') as return_count,
-           COALESCE(SUM(total) FILTER (WHERE status = 'completed'), 0) as refunded,
+           COALESCE(SUM(total_cents) FILTER (WHERE status = 'completed'), 0) as refunded_cents,
            COUNT(*) FILTER (WHERE status IN ('pending', 'approved')) as pending_count,
-           COALESCE(SUM(total) FILTER (WHERE status IN ('pending', 'approved')), 0) as pending_amount
+           COALESCE(SUM(total_cents) FILTER (WHERE status IN ('pending', 'approved')), 0) as pending_amount_cents,
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN (SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri WHERE ri.return_id = returns.id AND ri.product_id = '${DONATION_LINE_ID}') ELSE 0 END), 0) as donation_refunded_cents
          FROM returns
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
@@ -4186,9 +7269,10 @@ export class PostgresAdapter {
       const row = result.rows[0];
       return {
         returnCount: parseInt(row.return_count, 10),
-        refunded: parseFloat(row.refunded),
+        refunded: centsToDollars(row.refunded_cents),
         pendingCount: parseInt(row.pending_count, 10),
-        pendingAmount: parseFloat(row.pending_amount),
+        pendingAmount: centsToDollars(row.pending_amount_cents),
+        donationRefunded: centsToDollars(row.donation_refunded_cents),
       };
     } catch (error) {
       logger.error('Error getting returns totals:', error);
@@ -4211,20 +7295,20 @@ export class PostgresAdapter {
         `SELECT
            COALESCE(NULLIF(reason_code, ''), 'unspecified') as reason_code,
            COUNT(*) as return_count,
-           COALESCE(SUM(total), 0) as refunded
+           COALESCE(SUM(total_cents), 0) as refunded_cents
          FROM returns
          WHERE status = 'completed'
            AND created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}
          GROUP BY 1
-         ORDER BY refunded DESC, reason_code`,
+         ORDER BY refunded_cents DESC, reason_code`,
         [range.from, range.to, ...filterParams]
       );
 
       return result.rows.map((row) => ({
         reasonCode: row.reason_code as string,
         returnCount: parseInt(row.return_count, 10),
-        refunded: parseFloat(row.refunded),
+        refunded: centsToDollars(row.refunded_cents),
       }));
     } catch (error) {
       logger.error('Error getting returns by reason:', error);
@@ -4271,10 +7355,10 @@ export class PostgresAdapter {
            r.has_cash_drawer as has_cash_drawer,
            r.status as status,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.subtotal), 0) as gross,
-           COALESCE(SUM(o.discount_total), 0) as discounts,
-           COALESCE(SUM(o.tax_total), 0) as tax,
-           COALESCE(SUM(o.total), 0) as net
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
+           COALESCE(SUM(o.discount_total_cents), 0) as discounts,
+           COALESCE(SUM(o.tax_total_cents), 0) as tax,
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM registers r
          JOIN locations l ON l.id = r.location_id
          JOIN orders o ON o.register_id = r.id
@@ -4296,10 +7380,10 @@ export class PostgresAdapter {
         hasCashDrawer: Boolean(row.has_cash_drawer),
         status: row.status as string,
         orderCount: parseInt(row.order_count, 10),
-        gross: parseFloat(row.gross),
-        discounts: parseFloat(row.discounts),
-        tax: parseFloat(row.tax),
-        net: parseFloat(row.net),
+        gross: centsToDollars(row.gross),
+        discounts: centsToDollars(row.discounts),
+        tax: centsToDollars(row.tax),
+        net: centsToDollars(row.net),
       }));
     } catch (error) {
       logger.error('Error getting sales by register:', error);
@@ -4332,8 +7416,8 @@ export class PostgresAdapter {
            COALESCE(o.cashier_user_id::text, 'unknown') as cashier_user_id,
            COALESCE(u.name, 'Unknown') as cashier_name,
            COUNT(*) as order_count,
-           COALESCE(SUM(o.subtotal), 0) as gross,
-           COALESCE(SUM(o.total), 0) as net
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM orders o
          LEFT JOIN users u ON u.id = o.cashier_user_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
@@ -4347,8 +7431,8 @@ export class PostgresAdapter {
         cashierUserId: row.cashier_user_id as string,
         cashierName: row.cashier_name as string,
         orderCount: parseInt(row.order_count, 10),
-        gross: parseFloat(row.gross),
-        net: parseFloat(row.net),
+        gross: centsToDollars(row.gross),
+        net: centsToDollars(row.net),
       }));
     } catch (error) {
       logger.error('Error getting sales by cashier:', error);
@@ -4391,7 +7475,7 @@ export class PostgresAdapter {
            l.name as location_name,
            COUNT(DISTINCT o.register_id) as register_count,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.total), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM locations l
          JOIN registers r ON r.location_id = l.id
          JOIN orders o ON o.register_id = r.id
@@ -4408,7 +7492,7 @@ export class PostgresAdapter {
         locationName: row.location_name as string,
         registerCount: parseInt(row.register_count, 10),
         orderCount: parseInt(row.order_count, 10),
-        net: parseFloat(row.net),
+        net: centsToDollars(row.net),
       }));
     } catch (error) {
       logger.error('Error getting sales by location:', error);
@@ -4445,9 +7529,9 @@ export class PostgresAdapter {
            r.display_code as display_code,
            r.name as name,
            COUNT(s.id) as session_count,
-           COALESCE(SUM(s.variance), 0) as total_variance,
-           COALESCE(MIN(s.variance), 0) as worst_variance,
-           COUNT(*) FILTER (WHERE s.variance < 0) as short_count
+           COALESCE(SUM(s.variance_cents), 0) as total_variance_cents,
+           COALESCE(MIN(s.variance_cents), 0) as worst_variance_cents,
+           COUNT(*) FILTER (WHERE s.variance_cents < 0) as short_count
          FROM registers r
          JOIN cash_drawer_sessions s ON s.register_id = r.id
            AND s.status = 'closed'
@@ -4455,7 +7539,7 @@ export class PostgresAdapter {
            AND s.closed_at <= to_timestamp($2 / 1000.0)
          WHERE 1=1${clause}
          GROUP BY r.id, r.display_code, r.name
-         ORDER BY total_variance ASC`,
+         ORDER BY total_variance_cents ASC`,
         [range.from, range.to, ...filterParams]
       );
 
@@ -4464,8 +7548,8 @@ export class PostgresAdapter {
         displayCode: row.display_code as string,
         name: row.name as string,
         sessionCount: parseInt(row.session_count, 10),
-        totalVariance: parseFloat(row.total_variance),
-        worstVariance: parseFloat(row.worst_variance),
+        totalVariance: centsToDollars(row.total_variance_cents),
+        worstVariance: centsToDollars(row.worst_variance_cents),
         shortCount: parseInt(row.short_count, 10),
       }));
     } catch (error) {
@@ -4558,7 +7642,7 @@ export class PostgresAdapter {
       );
 
       const ordersResult = await this.pool.query(
-        `SELECT EXTRACT(EPOCH FROM created_at) * 1000 as created_at_ms, total
+        `SELECT EXTRACT(EPOCH FROM created_at) * 1000 as created_at_ms, total_cents
          FROM orders
          WHERE register_id = $1
            AND created_at >= to_timestamp($2 / 1000.0)
@@ -4573,7 +7657,7 @@ export class PostgresAdapter {
       return bucketOrdersByLocalHour(
         ordersResult.rows.map((row) => ({
           createdAt: Math.round(parseFloat(row.created_at_ms)),
-          total: parseFloat(row.total),
+          total: centsToDollars(row.total_cents),
         })),
         timezone
       );
@@ -4596,12 +7680,11 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `INSERT INTO payment_attempts
-           (org_id, register_id, cashier_user_id, shift_id,
+           (register_id, cashier_user_id, shift_id,
             amount_cents, currency, provider, cart_snapshot, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')
          RETURNING *`,
         [
-          data.orgId ?? null,
           data.registerId ?? null,
           data.cashierUserId ?? null,
           data.shiftId ?? null,
@@ -4671,7 +7754,7 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `INSERT INTO webhook_events (id, type, charge_id)
          VALUES ($1, $2, $3)
-         ON CONFLICT (id) DO NOTHING`,
+         ON CONFLICT (org_id, id) DO NOTHING`,
         [event.id, event.type, event.chargeId ?? null]
       );
       return (result.rowCount ?? 0) > 0;
@@ -4684,11 +7767,27 @@ export class PostgresAdapter {
   async markWebhookEventHandled(id: string, handlerError?: string): Promise<void> {
     try {
       await this.pool.query(
-        `UPDATE webhook_events SET handled_at = NOW(), handler_error = $2 WHERE id = $1`,
+        `UPDATE webhook_events SET handled_at = NOW(), handler_error = $2 WHERE id = $1 AND org_id = current_setting('app.org_id')::uuid`,
         [id, handlerError ?? null]
       );
     } catch (error) {
       logger.error('Error marking webhook event handled:', error);
+    }
+  }
+
+  /** The oldest unsettled card attempt for a pickup order, or null; what stops a second charge. */
+  async findOpenPickupAttempt(orderId: string): Promise<PaymentAttempt | null> {
+    try {
+      const result = await this.pool.query(
+        `SELECT * FROM payment_attempts
+         WHERE cart_snapshot->>'pickupOrderId' = $1 AND order_id IS NULL AND status IN ('pending', 'authorized')
+         ORDER BY created_at ASC, id ASC LIMIT 1`,
+        [orderId]
+      );
+      return result.rows[0] ? mapPaymentAttempt(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error finding open pickup attempt:', error);
+      throw new DatabaseError('Failed to load the payment attempt');
     }
   }
 
@@ -4737,15 +7836,15 @@ export class PostgresAdapter {
     limit?: number;
   } = {}): Promise<PaymentAttempt[]> {
     try {
-      const cutoff = new Date(Date.now() - (options.olderThanMs ?? 0));
+      // Cut off in SQL: created_at has microseconds, so a JS-ms cutoff can miss a row from the same ms.
       const result = await this.pool.query(
         `SELECT * FROM payment_attempts
           WHERE order_id IS NULL
             AND status IN ('authorized', 'pending')
-            AND created_at <= $1
+            AND created_at <= NOW() - $1 * INTERVAL '1 millisecond'
           ORDER BY created_at ASC
           LIMIT $2`,
-        [cutoff, options.limit ?? 200]
+        [options.olderThanMs ?? 0, options.limit ?? 200]
       );
       return asRows(result.rows).map(mapPaymentAttempt);
     } catch (error) {
@@ -4846,10 +7945,10 @@ export class PostgresAdapter {
   }): Promise<DbRow> {
     try {
       const result = await this.pool.query(
-        `INSERT INTO cash_drawer_sessions (register_id, opened_by, opening_float, status)
+        `INSERT INTO cash_drawer_sessions (register_id, opened_by, opening_float_cents, status)
          VALUES ($1, $2, $3, 'open')
          RETURNING *`,
-        [input.registerId, input.userId ?? null, input.openingFloat]
+        [input.registerId, input.userId ?? null, toCents(input.openingFloat)]
       );
       return mapDrawerSessionRow(result.rows[0]);
     } catch (error) {
@@ -4883,21 +7982,35 @@ export class PostgresAdapter {
     try {
       const result = await this.pool.query(
         `SELECT
-           s.opening_float
-             + COALESCE(SUM(COALESCE(o.amount_tendered, o.total) - COALESCE(o.change_given, 0)), 0)
-             AS expected
+           s.opening_float_cents
+             + COALESCE((SELECT SUM(COALESCE(o.amount_tendered_cents, o.total_cents) - COALESCE(o.change_given_cents, 0))
+                         FROM orders o
+                         WHERE o.drawer_session_id = s.id AND LOWER(o.payment_method) = 'cash'), 0)
+             + COALESCE((SELECT SUM(p.amount_cents) FROM invoice_payments p
+                         WHERE p.drawer_session_id = s.id AND p.method = 'cash'), 0)
+             AS expected_cents
          FROM cash_drawer_sessions s
-         LEFT JOIN orders o
-           ON o.drawer_session_id = s.id
-          AND LOWER(o.payment_method) = 'cash'
-         WHERE s.id = $1
-         GROUP BY s.opening_float`,
+         WHERE s.id = $1`,
         [sessionId]
       );
-      return result.rows[0] ? parseFloat(result.rows[0].expected) : 0;
+      return result.rows[0] ? centsToDollars(result.rows[0].expected_cents) : 0;
     } catch (error) {
       logger.error('Error computing expected drawer cash:', error);
       throw new DatabaseError('Failed to compute expected cash');
+    }
+  }
+
+  /** Donations taken on this session's sales, in dollars: shown as their own total; they stay inside expected cash like any sale. */
+  async getDrawerDonations(sessionId: string): Promise<number> {
+    try {
+      const result = await this.pool.query(
+        'SELECT COALESCE(SUM(donation_cents), 0) AS cents FROM orders WHERE drawer_session_id = $1',
+        [sessionId]
+      );
+      return centsToDollars(result.rows[0].cents);
+    } catch (error) {
+      logger.error('Error computing drawer donations:', error);
+      throw new DatabaseError('Failed to compute donations');
     }
   }
 
@@ -4914,16 +8027,16 @@ export class PostgresAdapter {
          SET status = 'closed',
              closed_at = NOW(),
              closed_by = $2,
-             counted_cash = $3,
-             expected_cash = $4,
+             counted_cash_cents = $3,
+             expected_cash_cents = $4,
              -- Cast explicitly: Postgres cannot infer the type of two untyped
              -- parameters being subtracted, and fails with "operator is not
              -- unique: unknown - unknown".
-             variance = $3::numeric - $4::numeric,
+             variance_cents = $3::bigint - $4::bigint,
              notes = $5
          WHERE id = $1 AND status = 'open'
          RETURNING *`,
-        [sessionId, userId ?? null, countedCash, expectedCash, notes ?? null]
+        [sessionId, userId ?? null, toCents(countedCash), toCents(expectedCash), notes ?? null]
       );
       return result.rows[0] ? mapDrawerSessionRow(result.rows[0]) : null;
     } catch (error) {
@@ -4962,7 +8075,6 @@ export class PostgresAdapter {
     }
   }
 
-
   // ===== Product variants =====
 
   /**
@@ -4978,18 +8090,19 @@ export class PostgresAdapter {
       const product = await this.pool.query('SELECT id FROM products WHERE id = $1', [productId]);
       if (product.rows.length === 0) return null;
 
+      const normalized = normalizeVariantOptions(variant);
       const result = await this.pool.query(
         `INSERT INTO product_variants
-         (product_id, size, color, price_override, price_delta, sku, barcode, stock, enabled,
+         (product_id, size, color, price_override_cents, price_delta_cents, sku, barcode, stock, enabled,
           low_stock_threshold)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING *`,
         [
           productId,
-          variant.size ?? null,
-          variant.color ?? null,
-          variant.priceOverride ?? null,
-          variant.priceDelta ?? null,
+          normalized.size,
+          normalized.color,
+          toCentsOrNull(variant.priceOverride),
+          toCentsOrNull(variant.priceDelta),
           variant.sku ?? null,
           variant.barcode ?? null,
           variant.stock ?? 0,
@@ -4997,7 +8110,8 @@ export class PostgresAdapter {
           variant.lowStockThreshold ?? null,
         ]
       );
-      return mapVariantRow(result.rows[0]);
+      await writeVariantOptions(this.pool, productId, result.rows[0].id, normalized.options);
+      return mapVariantRow(result.rows[0], await readVariantOptions(this.pool, result.rows[0].id));
     } catch (error) {
       logger.error('Error creating variant:', error);
       throw new DatabaseError('Failed to create variant');
@@ -5018,12 +8132,13 @@ export class PostgresAdapter {
     variant: Record<string, unknown>
   ): Promise<DbRow | null> {
     try {
+      const normalized = normalizeVariantOptions(variant);
       const result = await this.pool.query(
         `UPDATE product_variants
          SET size = COALESCE($3, size),
              color = COALESCE($4, color),
-             price_override = COALESCE($5, price_override),
-             price_delta = COALESCE($6, price_delta),
+             price_override_cents = COALESCE($5, price_override_cents),
+             price_delta_cents = COALESCE($6, price_delta_cents),
              sku = COALESCE($7, sku),
              barcode = COALESCE($8, barcode),
              stock = COALESCE($9, stock),
@@ -5040,10 +8155,10 @@ export class PostgresAdapter {
         [
           variantId,
           productId,
-          variant.size ?? null,
-          variant.color ?? null,
-          variant.priceOverride ?? null,
-          variant.priceDelta ?? null,
+          normalized.size,
+          normalized.color,
+          toCentsOrNull(variant.priceOverride),
+          toCentsOrNull(variant.priceDelta),
           variant.sku ?? null,
           variant.barcode ?? null,
           variant.stock ?? null,
@@ -5052,7 +8167,9 @@ export class PostgresAdapter {
           'lowStockThreshold' in variant && variant.lowStockThreshold === null,
         ]
       );
-      return result.rows[0] ? mapVariantRow(result.rows[0]) : null;
+      if (!result.rows[0]) return null;
+      await writeVariantOptions(this.pool, productId, variantId, normalized.options);
+      return mapVariantRow(result.rows[0], await readVariantOptions(this.pool, variantId));
     } catch (error) {
       logger.error('Error updating variant:', error);
       throw new DatabaseError('Failed to update variant');
@@ -5174,7 +8291,7 @@ export class PostgresAdapter {
         [id, name, icon ?? null]
       );
 
-      const moved = await client.query('UPDATE products SET category = $1 WHERE category = $2', [
+      const moved = await client.query("UPDATE products SET category = $1 WHERE category = $2 AND org_id = current_setting('app.org_id')::uuid", [
         name,
         previousName,
       ]);
@@ -5235,7 +8352,7 @@ export class PostgresAdapter {
           return 'bad_target';
         }
 
-        await client.query('UPDATE products SET category = $1 WHERE category = $2', [
+        await client.query("UPDATE products SET category = $1 WHERE category = $2 AND org_id = current_setting('app.org_id')::uuid", [
           target.rows[0].name,
           name,
         ]);
@@ -5648,6 +8765,9 @@ export class PostgresAdapter {
       if (has('can_refund') && payload.can_refund != null) {
         assign('can_refund', Boolean(payload.can_refund));
       }
+      if (has('allow_open_price') && payload.allow_open_price != null) {
+        assign('allow_open_price', Boolean(payload.allow_open_price));
+      }
       if (has('can_open_drawer_no_sale') && payload.can_open_drawer_no_sale != null) {
         assign('can_open_drawer_no_sale', Boolean(payload.can_open_drawer_no_sale));
       }
@@ -5657,6 +8777,7 @@ export class PostgresAdapter {
 
       // Nullable columns: an explicit null clears them.
       if (has('placement')) assign('placement', payload.placement ?? null);
+      if (has('default_campaign_id')) assign('default_campaign_id', payload.default_campaign_id ?? null);
       if (has('terminal_provider')) assign('terminal_provider', payload.terminal_provider ?? null);
       if (has('terminal_device_id')) {
         assign('terminal_device_id', payload.terminal_device_id ?? null);
@@ -5770,13 +8891,12 @@ export class PostgresAdapter {
   async getOrganizationDrawerVarianceThreshold(orgId: string): Promise<number | null> {
     try {
       const result = await this.pool.query(
-        'SELECT drawer_variance_threshold FROM organizations WHERE id = $1',
+        'SELECT drawer_variance_threshold_cents FROM organizations WHERE id = $1',
         [orgId]
       );
       if (result.rows.length === 0) return null;
 
-      const value = result.rows[0].drawer_variance_threshold;
-      return value == null ? null : Number(value);
+      return centsToDollarsOrNull(result.rows[0].drawer_variance_threshold_cents);
     } catch (error) {
       logger.error('Error getting organization drawer variance threshold:', error);
       throw new DatabaseError('Failed to get organization policy');
@@ -5957,6 +9077,190 @@ export class PostgresAdapter {
     }
   }
 
+  /** A display's pairing code row; org comes from the register so a display can never sit in another org. */
+  async createCustomerDisplay(payload: {
+    registerId: string;
+    isTouch: boolean;
+    pairingCodePrefix: string;
+    pairingCodeHash: string;
+    pairingExpiresAt: number;
+    createdBy: string | null;
+  }): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO customer_displays
+          (org_id, register_id, is_touch, pairing_code_prefix, pairing_code_hash, pairing_expires_at, created_by)
+         SELECT org_id, id, $2, $3, $4, $5, $6 FROM registers WHERE id = $1
+         RETURNING *`,
+        [
+          payload.registerId,
+          payload.isTouch,
+          payload.pairingCodePrefix,
+          payload.pairingCodeHash,
+          new Date(payload.pairingExpiresAt),
+          payload.createdBy,
+        ]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error creating customer display:', error);
+      throw new DatabaseError('Failed to create customer display');
+    }
+  }
+
+  async getCustomerDisplayById(id: string): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE id = $1', [id]);
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error getting customer display:', error);
+      throw new DatabaseError('Failed to get customer display');
+    }
+  }
+
+  /** Displays not yet revoked, newest first: paired ones and ones still waiting on a code. */
+  async listCustomerDisplays(registerId: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query(
+        'SELECT * FROM customer_displays WHERE register_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC',
+        [registerId]
+      );
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error listing customer displays:', error);
+      throw new DatabaseError('Failed to list customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByPairingPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE pairing_code_prefix = $1', [prefix]);
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by pairing prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  async getCustomerDisplaysByTokenPrefix(prefix: string): Promise<DbRow[]> {
+    try {
+      const result = await this.pool.query('SELECT * FROM customer_displays WHERE token_prefix = $1', [prefix]);
+      return result.rows.map(mapCustomerDisplay);
+    } catch (error) {
+      logger.error('Error getting customer displays by token prefix:', error);
+      throw new DatabaseError('Failed to get customer displays');
+    }
+  }
+
+  /** Guarded so two redemptions of one code can mint only one token. */
+  async redeemCustomerDisplay(
+    id: string,
+    payload: { tokenPrefix: string; tokenHash: string; enrolledAt: number }
+  ): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE customer_displays SET token_prefix = $2, token_hash = $3, enrolled_at = $4
+         WHERE id = $1 AND enrolled_at IS NULL AND revoked_at IS NULL
+         RETURNING *`,
+        [id, payload.tokenPrefix, payload.tokenHash, new Date(payload.enrolledAt)]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error redeeming customer display:', error);
+      throw new DatabaseError('Failed to redeem customer display');
+    }
+  }
+
+  async setCustomerDisplayTouch(id: string, isTouch: boolean): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE customer_displays SET is_touch = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING *',
+        [id, isTouch]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error updating customer display:', error);
+      throw new DatabaseError('Failed to update customer display');
+    }
+  }
+
+  /** Guarded on `revoked_at IS NULL` so revoking twice is a no-op. */
+  async revokeCustomerDisplay(id: string, revokedBy: string | null): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE customer_displays SET revoked_at = NOW(), revoked_by = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING *',
+        [id, revokedBy]
+      );
+      return result.rows[0] ? mapCustomerDisplay(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error revoking customer display:', error);
+      throw new DatabaseError('Failed to revoke customer display');
+    }
+  }
+
+  /** The sale a register's customer display is showing, or null when none was ever reported. */
+  async getDisplayState(registerId: string): Promise<DbRow | null> {
+    try {
+      const result = await this.pool.query('SELECT * FROM display_states WHERE register_id = $1', [registerId]);
+      return result.rows[0] ? mapDisplayState(result.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error getting display state:', error);
+      throw new DatabaseError('Failed to get display state');
+    }
+  }
+
+  /**
+   * The register reports its cart. Refused (false) when a newer report is already stored, so a slow
+   * request cannot overwrite a later one; the display's tip pick survives while there is still a sale.
+   * Org comes from the register, and an unknown register stores nothing.
+   */
+  async saveDisplayState(payload: {
+    registerId: string;
+    snapshot: object;
+    baseCents: number;
+    hasSale: boolean;
+    updatedAt: number;
+  }): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `INSERT INTO display_states (register_id, org_id, snapshot, base_cents, updated_at)
+         SELECT id, org_id, $2, $3, $5 FROM registers WHERE id = $1
+         ON CONFLICT (register_id) DO UPDATE SET
+           snapshot = EXCLUDED.snapshot,
+           base_cents = EXCLUDED.base_cents,
+           choice = CASE WHEN $4 THEN display_states.choice ELSE NULL END,
+           version = display_states.version + 1,
+           updated_at = EXCLUDED.updated_at
+         WHERE display_states.updated_at <= EXCLUDED.updated_at`,
+        [payload.registerId, JSON.stringify(payload.snapshot), payload.baseCents, payload.hasSale, payload.updatedAt]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      logger.error('Error saving display state:', error);
+      throw new DatabaseError('Failed to save display state');
+    }
+  }
+
+  /** Records the display's tip pick, only if the stored sale is still the version it was priced against. */
+  async saveDisplayTipChoice(
+    registerId: string,
+    expectedVersion: number,
+    payload: { snapshot: object; choice: object; updatedAt: number }
+  ): Promise<boolean> {
+    try {
+      const result = await this.pool.query(
+        `UPDATE display_states
+         SET snapshot = $3, choice = $4, version = version + 1, updated_at = $5
+         WHERE register_id = $1 AND version = $2`,
+        [registerId, expectedVersion, JSON.stringify(payload.snapshot), JSON.stringify(payload.choice), payload.updatedAt]
+      );
+      return (result.rowCount ?? 0) > 0;
+    } catch (error) {
+      logger.error('Error saving display tip choice:', error);
+      throw new DatabaseError('Failed to save display tip choice');
+    }
+  }
+
   /** Cheap by design — called on every device heartbeat, roughly once a minute per till. */
   async touchRegisterLastSeen(registerId: string): Promise<DbRow | null> {
     try {
@@ -5997,19 +9301,14 @@ export class PostgresAdapter {
    * against every hash here — O(n), fine at a few hundred users), and
    * `registerShifts.startShift` scans it to work out which employee just
    * typed their PIN at a till that has no username field, only a keypad.
-   *
-   * `COALESCE(org_id, ...)` mirrors `authenticate`'s own fallback
-   * (`DEFAULT_ORG_ID` in `auth.ts`): every user seeded before a second
-   * organization existed has `org_id IS NULL`, so filtering on a bare
-   * equality would make them invisible to PIN sign-in entirely.
    */
   async getActiveUsersWithPin(orgId: string): Promise<DbRow[]> {
     try {
       const result = await this.pool.query(
         `SELECT * FROM users
          WHERE status = 'active' AND pin_hash IS NOT NULL
-           AND COALESCE(org_id, $1) = $2`,
-        [DEFAULT_ORG_ID, orgId]
+           AND org_id = $1`,
+        [orgId]
       );
       return result.rows.map(mapUserPin);
     } catch (error) {
@@ -6030,8 +9329,8 @@ export class PostgresAdapter {
       const result = await this.pool.query(
         `SELECT * FROM users
          WHERE status = 'active' AND pin_hash IS NOT NULL AND can_override = true
-           AND COALESCE(org_id, $1) = $2`,
-        [DEFAULT_ORG_ID, orgId]
+           AND org_id = $1`,
+        [orgId]
       );
       return result.rows.map(mapUserPin);
     } catch (error) {
@@ -6148,6 +9447,171 @@ export class PostgresAdapter {
       logger.error('Error resetting password failures:', error);
       throw new DatabaseError('Failed to reset password failures');
     }
+  }
+
+  // ===== Time clock (migration 051) =====
+
+  private async readTimeEntries(q: Pick<PoolClient, 'query'>, where: string, params: unknown[], tail = ''): Promise<TimeEntry[]> {
+    const rows = await q.query(
+      `SELECT e.*, u.name AS user_name FROM time_entries e LEFT JOIN users u ON u.id = e.user_id
+       WHERE ${where} ${tail}`,
+      params
+    );
+    if (rows.rows.length === 0) return [];
+    const breaks = await q.query('SELECT * FROM time_breaks WHERE entry_id = ANY($1::uuid[]) ORDER BY start_at', [
+      rows.rows.map((r: DbRow) => r.id),
+    ]);
+    return entriesWithBreaks(rows.rows, breaks.rows);
+  }
+
+  /** Null when the user already has an open entry (the partial unique index refuses a second). */
+  async clockInTimeEntry(input: NewTimeEntry): Promise<TimeEntry | null> {
+    try {
+      const inserted = await this.pool.query(
+        `INSERT INTO time_entries (org_id, user_id, clock_in_at, register_shift_id, event_label, is_volunteer)
+         VALUES ($1, $2, to_timestamp($3 / 1000.0), $4, $5, $6) RETURNING id`,
+        [input.orgId, input.userId, input.nowMs, input.registerShiftId, input.eventLabel, input.isVolunteer]
+      );
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [inserted.rows[0].id]))[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') return null;
+      logger.error('Error clocking in:', error);
+      throw new DatabaseError('Failed to clock in');
+    }
+  }
+
+  async getOpenTimeEntry(userId: string): Promise<TimeEntry | null> {
+    try {
+      return (await this.readTimeEntries(this.pool, 'e.user_id = $1 AND e.clock_out_at IS NULL', [userId]))[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting open time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  async getTimeEntry(id: string): Promise<TimeEntry | null> {
+    try {
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [id]))[0] ?? null;
+    } catch (error) {
+      logger.error('Error getting time entry:', error);
+      throw new DatabaseError('Failed to get time entry');
+    }
+  }
+
+  /** Closes any open break at the same instant. Null when the entry is not open. */
+  async clockOutTimeEntry(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    return this.inTransaction('clock out', async (client) => {
+      const result = await client.query(
+        'UPDATE time_entries SET clock_out_at = to_timestamp($2 / 1000.0) WHERE id = $1 AND clock_out_at IS NULL',
+        [entryId, nowMs]
+      );
+      if (result.rowCount === 0) return null;
+      await client.query('UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL', [entryId, nowMs]);
+      return (await this.readTimeEntries(client, 'e.id = $1', [entryId]))[0];
+    });
+  }
+
+  /** Null when the entry is closed or a break is already running. */
+  async startTimeBreak(entryId: string, orgId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const open = await this.pool.query('SELECT 1 FROM time_entries WHERE id = $1 AND clock_out_at IS NULL', [entryId]);
+      if (open.rows.length === 0) return null;
+      await this.pool.query('INSERT INTO time_breaks (org_id, entry_id, start_at) VALUES ($1, $2, to_timestamp($3 / 1000.0))', [
+        orgId,
+        entryId,
+        nowMs,
+      ]);
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [entryId]))[0];
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') return null;
+      logger.error('Error starting break:', error);
+      throw new DatabaseError('Failed to start break');
+    }
+  }
+
+  /** Null when no break is running. */
+  async endTimeBreak(entryId: string, nowMs: number): Promise<TimeEntry | null> {
+    try {
+      const result = await this.pool.query(
+        'UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL',
+        [entryId, nowMs]
+      );
+      if (result.rowCount === 0) return null;
+      return (await this.readTimeEntries(this.pool, 'e.id = $1', [entryId]))[0];
+    } catch (error) {
+      logger.error('Error ending break:', error);
+      throw new DatabaseError('Failed to end break');
+    }
+  }
+
+  async listTimeEntries(filter: TimeEntryFilter): Promise<TimeEntry[]> {
+    try {
+      const params: unknown[] = [filter.orgId, filter.fromMs, filter.toMs];
+      let where = 'e.org_id = $1 AND e.clock_in_at >= to_timestamp($2 / 1000.0) AND e.clock_in_at < to_timestamp($3 / 1000.0)';
+      if (filter.userId) where += ` AND e.user_id = $${params.push(filter.userId)}`;
+      return await this.readTimeEntries(this.pool, where, params, 'ORDER BY e.clock_in_at DESC');
+    } catch (error) {
+      logger.error('Error listing time entries:', error);
+      throw new DatabaseError('Failed to list time entries');
+    }
+  }
+
+  /** Other entries of this user that overlap [fromMs, toMs]; a null `toMs` means still open. */
+  async countOverlappingTimeEntries(userId: string, fromMs: number, toMs: number | null, excludeId: string): Promise<number> {
+    try {
+      const r = await this.pool.query(
+        `SELECT COUNT(*) AS n FROM time_entries
+         WHERE user_id = $1 AND id <> $2
+           AND ($4::float8 IS NULL OR clock_in_at < to_timestamp($4 / 1000.0))
+           AND (clock_out_at IS NULL OR clock_out_at > to_timestamp($3 / 1000.0))`,
+        [userId, excludeId, fromMs, toMs]
+      );
+      return Number(r.rows[0].n);
+    } catch (error) {
+      logger.error('Error counting overlapping time entries:', error);
+      throw new DatabaseError('Failed to check time entries');
+    }
+  }
+
+  /** Changes the punch times and records the edit in one transaction. Null when the entry is gone. */
+  async editTimeEntry(input: TimeEntryEditInput): Promise<TimeEntry | null> {
+    return this.inTransaction('edit time entry', async (client) => {
+      const result = await client.query(
+        'UPDATE time_entries SET clock_in_at = to_timestamp($2 / 1000.0), clock_out_at = to_timestamp($3 / 1000.0) WHERE id = $1',
+        [input.entryId, input.clockInAt, input.clockOutAt]
+      );
+      if (result.rowCount === 0) return null;
+      await client.query(
+        `INSERT INTO time_entry_edits (org_id, entry_id, editor_id, supervisor_id, reason, before, after, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, to_timestamp($8 / 1000.0))`,
+        [
+          input.orgId, input.entryId, input.editorId, input.supervisorId, input.reason,
+          JSON.stringify(input.before), JSON.stringify({ clockInAt: input.clockInAt, clockOutAt: input.clockOutAt }), input.nowMs,
+        ]
+      );
+      return (await this.readTimeEntries(client, 'e.id = $1', [input.entryId]))[0];
+    });
+  }
+
+  /**
+   * Closes entries open since before `olderThanMs` at clock-in plus `maxMs`, flagged auto_closed, and
+   * ends their open breaks at the same instant. `userId` limits it to one person.
+   */
+  async closeStaleTimeEntries(olderThanMs: number, maxMs: number, userId?: string): Promise<TimeEntry[]> {
+    return this.inTransaction('close stale time entries', async (client) => {
+      const params: unknown[] = [olderThanMs];
+      let where = 'e.clock_out_at IS NULL AND e.clock_in_at < to_timestamp($1 / 1000.0)';
+      if (userId) where += ` AND e.user_id = $${params.push(userId)}`;
+      const stale = await this.readTimeEntries(client, where, params);
+      const closed: TimeEntry[] = [];
+      for (const entry of stale) {
+        const closeAt = entry.clockInAt + maxMs;
+        await client.query('UPDATE time_breaks SET end_at = to_timestamp($2 / 1000.0) WHERE entry_id = $1 AND end_at IS NULL', [entry.id, closeAt]);
+        await client.query('UPDATE time_entries SET clock_out_at = to_timestamp($2 / 1000.0), auto_closed = TRUE WHERE id = $1', [entry.id, closeAt]);
+        closed.push((await this.readTimeEntries(client, 'e.id = $1', [entry.id]))[0]);
+      }
+      return closed;
+    });
   }
 
   // Register shifts (migration 018)

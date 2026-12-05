@@ -4,6 +4,8 @@ import type { DbRow } from '../adapters/db/types';
 import type { DatabaseAdapter } from './database';
 import { getOpenShift, endShift } from './registerShifts';
 import { BCRYPT_ROUNDS } from './hashing';
+import { runWithOrg } from './orgContext';
+import { findRegisterCredentialsByPrefix } from './systemDb';
 
 /**
  * Device enrolment: turning a register from a name any browser can claim
@@ -33,9 +35,9 @@ import { BCRYPT_ROUNDS } from './hashing';
  * not practical.
  */
 const PAIRING_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-const PAIRING_CODE_LENGTH = 8;
-const PAIRING_CODE_GROUP_SIZE = 4;
-const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
+export const PAIRING_CODE_LENGTH = 8;
+export const PAIRING_CODE_GROUP_SIZE = 4;
+export const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
 
 
 
@@ -51,7 +53,7 @@ const PAIRING_CODE_TTL_MS = 15 * 60 * 1000;
  * take bcrypt's ~100ms, and that timing gap is exactly the side channel that
  * lets an attacker enumerate which prefixes exist.
  */
-const DUMMY_HASH = bcrypt.hashSync('no-such-credential', BCRYPT_ROUNDS);
+export const DUMMY_HASH = bcrypt.hashSync('no-such-credential', BCRYPT_ROUNDS);
 
 /** A code as the operator types it back: strip separators/whitespace, uppercase. */
 export function normalizePairingCode(input: string): string {
@@ -178,12 +180,15 @@ export type RedeemPairingCodeResult =
  */
 export async function redeemPairingCode(
   adapter: DatabaseAdapter,
-  rawCode: string
+  rawCode: string,
+  /** Runs with the code's org before anything is redeemed; throws to refuse (host, subscription). */
+  guard?: (orgId: string) => Promise<void>
 ): Promise<RedeemPairingCodeResult> {
   const code = normalizePairingCode(rawCode);
   const prefix = code.slice(0, PAIRING_CODE_GROUP_SIZE);
+  // The system path: which org the code belongs to is what this lookup finds out.
   const candidates =
-    code.length === PAIRING_CODE_LENGTH ? await adapter.getPairingCredentialsByPrefix(prefix) : [];
+    code.length === PAIRING_CODE_LENGTH ? await findRegisterCredentialsByPrefix(adapter, 'pairing', prefix) : [];
 
   let matched: DbRow | null = null;
   for (const candidate of candidates) {
@@ -204,6 +209,12 @@ export async function redeemPairingCode(
   if (matched.enrolledAt != null) return 'already_redeemed';
   if (Number(matched.pairingExpiresAt) <= Date.now()) return 'expired';
 
+  await guard?.(String(matched.orgId));
+  return runWithOrg(String(matched.orgId), () => enrol(adapter, matched));
+}
+
+/** The rest of {@link redeemPairingCode}, in the org of the code it matched. */
+async function enrol(adapter: DatabaseAdapter, matched: DbRow): Promise<RedeemPairingCodeResult> {
   const register = await adapter.getRegisterById(String(matched.registerId));
   if (!register) return 'unknown';
   if (register.status === 'retired') return 'retired';
@@ -247,10 +258,12 @@ export type VerifyDeviceTokenResult = { register: DbRow; credentialId: string } 
  */
 export async function verifyDeviceToken(
   adapter: DatabaseAdapter,
-  rawToken: string
+  rawToken: string,
+  /** Runs with the token's org before last-used is stamped; throws to refuse (host, subscription). */
+  guard?: (orgId: string) => Promise<void>
 ): Promise<VerifyDeviceTokenResult> {
   const prefix = rawToken.split('_').slice(0, 2).join('_');
-  const candidates = await adapter.getRegisterCredentialsByTokenPrefix(prefix);
+  const candidates = await findRegisterCredentialsByPrefix(adapter, 'token', prefix);
 
   let matched: DbRow | null = null;
   for (const candidate of candidates) {
@@ -266,14 +279,18 @@ export async function verifyDeviceToken(
 
   if (matched.revokedAt != null) return 'revoked';
 
-  const register = await adapter.getRegisterById(String(matched.registerId));
-  if (!register) return 'invalid';
+  const credential = matched;
+  await guard?.(String(credential.orgId));
+  return runWithOrg(String(credential.orgId), async (): Promise<VerifyDeviceTokenResult> => {
+    const register = await adapter.getRegisterById(String(credential.registerId));
+    if (!register) return 'invalid';
 
-  // Best-effort: a failure to stamp last-used must not fail the request that
-  // is, itself, evidence the credential works.
-  await adapter.touchRegisterCredentialLastUsed(String(matched.id));
+    // Best-effort: a failure to stamp last-used must not fail the request
+    // that is, itself, evidence the credential works.
+    await adapter.touchRegisterCredentialLastUsed(String(credential.id));
 
-  return { register, credentialId: String(matched.id) };
+    return { register, credentialId: String(credential.id) };
+  });
 }
 
 export type RevokeCredentialResult = { register: DbRow; credentials: DbRow[] } | 'not_found';

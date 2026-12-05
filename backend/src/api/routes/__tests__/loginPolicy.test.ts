@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
+import { identityStoreOver } from './identityStoreMock';
 
 const getUserByEmail = vi.fn();
 const updateUserLastLogin = vi.fn();
@@ -10,12 +11,14 @@ const updateUserLastLogin = vi.fn();
 const recordPasswordFailure = vi.fn().mockResolvedValue(undefined);
 const resetPasswordFailures = vi.fn().mockResolvedValue(undefined);
 const createAuditLog = vi.fn().mockResolvedValue(undefined);
+const identityStore = identityStoreOver((email) => getUserByEmail(email));
 
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail,
+      identityStore: () => identityStore,
       updateUserLastLogin,
       recordPasswordFailure,
       resetPasswordFailures,
@@ -31,7 +34,8 @@ const HASH = bcrypt.hashSync(PASSWORD, 4);
 
 function user(roles: { systemRole: string }[]) {
   return {
-    id: 'u1', email: 'someone@demo.local', name: 'Someone', status: 'active',
+    id: 'u1', email: 'someone@demo.local', name: 'Someone', status: 'active', orgId: '00000000-0000-0000-0000-000000000001',
+    identityId: 'identity-1',
     passwordHash: HASH, orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: roles.map((_, i) => `r${i}`),
     roles: roles.map((role, i) => ({ id: `r${i}`, name: role.systemRole, ...role })),

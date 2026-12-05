@@ -45,8 +45,8 @@ vi.mock('../database', () => ({
 
 const reports = await import('../reports');
 
-const NO_SALES = { orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0 };
-const NO_RETURNS = { returnCount: 0, refunded: 0, pendingCount: 0, pendingAmount: 0 };
+const NO_SALES = { orderCount: 0, gross: 0, discounts: 0, tax: 0, net: 0, tips: 0, donations: 0 };
+const NO_RETURNS = { returnCount: 0, refunded: 0, pendingCount: 0, pendingAmount: 0, donationRefunded: 0 };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -130,6 +130,7 @@ describe('getSalesSummary', () => {
       refunded: 12.5,
       pendingCount: 1,
       pendingAmount: 30,
+      donationRefunded: 0,
     });
 
     const summary = await reports.getSalesSummary(RANGE);
@@ -137,6 +138,17 @@ describe('getSalesSummary', () => {
     expect(summary.netAfterRefunds).toBe(37.5);
     // Reported, not deducted: nothing has been paid out on a pending return.
     expect(summary.pendingRefunds).toBe(30);
+  });
+
+  it('shows donations as their own total and does not take a refunded donation off net sales', async () => {
+    getSalesTotals.mockResolvedValue({ ...NO_SALES, orderCount: 2, net: 50, donations: 20 });
+    getReturnsTotals.mockResolvedValue({ returnCount: 2, refunded: 17.5, pendingCount: 0, pendingAmount: 0, donationRefunded: 5 });
+
+    const summary = await reports.getSalesSummary(RANGE);
+
+    expect(summary.donations).toBe(15);
+    expect(summary.refunds).toBe(17.5);
+    expect(summary.netAfterRefunds).toBe(37.5); // only the 12.50 of goods came off the 50
   });
 
   it('averages in cents, so the ticket is a price and not a fraction', async () => {

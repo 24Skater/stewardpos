@@ -15,14 +15,10 @@ services:
     volumes:
       - postgres_data_dev:/var/lib/postgresql/data
 
-  minio:
+  s3:
     container_name: stewardpos-storage-dev
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-devadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dev_password_change_me}
     ports:
-      - "9002:9000"  # Different ports
-      - "9003:9001"
+      - "9002:7070"
 
   backend:
     container_name: stewardpos-backend-dev
@@ -38,8 +34,13 @@ services:
       RATE_LIMIT_MAX_REQUESTS: 5000  # More lenient for dev
       RATE_LIMIT_MAX_LOGIN_ATTEMPTS: 50
       DB_NAME: ${DB_NAME:-stewardpos_dev}
-      DB_USER: ${DB_USER:-stewardpos_dev}
-      DB_PASSWORD: ${DB_PASSWORD:-dev_password_change_me}
+      # App role (owns nothing), owner role (migrations; the Postgres container's user) and system role.
+      DB_USER: ${DB_APP_USER:-stewardpos_dev_app}
+      DB_PASSWORD: ${DB_APP_PASSWORD:-dev_app_password_change_me}
+      DB_OWNER_USER: ${POSTGRES_USER:-stewardpos_dev}
+      DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD:-dev_password_change_me}
+      DB_SYSTEM_USER: ${DB_SYSTEM_USER:-stewardpos_dev_system}
+      DB_SYSTEM_PASSWORD: ${DB_SYSTEM_PASSWORD:-dev_system_password_change_me}
     ports:
       - "3002:3001"  # Different port
     volumes:

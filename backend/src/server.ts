@@ -2,9 +2,21 @@ import config from './config';
 import logger from './utils/logger';
 import db from './services/database';
 import { verifyStorage } from './storage';
+import { assertAppRoleIsSafe } from './services/dbSelfCheck';
 import app from './app';
 import { warnIfCredentialsUnprotected } from './services/credentialCrypto';
 
+import { forEachOrg, startJob } from './services/jobs';
+import { claimDueDeliveries } from './services/systemDb';
+import { runDeliveries } from './services/webhookDelivery';
+import { expireDue, GIFT_CARD_EXPIRY_SWEEP_MS } from './services/giftCards';
+import { expireLoyaltyPoints, LOYALTY_EXPIRY_SWEEP_MS } from './loyalty';
+import { sweepStaleEntries, TIME_CLOCK_SWEEP_MS } from './services/timeClock';
+import { markOverdue, INVOICE_OVERDUE_SWEEP_MS } from './services/invoices';
+import { postPendingDays, QBO_POST_SWEEP_MS } from './services/qboSync';
+import { runRenewals, MEMBERSHIP_RENEWAL_SWEEP_MS } from './services/memberships';
+
+const WEBHOOK_JOB_INTERVAL_MS = 15_000;
 const PORT = config.port;
 const HOST = config.host;
 
@@ -21,6 +33,9 @@ const startServer = async () => {
 
     logger.info('✅ Database connection successful');
 
+    // Refuses to start when DB_USER is a superuser, bypasses RLS, or owns anything.
+    await assertAppRoleIsSafe();
+
     // Before the port opens, not on the first upload: a bucket that does not
     // exist or a volume mounted read-only is a configuration mistake, and the
     // useful moment to report one is at startup with the operator watching.
@@ -35,14 +50,33 @@ const startServer = async () => {
      * condition it has had all along — but loud, and it names the fix.
      */
     try {
-      const settings = await db.getAdapter().getSettings();
-      const config = (settings?.config as Record<string, unknown>) ?? {};
-      warnIfCredentialsUnprotected(
-        config.terminalCredentials as Record<string, unknown> | null | undefined
-      );
+      await forEachOrg('credential-check', async () => {
+        const settings = await db.getAdapter().getSettings();
+        const config = (settings?.config as Record<string, unknown>) ?? {};
+        warnIfCredentialsUnprotected(
+          config.terminalCredentials as Record<string, unknown> | null | undefined
+        );
+      });
     } catch (error) {
       logger.warn('Could not check how payment credentials are stored:', error);
     }
+
+    startJob('webhook-delivery', WEBHOOK_JOB_INTERVAL_MS, () => {
+      const adapter = db.getAdapter();
+      return runDeliveries({
+        claimDueDeliveries: (limit) => claimDueDeliveries(adapter, limit),
+        markDelivery: (id, mark) => adapter.markDelivery(id, mark),
+        getDeliveryContactScope: (id) => adapter.getDeliveryContactScope(id),
+        getSettings: () => adapter.getSettings(),
+      });
+    });
+    startJob('gift-card-expiry', GIFT_CARD_EXPIRY_SWEEP_MS, () => forEachOrg('gift-card-expiry', () => expireDue()));
+    startJob('loyalty-expiry', LOYALTY_EXPIRY_SWEEP_MS, () => forEachOrg('loyalty-expiry', () => expireLoyaltyPoints()));
+    startJob('membership-renewals', MEMBERSHIP_RENEWAL_SWEEP_MS, () => forEachOrg('membership-renewals', () => runRenewals(new Date()), { requires: 'active' }));
+    startJob('qbo-post', QBO_POST_SWEEP_MS, () => forEachOrg('qbo-post', () => postPendingDays(), { requires: 'active' }));
+    startJob('invoice-overdue', INVOICE_OVERDUE_SWEEP_MS, () => forEachOrg('invoice-overdue', () => markOverdue()));
+
+    startJob('time-clock-stale', TIME_CLOCK_SWEEP_MS, () => forEachOrg('time-clock-stale', () => sweepStaleEntries()));
 
     app.listen(PORT, HOST, () => {
       logger.info(`🚀 Server running on http://${HOST}:${PORT}`);

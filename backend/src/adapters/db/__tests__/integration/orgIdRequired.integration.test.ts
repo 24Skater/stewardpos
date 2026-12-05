@@ -58,7 +58,7 @@ describe('org_id is required', () => {
     expect(nullable).toEqual([]);
   });
 
-  it('carries the default org as its DEFAULT on every one of them', async () => {
+  it('reads its DEFAULT from the request org on every one of them', async () => {
     const { rows } = await h.query(
       `SELECT table_name, column_default
          FROM information_schema.columns
@@ -68,20 +68,20 @@ describe('org_id is required', () => {
     );
 
     const missing = rows
-      .filter((r) => !String(r.column_default ?? '').includes(DEFAULT_ORG_ID))
+      .filter((r) => !String(r.column_default ?? '').includes("current_setting('app.org_id'::text)"))
       .map((r) => r.table_name);
 
     expect(
       missing,
       'org_id is NOT NULL here with no DEFAULT behind it. Every insert that does ' +
-        'not name the column - which is all of them today - will fail. See ' +
-        'migration 026 and docs/guides/multi-tenant.md step 1.'
+        'not name the column will fail, or land in a guessed org. See ' +
+        'migrations 026 and 056 and docs/guides/multi-tenant.md.'
     ).toEqual([]);
   });
 
-  it('lets a write that says nothing about tenancy succeed', async () => {
-    // The exact shape every adapter INSERT has today. This failing is what the
-    // original runbook would have caused, in production, on every table at once.
+  it('files a write that says nothing about tenancy under the session org', async () => {
+    // The shape of every adapter INSERT: the pool wrapper sets `app.org_id`, and the DEFAULT reads it.
+    // The harness's owner session acts as the default org.
     const { rows } = await h.query(
       'INSERT INTO customers (name, email) VALUES ($1, $2) RETURNING id, org_id',
       [`${mark} Blind Write`, `${mark}-blind@example.com`]

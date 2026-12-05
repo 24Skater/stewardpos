@@ -23,6 +23,8 @@ vi.mock('@/lib/api', () => ({
       })
     ),
     salesByCashier: vi.fn(() => Promise.resolve([])),
+    marginByProduct: vi.fn(() => Promise.resolve({ products: [], totals: {} })),
+    arAging: vi.fn(() => Promise.resolve({ asOf: '2026-06-30', buckets: {}, total: 0, customers: [] })),
     salesByLocation: vi.fn(() => Promise.resolve([])),
     drawerVarianceByRegister: vi.fn(() => Promise.resolve([])),
     noSaleCounts: vi.fn(() => Promise.resolve([])),
@@ -34,6 +36,8 @@ const { reportsApi } = await import('@/lib/api');
 const {
   useRegisterReport,
   useCashierReport,
+  useArAgingReport,
+  useMarginReport,
   useLossPreventionReport,
   useRegisterHourly,
 } = await import('../useReports');
@@ -185,5 +189,30 @@ describe('useRegisterHourly', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(reportsApi.registerHourly).toHaveBeenCalledWith({ from: '2026-08-01', registerId: 'r1' });
+  });
+});
+
+describe('useArAgingReport', () => {
+  it('asks for the date given and for the server default when there is none', async () => {
+    const { Wrapper } = wrapper();
+
+    const dated = renderHook(() => useArAgingReport('2026-06-30'), { wrapper: Wrapper });
+    await waitFor(() => expect(dated.result.current.isSuccess).toBe(true));
+    expect(reportsApi.arAging).toHaveBeenCalledWith('2026-06-30');
+
+    const open = renderHook(() => useArAgingReport(''), { wrapper: Wrapper });
+    await waitFor(() => expect(open.result.current.isSuccess).toBe(true));
+    expect(reportsApi.arAging).toHaveBeenLastCalledWith(undefined);
+  });
+});
+
+describe('useMarginReport', () => {
+  it('asks for the range and keys the cache on it', async () => {
+    const { Wrapper } = wrapper();
+    const range = { from: '2026-08-01', to: '2026-08-16' };
+    const a = renderHook(() => useMarginReport(range), { wrapper: Wrapper });
+    await waitFor(() => expect(a.result.current.isSuccess).toBe(true));
+    expect(reportsApi.marginByProduct).toHaveBeenCalledWith(range);
+    expect(queryKeys.reports.margin(range)).not.toEqual(queryKeys.reports.margin({ from: '2026-09-01' }));
   });
 });

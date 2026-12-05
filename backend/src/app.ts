@@ -15,23 +15,40 @@ import reconciliationRoutes from './api/routes/reconciliation';
 import productsRoutes from './api/routes/products';
 import categoriesRoutes from './api/routes/categories';
 import ordersRoutes from './api/routes/orders';
+import inboundRoutes from './api/routes/inbound';
+import pickupRoutes from './api/routes/pickup';
+import loyaltyRoutes from './api/routes/loyalty';
 import customersRoutes from './api/routes/customers';
 import servicesRoutes from './api/routes/services';
 import quotesRoutes from './api/routes/quotes';
+import invoicesRoutes from './api/routes/invoices';
+import timeClockRoutes from './api/routes/timeClock';
+import purchaseOrdersRoutes, { vendorsRouter } from './api/routes/purchaseOrders';
+import campaignsRoutes from './api/routes/campaigns';
 import returnsRoutes from './api/routes/returns';
 import storeCreditsRoutes from './api/routes/storeCredits';
+import giftCardsRoutes from './api/routes/giftCards';
 import drawerRoutes from './api/routes/drawer';
 import receiptsRoutes from './api/routes/receipts';
 import discountsRoutes from './api/routes/discounts';
 import reportsRoutes from './api/routes/reports';
+import portfolioRoutes from './api/routes/portfolio';
 import uploadRoutes from './api/routes/upload';
 import apiKeysRoutes from './api/routes/apikeys';
+import webhookSubscriptionRoutes from './api/routes/webhookSubscriptions';
+import taxRoutes from './api/routes/tax';
+import modifierRoutes from './api/routes/modifiers';
+import quickKeysRoutes from './api/routes/quickKeys';
+import tenderTypesRoutes from './api/routes/tenderTypes';
 import adminRoutes from './api/routes/admin';
 import healthRoutes from './api/routes/health';
 import setupRoutes from './api/routes/setup';
 import terminalRoutes from './api/routes/terminal';
 import locationsRoutes from './api/routes/locations';
 import registersRoutes from './api/routes/registers';
+import registerDisplaysRoutes from './api/routes/registerDisplays';
+import displayRoutes from './api/routes/display';
+import internalRoutes from './api/routes/internal';
 
 /**
  * Builds the Express application.
@@ -68,7 +85,7 @@ app.use(cors({
     callback(null, false);
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   /**
    * Every header the client is allowed to send cross-origin.
    *
@@ -89,6 +106,7 @@ app.use(cors({
     'Authorization',
     'X-Register-Id',
     'X-Register-Token',
+    'X-Display-Token',
     'X-Override-Token',
     'X-Api-Key',
   ],
@@ -129,7 +147,7 @@ const loginLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use('/api/auth/login', loginLimiter);
+app.use(['/api/auth/login', '/api/auth/password', '/api/auth/invite/accept', '/api/auth/handoff'], loginLimiter);
 
 /**
  * Brute-force protection for device pairing.
@@ -152,6 +170,8 @@ const pairLimiter = rateLimit({
   legacyHeaders: false,
 });
 app.use('/api/registers/pair', pairLimiter);
+// A display pairing code is guessed the same way, so it gets the same budget on its own path.
+app.use('/api/display/pair', pairLimiter);
 
 /**
  * Stripe webhooks, mounted ahead of the JSON parser.
@@ -162,7 +182,7 @@ app.use('/api/registers/pair', pairLimiter);
  * not — and every event is rejected. Ordering here is the whole mechanism, so
  * it must stay above the parser below.
  */
-app.use('/api/webhooks', express.raw({ type: 'application/json', limit: '1mb' }), webhookRoutes);
+app.use('/api/webhooks', express.raw({ type: () => true, limit: '1mb' }), webhookRoutes);
 
 // Body parsing middleware
 app.use(express.json({ limit: '10mb' }));
@@ -181,9 +201,11 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
  * static mount sat: an image request is not an API call and does not need a log
  * line each.
  */
-app.get('/uploads/:prefix/:filename', async (req, res, next) => {
+app.get(['/uploads/:prefix/:filename', '/uploads/:org/:prefix/:filename'], async (req, res, next) => {
   try {
-    const { prefix, filename } = req.params;
+    const { org, filename } = req.params;
+    // Org ids are stored lower-case; a differently cased URL must not miss (or fork) the file.
+    const prefix = org ? `${org.toLowerCase()}/${req.params.prefix}` : req.params.prefix;
     const found = await storage().get(prefix, filename);
     if (!found) {
       res.status(404).json({ success: false, message: 'Not found' });
@@ -215,27 +237,47 @@ app.use('/api/health', healthRoutes);
 // Setup routes (no auth required - must be before other routes)
 app.use('/api/setup', setupRoutes);
 
+// Console-to-app calls, checked against the platform service token rather than a session.
+app.use('/api/internal', internalRoutes);
+
 // API routes
 app.use('/api/auth', authRoutes);
 app.use('/api/products', productsRoutes);
 app.use('/api/categories', categoriesRoutes);
 app.use('/api/orders', ordersRoutes);
+app.use('/api/inbound', inboundRoutes);
+app.use('/api/pickup', pickupRoutes);
 app.use('/api/customers', customersRoutes);
 app.use('/api/services', servicesRoutes);
 app.use('/api/quotes', quotesRoutes);
+app.use('/api/invoices', invoicesRoutes);
+app.use('/api/time-clock', timeClockRoutes);
+app.use('/api/vendors', vendorsRouter);
+app.use('/api/purchase-orders', purchaseOrdersRoutes);
+app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/returns', returnsRoutes);
 app.use('/api/store-credits', storeCreditsRoutes);
+app.use('/api/gift-cards', giftCardsRoutes);
+app.use('/api/loyalty', loyaltyRoutes);
 app.use('/api/drawer', drawerRoutes);
 app.use('/api/receipts', receiptsRoutes);
 app.use('/api/discounts', discountsRoutes);
 app.use('/api/reports', reportsRoutes);
+app.use('/api/portfolio', portfolioRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/admin/reconciliation', reconciliationRoutes);
 app.use('/api/admin/api-keys', apiKeysRoutes);
+app.use('/api/admin/webhooks', webhookSubscriptionRoutes);
+app.use('/api/admin/tax', taxRoutes);
+app.use('/api/admin/modifiers', modifierRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/terminal', terminalRoutes);
 app.use('/api/locations', locationsRoutes);
+app.use('/api/registers', registerDisplaysRoutes);
 app.use('/api/registers', registersRoutes);
+app.use('/api/display', displayRoutes);
+app.use('/api/quick-keys', quickKeysRoutes);
+app.use('/api/tender-types', tenderTypesRoutes);
 
 // 404 handler
 app.use('*', (_req, res) => {

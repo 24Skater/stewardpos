@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { cardPortion, cashPortion, singleTender, validateTender } from '../tender';
+import type { TenderType } from '../../adapters/db/tenderTypes';
+import { cardPortion, cashPortion, resolveCustomTenders, singleTender, validateTender } from '../tender';
 
 describe('singleTender', () => {
   it('turns one method into one payment covering the sale', () => {
@@ -17,6 +18,11 @@ describe('singleTender', () => {
     // A store may label a tender however it likes, and a receipt should say what
     // they call it rather than a normalised token.
     expect(singleTender('Zelle', 10).summaryMethod).toBe('Zelle');
+  });
+
+  it('labels a legacy zelle payment "Zelle" however the caller spelled it', () => {
+    expect(singleTender('zelle', 10)).toMatchObject({ payments: [{ method: 'zelle' }], summaryMethod: 'Zelle' });
+    expect(singleTender(' ZELLE ', 10).summaryMethod).toBe('Zelle');
   });
 
   it('falls back to `other` for an unrecognised method', () => {
@@ -159,5 +165,108 @@ describe('cardPortion', () => {
 
   it('is zero for an empty tender', () => {
     expect(cardPortion([])).toBe(0);
+  });
+});
+
+describe('gift card tender', () => {
+  it('requires the code and labels the method', () => {
+    expect(() => validateTender([{ method: 'gift_card', amount: 10 }], 10)).toThrow(/gift card payment needs its code/);
+    const tender = validateTender([{ method: 'gift_card', amount: 10, reference: 'CODE' }], 10);
+    expect(tender.summaryMethod).toBe('Gift Card');
+  });
+
+  it('splits with cash and with card', () => {
+    const split = validateTender(
+      [
+        { method: 'gift_card', amount: 12.5, reference: 'CODE' },
+        { method: 'cash', amount: 7.5 },
+      ],
+      20
+    );
+    expect(split.summaryMethod).toBe('Split');
+    expect(cardPortion(validateTender([{ method: 'gift_card', amount: 5, reference: 'C' }, { method: 'card', amount: 15 }], 20).payments)).toBe(15);
+  });
+
+  it('normalizes a single gift card method name', () => {
+    expect(singleTender('Gift Card', 5).payments[0].method).toBe('gift_card');
+  });
+});
+
+const TYPE: TenderType = { id: 't1', name: 'Check', enabled: true, sortOrder: 0, referenceMode: 'required', referenceLabel: 'Check #' };
+const resolve = (type: Partial<TenderType> | null, payment: Record<string, unknown> = {}, allowDisabled = false) =>
+  resolveCustomTenders(
+    { getTenderType: async () => (type ? { ...TYPE, ...type } : null) },
+    [{ method: 'custom', amount: 10, tenderTypeId: 't1', ...payment }],
+    allowDisabled
+  );
+
+describe('resolveCustomTenders', () => {
+  it('leaves built-in methods alone and never looks them up', async () => {
+    const payments = [{ method: 'cash' as const, amount: 5 }];
+    const noLookup = async () => {
+      throw new Error('no lookup');
+    };
+    expect(await resolveCustomTenders({ getTenderType: noLookup }, payments, false)).toEqual(payments);
+  });
+
+  it('fills in the type name and trims the reference', async () => {
+    expect(await resolve({}, { reference: '  1042  ' })).toEqual([
+      { method: 'custom', amount: 10, tenderTypeId: 't1', reference: '1042', tenderName: 'Check' },
+    ]);
+  });
+
+  it('refuses a blank reference when the type requires one', async () => {
+    await expect(resolve({}, { reference: '   ' })).rejects.toThrow('Check needs Check #');
+    await expect(resolve({ referenceLabel: null }, {})).rejects.toThrow('Check needs a reference');
+  });
+
+  it('takes no reference when optional, and drops one the type does not take', async () => {
+    expect((await resolve({ referenceMode: 'optional' }, {}))[0].reference).toBeUndefined();
+    expect((await resolve({ referenceMode: 'none' }, { reference: 'abc' }))[0].reference).toBeUndefined();
+  });
+
+  it('refuses a reference over 64 characters or with unprintable ones, and takes exactly 64', async () => {
+    await expect(resolve({}, { reference: 'x'.repeat(65) })).rejects.toThrow('Check # can be at most 64 characters');
+    await expect(resolve({}, { reference: 'ab\u0007cd' })).rejects.toThrow('printable');
+    await expect(resolve({ referenceLabel: null }, { reference: 'x'.repeat(65) })).rejects.toThrow('The reference can be');
+    expect((await resolve({}, { reference: 'x'.repeat(64) }))[0].reference).toHaveLength(64);
+  });
+
+  it("refuses an unknown type, another org's type and a missing id the same way", async () => {
+    await expect(resolve(null, { reference: '1' })).rejects.toThrow('That payment type is not available');
+    await expect(resolveCustomTenders({ getTenderType: async () => null }, [{ method: 'custom', amount: 1 }], false)).rejects.toThrow(
+      'That payment type is not available'
+    );
+  });
+
+  it('refuses a disabled type on a live sale but honours it on an offline one', async () => {
+    await expect(resolve({ enabled: false }, { reference: '1' })).rejects.toThrow('not available');
+    expect((await resolve({ enabled: false }, { reference: '1' }, true))[0].tenderName).toBe('Check');
+  });
+});
+
+describe('custom tenders in a sale', () => {
+  const venmo = { method: 'custom' as const, tenderTypeId: 'v', tenderName: 'Venmo' };
+
+  it('carries the type and name onto the payment and names the sale after it', () => {
+    const tender = validateTender([{ ...venmo, amount: 10, reference: 'r1' }], 10);
+    expect(tender.payments).toEqual([{ method: 'custom', amount: 10, reference: 'r1', tenderTypeId: 'v', tenderName: 'Venmo' }]);
+    expect(tender.summaryMethod).toBe('Venmo');
+  });
+
+  it('splits with cash, and two different custom types are a split too', () => {
+    expect(validateTender([{ method: 'cash', amount: 4 }, { ...venmo, amount: 6 }], 10).summaryMethod).toBe('Split');
+    const other = { method: 'custom' as const, tenderTypeId: 'c', tenderName: 'Cash App' };
+    expect(validateTender([{ ...venmo, amount: 4 }, { ...other, amount: 6 }], 10).summaryMethod).toBe('Split');
+    expect(validateTender([{ ...venmo, amount: 4 }, { ...venmo, amount: 6 }], 10).summaryMethod).toBe('Venmo');
+  });
+
+  it('refuses a custom payment that was never resolved against a type', () => {
+    expect(() => validateTender([{ method: 'custom', amount: 10 }], 10)).toThrow('not available');
+    expect(() => validateTender([{ method: 'custom', amount: 10, tenderTypeId: 'v' }], 10)).toThrow('not available');
+  });
+
+  it('does not treat a bare "custom" payment method as a tender', () => {
+    expect(singleTender('custom', 10).payments[0].method).toBe('other');
   });
 });

@@ -46,7 +46,7 @@ router.use((req: AuthRequest, _res: Response, next: NextFunction) => {
 const createApiKeySchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().optional(),
-  scopes: z.array(z.enum(['read', 'write', 'delete', 'admin'])).default(['read']),
+  scopes: z.array(z.enum(['read', 'write', 'delete', 'admin', 'orders:inbound'])).default(['read']),
   rateLimit: z.number().int().min(1).max(100000).default(1000),
   expiresAt: z.number().optional(), // Unix timestamp
 });
@@ -54,7 +54,7 @@ const createApiKeySchema = z.object({
 const updateApiKeySchema = z.object({
   name: z.string().min(1).max(255).optional(),
   description: z.string().optional(),
-  scopes: z.array(z.enum(['read', 'write', 'delete', 'admin'])).optional(),
+  scopes: z.array(z.enum(['read', 'write', 'delete', 'admin', 'orders:inbound'])).optional(),
   rateLimit: z.number().int().min(1).max(100000).optional(),
   isActive: z.boolean().optional(),
   expiresAt: z.number().optional(),
@@ -154,7 +154,7 @@ router.post('/', async (req: AuthRequest, res: Response, next: NextFunction) => 
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }
@@ -188,7 +188,7 @@ router.put('/:id', async (req: AuthRequest, res: Response, next: NextFunction) =
     });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      next(new ValidationError(error.errors[0].message));
+      next(new ValidationError(error.issues[0].message));
     } else {
       next(error);
     }

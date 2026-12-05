@@ -119,22 +119,74 @@ export function buildPayments(
   credit: StoreCredit | null | undefined,
   creditApplied: number,
   amountDue: number,
+  gift?: AppliedGiftCard | null,
+  giftApplied = 0,
+  membershipApplied = 0,
+  custom?: CustomTender,
 ): PaymentRequest[] | undefined {
-  if (!credit || creditApplied <= 0) return undefined;
+  const payments: PaymentRequest[] = [];
+  if (credit && creditApplied > 0) {
+    payments.push({ method: 'store_credit', amount: creditApplied, reference: credit.code });
+  }
+  // The code travels in the request only; the server swaps it for the card id before storing.
+  if (gift && giftApplied > 0) {
+    payments.push({ method: 'gift_card', amount: giftApplied, reference: gift.code });
+  }
+  // The server binds this to the customer's active subscription; no reference is sent.
+  if (membershipApplied > 0) {
+    payments.push({ method: 'membership_credit', amount: membershipApplied });
+  }
+  // A custom type is always spelled out: only the payments array can carry its id and reference.
+  if (payments.length === 0 && !custom) return undefined;
 
-  const payments: PaymentRequest[] = [
-    { method: 'store_credit', amount: creditApplied, reference: credit.code },
-  ];
-
-  if (amountDue > 0) {
+  if (amountDue > 0 && custom) {
+    const reference = custom.reference?.trim();
+    payments.push({ method: 'custom', amount: amountDue, tenderTypeId: custom.tenderTypeId, ...(reference ? { reference } : {}) });
+  } else if (amountDue > 0) {
     const lowered = method.toLowerCase();
     payments.push({
-      method: lowered === 'card' ? 'card' : lowered === 'zelle' ? 'zelle' : 'cash',
+      method: lowered === 'card' ? 'card' : 'cash',
       amount: amountDue,
     });
   }
 
-  return payments;
+  return payments.length > 0 ? payments : undefined;
+}
+
+/** The references the cashier recorded against the shop's own payment types, named as the sale was rung. */
+export function customReferences(order: Pick<Order, 'payments'>): Array<{ name: string; reference: string }> {
+  return (order.payments ?? []).flatMap((p) =>
+    p.method === 'custom' && p.reference ? [{ name: p.tenderName || 'Payment', reference: p.reference }] : []
+  );
+}
+
+/** The shop's own payment type chosen for the rest of the sale, with the reference the cashier typed. */
+export interface CustomTender {
+  tenderTypeId: string;
+  reference?: string;
+}
+
+/** Cards being sold add to what is owed but are never taxed or discounted (the server does the same). */
+export function withGiftSales(totals: CartTotals, giftSoldDollars: number): CartTotals {
+  return giftSoldDollars === 0 ? totals : { ...totals, total: Math.round((totals.total + giftSoldDollars) * 100) / 100 };
+}
+
+/** A gift card the cashier has looked up and applied. `code` lives in memory for this sale only. */
+export interface AppliedGiftCard {
+  code: string;
+  last4: string;
+  balanceCents: number;
+}
+
+/** How much of what is still owed (dollars) the gift card can cover; a partial redemption leaves the rest on the card. */
+export function giftCardAppliedTo(owed: number, gift: AppliedGiftCard | null | undefined): number {
+  if (!gift) return 0;
+  return Math.min(gift.balanceCents, Math.max(Math.round(owed * 100), 0)) / 100;
+}
+
+/** How much of what is still owed (dollars) the member's prepaid credit (cents) can cover. */
+export function membershipCreditAppliedTo(owed: number, creditCents: number): number {
+  return Math.min(Math.max(creditCents, 0), Math.max(Math.round(owed * 100), 0)) / 100;
 }
 
 /**
@@ -205,6 +257,17 @@ export function receiptLinesFrom(order: Order, cart: readonly CartItem[]): CartI
     size: item.size,
     color: item.color,
     notes: item.notes,
+    modifiers: item.modifiers,
     lineDiscount: item.lineDiscount,
   }));
+}
+
+/**
+ * What makes two cart lines the same line: product, variant, chosen options and note.
+ * A latte with oat milk and a latte with a note are different lines.
+ */
+export function lineKeyOf(
+  item: Pick<CartItem, 'productId' | 'variantId' | 'modifierOptionIds' | 'notes' | 'openPriceCents'>
+): string {
+  return JSON.stringify([item.productId, item.variantId, [...(item.modifierOptionIds ?? [])].sort(), item.notes ?? '', item.openPriceCents ?? null]);
 }

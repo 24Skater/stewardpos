@@ -22,6 +22,8 @@ const customerIds: string[] = [];
 let ACTOR: string;
 const orderIds: string[] = [];
 const chargeIds: string[] = [];
+const programIds: string[] = [];
+const usageIds: string[] = [];
 
 async function makeCustomer() {
   const created = await h.adapter.createCustomer({
@@ -55,6 +57,12 @@ afterAll(async () => {
   }
   if (chargeIds.length > 0) {
     await h.query('DELETE FROM terminal_transactions WHERE charge_id = ANY($1)', [chargeIds]);
+  }
+  if (usageIds.length > 0) {
+    await h.query('DELETE FROM discount_usage WHERE id = ANY($1)', [usageIds]);
+  }
+  if (programIds.length > 0) {
+    await h.query('DELETE FROM loyalty_programs WHERE id = ANY($1)', [programIds]);
   }
   if (customerIds.length > 0) {
     await h.query('DELETE FROM archived_customers WHERE id = ANY($1)', [customerIds]);
@@ -136,7 +144,7 @@ describe('archiving a customer', () => {
 
     const { rows } = await h.query('SELECT * FROM archived_quotes WHERE id = $1', [quote.id]);
     expect(rows).toHaveLength(1);
-    expect(Number(rows[0].tax)).toBe(6.4);
+    expect(Number(rows[0].tax_cents)).toBe(640);
     // To the second: the source column stores whole seconds, so the archived
     // expiry differs by sub-second precision. Immaterial for a quote, which
     // expires on a day, but worth asserting deliberately rather than rounding
@@ -187,6 +195,33 @@ describe('archiving a customer', () => {
     await h.adapter.archiveCustomer(String(customer.id), ACTOR);
 
     expect(await h.adapter.getOrderById(String(order.id))).toBeTruthy();
+  });
+
+  it('archives a customer with a loyalty account and discount usage, keeping the usage row unlinked', async () => {
+    const customer = await makeCustomer();
+    const id = String(customer.id);
+    const { rows: [program] } = await h.query(`INSERT INTO loyalty_programs (name) VALUES ($1) RETURNING id`, [`${mark} points`]);
+    programIds.push(String(program.id));
+    const { rows: [account] } = await h.query(
+      `INSERT INTO customer_loyalty (customer_id, program_id) VALUES ($1, $2) RETURNING id`,
+      [id, program.id]
+    );
+    await h.query(
+      `INSERT INTO loyalty_transactions (customer_loyalty_id, transaction_type, points) VALUES ($1, 'earn', 10)`,
+      [account.id]
+    );
+    const { rows: [usage] } = await h.query(
+      `INSERT INTO discount_usage (discount_source, discount_amount_cents, customer_id) VALUES ('promo_code', 500, $1) RETURNING id`,
+      [id]
+    );
+    usageIds.push(String(usage.id));
+
+    expect(await h.adapter.archiveCustomer(id, ACTOR)).toBe(true);
+
+    const { rows: loyalty } = await h.query('SELECT id FROM customer_loyalty WHERE id = $1', [account.id]);
+    const { rows: kept } = await h.query('SELECT customer_id FROM discount_usage WHERE id = $1', [usage.id]);
+    expect(loyalty).toEqual([]);
+    expect(kept).toEqual([{ customer_id: null }]);
   });
 
   it('reports false for a customer who does not exist, without archiving anything', async () => {

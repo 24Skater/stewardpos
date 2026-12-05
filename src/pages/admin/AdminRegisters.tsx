@@ -22,6 +22,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import RegisterDisplays from '@/components/admin/RegisterDisplays';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -42,6 +43,7 @@ import {
   useRevokeRegister,
   useUpdateRegister,
 } from '@/hooks/queries/useRegisters';
+import { useCampaigns } from '@/hooks/queries/useCampaigns';
 import { authApi } from '@/lib/api';
 import { authStore, writeAssumedSession } from '@/lib/auth-store';
 import { hasPermission } from '@/lib/auth';
@@ -57,6 +59,7 @@ import type {
 } from '@/lib/api';
 import {
   Ban,
+  Monitor,
   Copy,
   KeyRound,
   Loader2,
@@ -124,6 +127,9 @@ interface RegisterFormState {
   canRefund: boolean;
   canOpenDrawerNoSale: boolean;
   requireSignIn: boolean;
+  allowOpenPrice: boolean;
+  /** A campaign id; '' for none. */
+  defaultCampaignId: string;
   idleLockSeconds: number;
 }
 
@@ -138,6 +144,8 @@ function emptyRegisterForm(locationId = ''): RegisterFormState {
     canRefund: true,
     canOpenDrawerNoSale: false,
     requireSignIn: false,
+    allowOpenPrice: false,
+    defaultCampaignId: '',
     idleLockSeconds: 300,
   };
 }
@@ -187,6 +195,7 @@ function RegisterCapabilities({ register }: { register: Register }) {
     register.canRefund && 'Can refund',
     register.canOpenDrawerNoSale && 'No-sale open',
     register.requireSignIn && 'Sign-in required',
+    register.allowOpenPrice && 'Manual prices',
   ].filter(Boolean) as string[];
 
   return (
@@ -215,6 +224,7 @@ export default function AdminRegisters() {
   const [assumingId, setAssumingId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<RegisterStatus | 'all'>('all');
   const locationsQuery = useLocations();
+  const campaignsQuery = useCampaigns();
   const registersQuery = useRegisters(statusFilter === 'all' ? undefined : { status: statusFilter });
 
   const createLocation = useCreateLocation();
@@ -238,6 +248,7 @@ export default function AdminRegisters() {
   // Pairing code: the register it was minted for, plus the code itself. The
   // code is shown exactly once (the backend only ever stores a hash of it),
   // so there is nothing to re-fetch if this dialog is closed.
+  const [displaysTarget, setDisplaysTarget] = useState<Register | null>(null);
   const [pairingCodeTarget, setPairingCodeTarget] = useState<Register | null>(null);
   const [pairingCodeResult, setPairingCodeResult] = useState<RegisterPairingCode | null>(null);
 
@@ -287,6 +298,8 @@ export default function AdminRegisters() {
       canRefund: register.canRefund,
       canOpenDrawerNoSale: register.canOpenDrawerNoSale,
       requireSignIn: register.requireSignIn,
+      allowOpenPrice: register.allowOpenPrice ?? false,
+      defaultCampaignId: register.defaultCampaignId ?? '',
       idleLockSeconds: register.idleLockSeconds,
     });
     setRegisterDialogOpen(true);
@@ -343,7 +356,19 @@ export default function AdminRegisters() {
 
     try {
       if (editingRegister) {
-        await updateRegister.mutateAsync({ id: editingRegister.id, body });
+        // Only an edit can set this: it is audited and needs the registers permission server-side.
+        await updateRegister.mutateAsync({
+          id: editingRegister.id,
+          body: {
+            ...body,
+            ...(registerForm.allowOpenPrice !== (editingRegister.allowOpenPrice ?? false)
+              ? { allowOpenPrice: registerForm.allowOpenPrice }
+              : {}),
+            ...(registerForm.defaultCampaignId !== (editingRegister.defaultCampaignId ?? '')
+              ? { defaultCampaignId: registerForm.defaultCampaignId || null }
+              : {}),
+          },
+        });
         toast({ title: 'Register updated' });
       } else {
         await createRegister.mutateAsync({ locationId: registerForm.locationId, ...body });
@@ -701,6 +726,16 @@ export default function AdminRegisters() {
                                           <KeyRound className="w-4 h-4" aria-hidden="true" />
                                         </Button>
                                       )}
+                                      {canWrite && register.status !== 'retired' && (
+                                        <Button
+                                          variant="ghost"
+                                          size="icon"
+                                          aria-label={`Customer displays for ${register.displayCode}`}
+                                          onClick={() => setDisplaysTarget(register)}
+                                        >
+                                          <Monitor className="w-4 h-4" aria-hidden="true" />
+                                        </Button>
+                                      )}
                                       {canDelete && register.status !== 'retired' && (
                                         <Button
                                           variant="ghost"
@@ -979,6 +1014,42 @@ export default function AdminRegisters() {
                     onCheckedChange={(v) => setRegisterForm({ ...registerForm, requireSignIn: v })}
                   />
                 </div>
+                {editingRegister && (
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="default-campaign">Default campaign</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Tags every sale rung here while the campaign is active and within its dates. The cashier can change or clear it when paying.
+                      </p>
+                    </div>
+                    <select
+                      id="default-campaign"
+                      className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                      value={registerForm.defaultCampaignId}
+                      onChange={(e) => setRegisterForm({ ...registerForm, defaultCampaignId: e.target.value })}
+                    >
+                      <option value="">None</option>
+                      {(campaignsQuery.data ?? []).map((row) => (
+                        <option key={row.campaign.id} value={row.campaign.id}>{row.campaign.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                {editingRegister && (
+                  <div className="flex items-center justify-between">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="allow-open-price">Yard sale: allow manual prices</Label>
+                      <p className="text-xs text-muted-foreground">
+                        Lets this register key in the price of open-price items. Needs the Open-price items feature. Changes are audited.
+                      </p>
+                    </div>
+                    <Switch
+                      id="allow-open-price"
+                      checked={registerForm.allowOpenPrice}
+                      onCheckedChange={(v) => setRegisterForm({ ...registerForm, allowOpenPrice: v })}
+                    />
+                  </div>
+                )}
               </div>
             </div>
             <DialogFooter>
@@ -1076,6 +1147,14 @@ export default function AdminRegisters() {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {displaysTarget && (
+          <RegisterDisplays
+            registerId={displaysTarget.id}
+            registerCode={displaysTarget.displayCode}
+            onClose={() => setDisplaysTarget(null)}
+          />
+        )}
 
         {/* Revoke confirmation */}
         <AlertDialog open={revokeTarget != null} onOpenChange={(open) => !open && setRevokeTarget(null)}>

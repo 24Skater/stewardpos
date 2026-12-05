@@ -346,6 +346,8 @@ vi.mock('../../../services/database', () => ({
       createAuditLog,
       getProductById,
       getSettings,
+      listTaxClasses: async () => [],
+      listTaxRates: async () => [],
       getOpenDrawerSession,
       createOrder,
       getOrderById,

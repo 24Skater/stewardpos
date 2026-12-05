@@ -23,10 +23,22 @@ backend:
     DB_HOST: your-instance.eu-west-1.rds.amazonaws.com
     DB_PORT: 5432
     DB_NAME: stewardpos
-    DB_USER: stewardpos
-    DB_PASSWORD: ${POSTGRES_PASSWORD}
+    DB_USER: stewardpos_app              # the app role; created for you, owns nothing
+    DB_PASSWORD: ${DB_APP_PASSWORD}
+    DB_OWNER_USER: stewardpos_admin      # your existing administrative user; runs migrations
+    DB_OWNER_PASSWORD: ${POSTGRES_PASSWORD}
+    DB_SYSTEM_USER: stewardpos_system    # a third role; created for you
+    DB_SYSTEM_PASSWORD: ${DB_SYSTEM_PASSWORD}
   # and drop the depends_on: postgres
 ```
+
+The three users must differ, or the backend refuses to start. The owner has to be
+able to create roles and grant `BYPASSRLS` (on RDS, `rds_superuser`; elsewhere a
+superuser), because the backend creates the app and system roles on every start.
+If your provider will not allow that, create the two roles yourself with the same
+attributes (`LOGIN NOSUPERUSER NOBYPASSRLS` for the app, `... BYPASSRLS` for the
+system role) and grant the app role `SELECT, INSERT, UPDATE, DELETE` on all
+tables and `USAGE` on all sequences in `public`.
 
 Requires Postgres 16 or newer, and TLS to the database if it leaves the host.
 
@@ -35,9 +47,10 @@ container and will not work. Use your provider's snapshots for the database —
 and keep running the script for uploads and `.env`, or replace it with your own.
 A provider snapshot alone is not a full backup of this application.
 
-## S3 instead of MinIO
+## A hosted bucket instead of the s3 container
 
-MinIO exists so the stack is self-contained. Any S3-compatible store works:
+The `s3` container (Versity S3 Gateway) exists so the stack is self-contained
+and runs entirely on your own hardware. Any S3-compatible store works instead:
 
 ```yaml
 backend:
@@ -50,7 +63,8 @@ backend:
     S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
 ```
 
-Then drop the `minio` service.
+Then drop the `s3` and `s3-createbucket` services, and `s3` from the backend's
+`depends_on`.
 
 Note that uploads currently default to a **volume-backed disk path** rather than
 object storage, and that is deliberate — it is correct until there is more than

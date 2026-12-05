@@ -1,3 +1,7 @@
+import type { TipRequest } from "../tips";
+import type { GiftCardIssued } from "./giftCards";
+import type { LoyaltyRequest } from "./loyalty";
+import type { TenderType } from "./tenderTypes";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -62,6 +66,8 @@ export interface LoginResponse {
    * predating this field.
    */
   expiresIn?: string;
+  /** A provisioned account on its temporary password: nothing else works until it is changed. */
+  mustChangePassword?: boolean;
   user: {
     id: string;
     email: string;
@@ -91,10 +97,19 @@ export interface Category {
   icon?: string;
 }
 
+/** One named choice on a variant, e.g. { type: 'Flavor', value: 'Mint' }. */
+export interface VariantOption {
+  type: string;
+  value: string;
+  sortOrder?: number;
+}
+
 export interface ProductVariant {
   id: string;
   size?: string;
   color?: string;
+  /** Generic option set; older servers omit it, so read through {@link variantOptions}. */
+  options?: VariantOption[];
   priceOverride?: number;
   priceDelta?: number;
   sku?: string;
@@ -110,6 +125,36 @@ export interface ProductVariant {
   lowStockThreshold?: number | null;
 }
 
+export interface ModifierOption {
+  id: string;
+  groupId: string;
+  name: string;
+  /** Dollars; may be negative. */
+  priceDelta: number;
+  sortOrder: number;
+  isDefault: boolean;
+  soldOut: boolean;
+}
+
+/** A group as one product sells it: the binding's overrides already applied. */
+export interface ProductModifierGroup {
+  groupId: string;
+  name: string;
+  sortOrder: number;
+  minSelections: number;
+  /** Null means no limit. */
+  maxSelections: number | null;
+  isRequired: boolean;
+  options: ModifierOption[];
+}
+
+/** A chosen option as snapshotted on an order line. */
+export interface OrderItemModifier {
+  optionId: string | null;
+  name: string;
+  priceDelta: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -118,6 +163,16 @@ export interface Product {
   basePrice: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
+  /** Sold at a cashier-entered amount, on registers marked for it. Bounds are cents; null defers to the store default. */
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
+  soldOut?: boolean;
+  /** On the catalog list: the register should open the option picker. */
+  hasModifiers?: boolean;
+  /** Only on `GET /products/:id`. */
+  modifierGroups?: ProductModifierGroup[];
   variants: ProductVariant[];
   createdAt: number;
   updatedAt: number;
@@ -130,6 +185,10 @@ export interface CreateProductRequest {
   basePrice: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
   variants?: Omit<ProductVariant, 'id'>[];
 }
 
@@ -140,6 +199,10 @@ export interface UpdateProductRequest {
   basePrice?: number;
   image?: string;
   barcode?: string;
+  taxClassId?: string | null;
+  openPrice?: boolean;
+  openPriceMinCents?: number | null;
+  openPriceMaxCents?: number | null;
 }
 
 /**
@@ -154,6 +217,35 @@ export function calculateVariantPrice(basePrice: number, variant: ProductVariant
     return variant.priceOverride;
   }
   return basePrice + (variant.priceDelta || 0);
+}
+
+/** A variant's options, falling back to its legacy size/color when the server sent none. */
+export function variantOptions(variant: ProductVariant): VariantOption[] {
+  if (variant.options && variant.options.length > 0) return variant.options;
+  const legacy: VariantOption[] = [];
+  if (variant.size) legacy.push({ type: 'Size', value: variant.size, sortOrder: 0 });
+  if (variant.color) legacy.push({ type: 'Color', value: variant.color, sortOrder: 1 });
+  return legacy;
+}
+
+export interface OptionTypeChoices {
+  name: string;
+  sortOrder: number;
+  values: string[];
+}
+
+/** The option types a product offers across its enabled variants, in sort order, with their values. */
+export function optionTypes(variants: ProductVariant[]): OptionTypeChoices[] {
+  const byName = new Map<string, OptionTypeChoices>();
+  for (const v of variants.filter((x) => x.enabled)) {
+    for (const o of variantOptions(v)) {
+      const entry = byName.get(o.type) ?? { name: o.type, sortOrder: o.sortOrder ?? 0, values: [] };
+      entry.sortOrder = Math.min(entry.sortOrder, o.sortOrder ?? 0);
+      if (!entry.values.includes(o.value)) entry.values.push(o.value);
+      byName.set(o.type, entry);
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
 }
 
 // ===== Cart (client-only) =====
@@ -174,6 +266,11 @@ export interface CartItem {
   color?: string;
   notes?: string;
   lineDiscount?: number;
+  /** Set when the cashier keyed this line's unit price (cents). Never merged with another line. */
+  openPriceCents?: number;
+  /** Chosen modifier options; the server prices them, `price` already includes them for display. */
+  modifierOptionIds?: string[];
+  modifiers?: OrderItemModifier[];
 }
 
 // ===== Orders =====
@@ -191,11 +288,31 @@ export interface OrderItem {
   lineDiscount: number;
   lineTotal: number;
   notes?: string;
+  modifiers?: OrderItemModifier[];
+  /** 'donation' on a donation line, which has no product; absent on lines from before donations. */
+  kind?: 'item' | 'donation';
+}
+
+export interface OrderTaxLine {
+  name: string;
+  rateBps: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
+/** Asks the server to price the sale with no tax; needs the `taxExemption` feature switch. */
+export interface TaxExemption {
+  certificateNumber: string;
+  reason?: string;
 }
 
 export interface Order {
   id: string;
   createdAt: number;
+  /** Includes any donation; `donationCents` is the part of it that is a gift. */
+  donationCents?: number;
+  /** The campaign (fundraiser) the sale is tagged with, if any. */
+  campaignId?: string | null;
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -220,9 +337,33 @@ export interface Order {
   /** Cash handed over, and what was given back. Null on non-cash tenders. */
   amountTendered?: number | null;
   changeGiven?: number | null;
+  /** Tip included in `total`; reports keep it out of sales. */
+  tip?: number;
+  /** The certificate a tax-exempt sale was rung under. */
+  taxExemptCertificate?: string | null;
+  taxExemptReason?: string | null;
+  /** One row per rate charged, as sold; empty on an exempt or untaxed sale. */
+  taxLines?: OrderTaxLine[];
   items?: OrderItem[];
   /** One row per tender. `paymentMethod` is the summary: a name, or 'Split'. */
   payments?: Payment[];
+  /** Set on orders that arrived from outside the store; all null / defaults on a register sale. */
+  externalSource?: string | null;
+  externalId?: string | null;
+  customerName?: string | null;
+  fulfillmentStatus?: FulfillmentStatus | null;
+  pickupCode?: string | null;
+  /** False for an inbound order the customer pays for at pickup. */
+  paid?: boolean;
+  /** Set on a sale rung up offline: repriced total minus the total the cashier saw, in cents. Null when equal. */
+  offlinePriceDiffCents?: number | null;
+  offlineCreatedAt?: number | null;
+  priceMismatch?: boolean;
+  /**
+   * Cards sold in this sale. `code` is present only on the create response and only once: show it,
+   * never store it.
+   */
+  giftCardsIssued?: GiftCardIssued[];
 }
 
 /**
@@ -247,11 +388,32 @@ export interface QuoteCartLine {
   variantId?: string;
   quantity: number;
   notes?: string;
+  openPriceCents?: number;
+  modifierOptionIds?: string[];
 }
 
 export interface QuoteCartRequest {
   items: QuoteCartLine[];
   appliedDiscounts?: AppliedDiscountRequest[];
+  taxExemption?: TaxExemption;
+  tip?: TipRequest;
+  /** Gift cards to sell: an amount, never a price. */
+  giftCards?: GiftCardSale[];
+  /** A donation: an amount only. One per sale; the server checks it against the store's cap. */
+  donation?: DonationSale;
+  /** The customer and the points to spend; the server says what they are worth. */
+  loyalty?: LoyaltyRequest;
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
+}
+
+/** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
+export interface DonationSale {
+  amountCents: number;
+}
+
+export interface GiftCardSale {
+  amountCents: number;
 }
 
 /**
@@ -266,7 +428,9 @@ export interface QuotedCart {
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
+  /** Includes `tip`. */
   total: number;
+  tip?: number;
   appliedDiscounts: Array<{
     source: string;
     id?: string;
@@ -276,9 +440,22 @@ export interface QuotedCart {
     value: number;
     amount: number;
   }>;
+  /** Points spent and what the server says they are worth; already inside `discountTotal`. */
+  loyaltyRedemption?: { customerId: string; points: number; discountCents: number } | null;
 }
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'zelle' | 'other';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit' | 'custom';
+
+/** Where an inbound pickup order is in its life; null on a register sale. */
+export type FulfillmentStatus =
+  | 'SUBMITTED'
+  | 'CONFIRMED'
+  | 'READY'
+  | 'AWAITING_PICKUP'
+  | 'PICKED_UP'
+  | 'COMPLETED'
+  | 'CANCELED'
+  | 'REFUNDED';
 
 /** One tender against a sale. Amounts must add up to the server's total. */
 export interface PaymentRequest {
@@ -287,6 +464,8 @@ export interface PaymentRequest {
   amount: number;
   /** A store credit code, a card transaction id, a Zelle confirmation. */
   reference?: string;
+  /** Which of the shop's own payment types a 'custom' payment is. */
+  tenderTypeId?: string;
 }
 
 export interface Payment {
@@ -295,6 +474,9 @@ export interface Payment {
   method: TenderMethod;
   amount: number;
   reference?: string | null;
+  /** For a 'custom' payment: its type and the name it was rung under. */
+  tenderTypeId?: string | null;
+  tenderName?: string | null;
   createdAt: number;
 }
 
@@ -310,6 +492,9 @@ export interface CreateOrderRequest {
     lineDiscount?: number;
     lineTotal: number;
     notes?: string;
+    /** The one price the server will take from a till; see the open-price rules. */
+    openPriceCents?: number;
+    modifierOptionIds?: string[];
   }>;
   subtotal: number;
   /**
@@ -320,6 +505,18 @@ export interface CreateOrderRequest {
   taxTotal?: number;
   total: number;
   appliedDiscounts?: AppliedDiscountRequest[];
+  /** The server turns this into cents; it never trusts a client total. */
+  tip?: TipRequest;
+  taxExemption?: TaxExemption;
+  /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
+  giftCards?: GiftCardSale[];
+  /** A donation: an amount only; never taxed or discounted, and the server checks it. */
+  donation?: DonationSale;
+  /** The campaign chosen at the register; null clears the register's default, absent takes it. */
+  campaignId?: string | null;
+  loyalty?: LoyaltyRequest;
+  /** The customer on the sale; an active membership discounts the cart. */
+  customerId?: string;
   paymentMethod: string;
   /** Cash handed over; the server computes the change against the cash portion. */
   cashTendered?: number;
@@ -342,6 +539,14 @@ export interface CreateOrderRequest {
    * the money taken.
    */
   attemptId?: string;
+  /** Queued offline sale: the till's client UUID. A replay returns the first order. */
+  idempotencyKey?: string;
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt?: number;
+  /** The total the cashier saw, in cents. The server reprices; this only lets it flag a difference. */
+  shownTotalCents?: number;
+  /** The org the till queued the sale under; the server refuses a mismatch with 409. */
+  orgId?: string;
 }
 
 // ===== Customers =====
@@ -358,7 +563,10 @@ export interface Customer {
   zip?: string;
   country?: string;
   notes?: string;
+  /** Default certificate offered when this customer's sale is rung tax exempt. */
+  taxExemptCertificate?: string | null;
   tags?: string[];
+  smsConsent?: boolean;
   lastOrderAt?: number;
   lifetimeValue?: number;
   createdAt: number;
@@ -376,6 +584,7 @@ export interface CreateCustomerRequest {
   zip?: string;
   country?: string;
   notes?: string;
+  taxExemptCertificate?: string;
 }
 
 export type UpdateCustomerRequest = Partial<CreateCustomerRequest>;
@@ -403,6 +612,10 @@ export interface QuoteItem {
   serviceId?: string;
   /** Joined from `services.name` when the line references a catalog service. */
   serviceName?: string;
+  productId?: string;
+  variantId?: string;
+  modifierOptionIds?: string[];
+  notes?: string;
   description: string;
   quantity: number;
   unitPrice: number;
@@ -463,16 +676,19 @@ export interface User {
   pinSetAt?: number | null;
   /** Epoch ms the PIN lockout lapses, or null. A past value means it already has. */
   pinLockedUntil?: number | null;
+  /** Hosted: this person has not accepted their invitation yet, so it can be sent again. */
+  invitePending?: boolean;
   /** Epoch ms while the account is locked out of password sign-in, else null. */
   passwordLockedUntil?: number | null;
   lastLoginAt?: number;
+  /** May approve a manager override at the till. */
+  canOverride?: boolean;
   createdAt: number;
 }
 
 /** Which tenders the register offers, and how the card one is wired. */
 export interface PaymentMethodsConfig {
   cash?: { enabled: boolean };
-  zelle?: { enabled: boolean; destination?: string };
   card?: { enabled: boolean; provider?: string };
 }
 
@@ -523,8 +739,27 @@ export interface StoreConfig {
    * leave the stored keys untouched.
    */
   terminalCredentials?: TerminalCredentials;
+  /** Stripe publishable key (`pk_...`). Public by design, so unlike the secret key it is returned on read; the card form for memberships needs it. */
+  stripePublishableKey?: string;
   /** Read-only: whether any terminal credential is stored. */
   terminalCredentialsConfigured?: boolean;
+  /** Tip presets in basis points (1800 = 18%); needs `features.tips`. */
+  tipPresetsBps?: number[];
+  tipAllowCustom?: boolean;
+  /** Most a custom tip may be; absent means 100% of the pre-tax sale. Needs `features.tips`. */
+  tipCustomCap?: { type: 'percent'; bps: number } | { type: 'fixed'; cents: number } | { type: 'none' };
+  /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
+  giftCardPresetsCents?: number[];
+  /** Donation: one-tap amounts and the most one may be, in cents; the receipt label and an optional note. Needs `features.donations`. */
+  donationPresetsCents?: number[];
+  donationMaxCents?: number;
+  donationLabel?: string;
+  donationReceiptNote?: string | null;
+  /** Most a gift card may cover on a sale rung up offline, in cents; 0 or absent means none. */
+  offlineGiftCardCapCents?: number;
+  /** Store-wide bounds for open prices, in cents, when a product sets none. */
+  openPriceMinCents?: number;
+  openPriceMaxCents?: number;
 }
 
 export interface Settings {
@@ -548,6 +783,10 @@ export interface Settings {
   receiptFooterText?: string;
   receiptShowLogo?: boolean;
   receiptShowBarcode?: boolean;
+  features?: Record<string, boolean>;
+  providers?: Record<string, unknown>;
+  /** The enabled payment types the register offers after the built-in ones, in sort order (read-only). */
+  tenderTypes?: TenderType[];
 }
 
 export type UpdateSettingsRequest = Partial<Settings>;

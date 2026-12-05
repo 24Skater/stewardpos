@@ -1,0 +1,92 @@
+# Email and SMS
+
+## Email
+
+Choose the email provider under **Admin > Settings > Email**: Off, SMTP, SendGrid, Mailgun, Postmark or Resend
+(hosted shops also see Platform add-on; see [Hosted shops](#hosted-shops-platform-add-on-or-your-own-provider)).
+Credentials are stored encrypted (they need `CREDENTIALS_KEY`, as for payments) and are never
+shown again; leave a field blank to keep the stored value.
+
+- **Off** sends nothing. A send attempt is recorded as `failed` with "Email is off".
+- **Not chosen yet**: installs that never touched this setting keep using the environment
+  variables (`EMAIL_ADAPTER`, `EMAIL_SMTP_*`, `RESEND_API_KEY`), so upgrading changes nothing.
+- **Test send**: save first, then enter an address and press Test send. The result is the real
+  outcome from the provider.
+
+Only `sent` means a provider accepted the message. `logged` means it was written to the server
+log because no provider is configured; it was not delivered.
+
+### Setup per provider
+
+| Provider | Fields | Where to get them |
+|---|---|---|
+| SMTP | host, port, username, password, From | Your mail host's SMTP settings. |
+| SendGrid | API key, From | SendGrid > Settings > API Keys (Mail Send permission). The From address must be a verified sender. |
+| Mailgun | API key, sending domain, region (blank, or `eu`), From | Mailgun > Sending > Domains, and the account API key. The From address must be on the verified domain. |
+| Postmark | server token, From | Postmark > your server > API Tokens. The From address must be a confirmed sender signature. |
+| Resend | API key, From | Resend > API Keys. The From domain must be verified. |
+
+SendGrid, Mailgun and Postmark are plain HTTPS calls; no SDK is installed.
+
+### Hosted shops: platform add-on or your own provider
+
+On a hosted install each organization chooses, separately for email and for SMS, one of:
+
+- **Platform add-on** (monthly fee, billed in the console). Mail goes out through the platform's transport
+  with the platform's fixed From address, your shop name as the display name and your store email as
+  Reply-To. The console tells the app which add-ons you have (`addons: ['email','sms']` on the entitlement);
+  Settings shows "Included in your plan" or "Add it in your account". Without the add-on, sending is
+  unavailable. Each organization is capped per UTC day (`PLATFORM_EMAIL_DAILY_CAP`, default 200;
+  `PLATFORM_SMS_DAILY_CAP`, default 100); past the cap a send is `failed` with a clear message.
+- **Your own provider.** Enter your credentials (a From address is required). Mail never touches the platform.
+- **Not set up.** Sending is unavailable and is never routed through the platform. Invoice, quote,
+  purchase order and receipt sends show "Email is not set up for this organization".
+
+Only the platform's own mail (provisioning, passwords) uses the platform transport regardless of these choices.
+Standalone installs are unchanged, including the environment fallback.
+
+### Delivery log
+
+**Admin > Messages** lists every send attempt (time, template, recipient, status, and the
+provider's message id or the error). Each attempt is one row in the `message_log` table.
+
+Check your local rules on when you may email customers, and keep consent records accordingly.
+
+## Message templates
+
+**Admin > Templates** edits the subject and body of each message, previews it with sample data,
+and switches it on or off. With no edit, a built-in default is used. A switched-off template
+sends nothing and is recorded in the delivery log as `suppressed`. Variables are written
+`{{name}}`; an unknown name renders blank, and values are HTML-escaped in the email version.
+
+| Key | Variables |
+|-----|-----------|
+| `receipt` | `receipt`, `orderId` |
+| `gift_card` | `code`, `amount`, `recipientName` |
+| `invoice` | `number`, `customerName`, `total`, `dueDate` |
+| `quote` | `number`, `customerName`, `total`, `validUntil` |
+| `purchase_order` | `number`, `supplierName`, `total` |
+| `membership_reminder` | `memberName`, `planName`, `renewalDate` |
+| `pickup_ready` | `customerName`, `orderId` |
+
+Only `receipt` is sent today (receipt resend); the others are defined for the features that use them.
+
+## SMS
+
+Hosted shops choose between the platform add-on, their own Twilio account, or not set up (the HTTP gateway is standalone only);
+see the hosted section above. Platform SMS needs `PLATFORM_TWILIO_ACCOUNT_SID`, `PLATFORM_TWILIO_AUTH_TOKEN` and `PLATFORM_TWILIO_FROM` on the server.
+
+Choose the provider under **Admin > Settings > SMS**: Off, Twilio, or an HTTP gateway (any service
+that accepts `{"to", "body"}` as JSON with a bearer token). Credentials are stored encrypted, like email.
+
+- **Consent first.** A text is sent only to a number marked opted in. Tick "Customer agreed to receive
+  text messages" on the customer form. Anything else is recorded as `suppressed` in Admin > Messages.
+- **STOP and START.** Point your Twilio number's incoming-message webhook at
+  `https://<your-host>/api/webhooks/twilio` (or the per-store URL shown in Admin > Webhooks). STOP, UNSUBSCRIBE and similar replies opt the number out;
+  START opts it back in. Requests are checked against `X-Twilio-Signature` using the auth token.
+- **Quiet hours.** Set a start and end time; texts inside the window (in the store time zone, and it may
+  cross midnight) are `suppressed`, not delayed.
+- **Off** means unavailable: attempts are logged as `failed` with "SMS is off".
+- **Test send** goes through the same rules, so the number must already have opted in.
+
+Consent rules vary by state and country; check yours.

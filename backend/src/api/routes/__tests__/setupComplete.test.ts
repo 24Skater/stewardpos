@@ -21,14 +21,17 @@ const runMigrations = vi.fn();
 const migratorClose = vi.fn();
 const seed = vi.fn();
 const seederClose = vi.fn();
-const poolQuery = vi.fn();
-const poolEnd = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ pool: { query } }),
+    getAdapter: () => ({ getUserByEmail: async () => ({ id: 'u1' }) }),
     reset,
   },
+}));
+// The administrator is linked to a sign-in identity after creation (T-62b).
+vi.mock('../../../services/systemDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/systemDb')>()),
+  ensureIdentityForUser: async () => 'identity-1',
 }));
 
 vi.mock('../../../services/migrator', () => ({
@@ -45,31 +48,36 @@ vi.mock('../../../services/seeder', () => ({
   },
 }));
 
+// Every pool the setup flow opens (system-role reads, the app-role admin insert) lands on `query`.
+// `connect()` hands back a client on the same spy, so the BEGIN / advisory lock / COMMIT calls are visible.
+const poolConfigs: Array<Record<string, unknown>> = [];
 vi.mock('pg', () => ({
   Pool: class {
-    query = poolQuery;
-    end = poolEnd;
+    constructor(cfg: Record<string, unknown>) {
+      poolConfigs.push(cfg);
+    }
+    query = (sql: string, params?: unknown[]) => query(sql, params);
+    connect = async () => ({ query: (sql: string, params?: unknown[]) => query(sql, params), release: () => undefined });
+    end = () => Promise.resolve();
   },
 }));
-
 const { default: app } = await import('../../../app');
 const { default: config } = await import('../../../config');
 const { PERMISSION_RESOURCES } = await import('../../middleware/authorize');
 
 const VALID = {
   adminUser: { name: 'Owner', email: 'owner@shop.test', password: 'CorrectHorse1!' },
-  database: {
-    adapter: 'postgres' as const,
-    host: 'db.internal',
-    port: 5432,
-    name: 'shop_live',
-    user: 'shop',
-    password: 'sup3rsecret',
-  },
+  database: { adapter: 'postgres' as const },
   auth: { methods: ['local' as const] },
   environment: 'production' as const,
   demoMode: false,
 };
+
+// The migrator step runs only where the server holds owner credentials.
+config.database.adapter = 'postgres';
+config.database.systemUser = 'shop_system';
+config.database.systemPassword = 'system-pw';
+config.database.ownerUser = 'shop_owner';
 
 /** `config` is a module singleton the route deliberately mutates. */
 const originalDatabaseConfig = { ...config.database };
@@ -98,7 +106,7 @@ function adapterAnswers({ existingAdminRole = false, emailTaken = false } = {}) 
 beforeEach(() => {
   vi.clearAllMocks();
   adapterAnswers();
-  poolQuery.mockResolvedValue({ rows: [{ '?column?': 1 }] });
+  poolConfigs.length = 0;
   runMigrations.mockResolvedValue(undefined);
   migratorClose.mockResolvedValue(undefined);
   seed.mockResolvedValue(undefined);
@@ -143,59 +151,63 @@ describe('validation', () => {
   });
 });
 
-describe('step 1 — the database connection', () => {
-  it('reports an unreachable database as a client error, not a crash', async () => {
-    poolQuery.mockRejectedValueOnce(new Error('ECONNREFUSED 10.0.0.9:5432'));
-
-    const response = await request(app).post('/api/setup/complete').send(VALID);
+describe('step 1 — which database', () => {
+  it.each([
+    ['a host', { adapter: 'postgres', host: 'db.internal' }],
+    ['credentials', { adapter: 'postgres', user: 'shop', password: 'sup3rsecret' }],
+    ['owner credentials', { adapter: 'postgres', ownerUser: 'root', ownerPassword: 'pw' }],
+  ])('refuses a body that carries %s, pointing at the DB_* variables', async (_label, database) => {
+    const response = await request(app).post('/api/setup/complete').send({ ...VALID, database });
 
     expect(response.status).toBe(400);
-    expect(response.body.error).toMatch(/connection failed/i);
+    expect(response.body.error).toMatch(/DB_\* variables/);
+    expect(JSON.stringify(response.body)).not.toContain('sup3rsecret');
+    expect(runMigrations).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO users'), expect.anything());
   });
 
-  it('does not echo the database password back to the caller', async () => {
-    // The operator typed it into a form on an unauthenticated page; reflecting
-    // it into an error body puts it in logs and proxies.
-    poolQuery.mockRejectedValueOnce(new Error('password authentication failed for user "shop"'));
+  it('never opens a connection from what the caller sent', async () => {
+    await request(app)
+      .post('/api/setup/complete')
+      .send({ ...VALID, database: { adapter: 'postgres', host: 'attacker.test' } });
 
+    expect(poolConfigs.map((c) => c.host)).not.toContain('attacker.test');
+  });
+
+  it('refuses an adapter that differs from the server’s own DB_ADAPTER', async () => {
+    const response = await request(app)
+      .post('/api/setup/complete')
+      .send({ ...VALID, database: { adapter: 'sqlite' } });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/DB_ADAPTER/);
+  });
+
+  it('provisions the configured database from just the adapter name', async () => {
     const response = await request(app).post('/api/setup/complete').send(VALID);
 
-    expect(JSON.stringify(response.body)).not.toContain(VALID.database.password);
+    expect(response.status).toBe(200);
+    expect(runMigrations).toHaveBeenCalled();
   });
 
-  it('closes the probe pool instead of leaking it', async () => {
-    await request(app).post('/api/setup/complete').send(VALID);
+  it('does not repoint the running process', async () => {
+    const before = { ...config.database };
 
-    expect(poolEnd).toHaveBeenCalled();
-  });
+    await request(app).post('/api/setup/complete').send({ ...VALID, demoMode: true });
 
-  it('stops before migrating when the connection fails', async () => {
-    poolQuery.mockRejectedValueOnce(new Error('nope'));
-
-    await request(app).post('/api/setup/complete').send(VALID);
-
-    expect(runMigrations).not.toHaveBeenCalled();
+    expect(config.database).toEqual(before);
+    expect(reset).not.toHaveBeenCalled();
   });
 });
 
 describe('step 2 — migrations', () => {
-  it('points the process at the database the operator typed in', async () => {
-    // Config is built once at import and the adapter is cached from it, so
-    // without this the migrator, the seeder and the admin insert all land in
-    // whatever database the process already had. That happened: setup reported
-    // success having provisioned somewhere else entirely.
-    await request(app).post('/api/setup/complete').send(VALID);
+  it('skips migrating when the server holds no owner credentials, since the entrypoint already did', async () => {
+    config.database.ownerUser = undefined;
 
-    expect(config.database.name).toBe('shop_live');
-    expect(config.database.host).toBe('db.internal');
-    expect(reset).toHaveBeenCalled();
-  });
+    const response = await request(app).post('/api/setup/complete').send(VALID);
 
-  it('leaves the existing configuration alone in demo mode', async () => {
-    await request(app).post('/api/setup/complete').send({ ...VALID, demoMode: true });
-
-    expect(config.database.name).toBe(originalDatabaseConfig.name);
-    expect(reset).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(runMigrations).not.toHaveBeenCalled();
   });
 
   it('reports a migration failure as a server error', async () => {
@@ -217,8 +229,36 @@ describe('step 2 — migrations', () => {
     expect(migratorClose).toHaveBeenCalled();
   });
 });
-
 describe('step 3 — the founding administrator', () => {
+  it('takes the setup lock and re-checks for an admin inside the transaction', async () => {
+    await request(app).post('/api/setup/complete').send(VALID);
+
+    const sql = query.mock.calls.map(([text]) => String(text));
+    const begin = sql.indexOf('BEGIN');
+    const lock = sql.findIndex((text) => text.includes('pg_advisory_xact_lock'));
+    const insert = sql.findIndex((text) => text.includes('INSERT INTO users'));
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(lock).toBeGreaterThan(begin);
+    expect(insert).toBeGreaterThan(lock);
+    expect(sql).toContain('COMMIT');
+  });
+
+  it('answers 409 and inserts nothing when another setup created the admin first', async () => {
+    let counts = 0;
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
+      // The guard sees no admin; by the time the lock is held, one exists.
+      if (sql.includes("r.system_role = 'admin'")) return { rows: [{ count: counts++ === 0 ? '0' : '1' }] };
+      return { rows: [] };
+    });
+
+    const response = await request(app).post('/api/setup/complete').send(VALID);
+
+    expect(response.status).toBe(409);
+    const sql = query.mock.calls.map(([text]) => String(text));
+    expect(sql.some((text) => text.includes('INSERT INTO users'))).toBe(false);
+    expect(sql).toContain('ROLLBACK');
+  });
   it('grants every permission resource, not a hand-written subset', async () => {
     // This list drifted once already: it named seven resources and omitted
     // orders, returns and discounts. Harmless only for as long as the

@@ -396,6 +396,14 @@ export const apiClient = {
     return handleResponse<T>(response, path);
   },
 
+  /** GET a binary body (a PDF). A failure still arrives as the JSON envelope and throws like any other call. */
+  async getBlob(path: string): Promise<Blob> {
+    const token = await getToken();
+    const response = await fetch(`${API_BASE_URL}${path}`, { method: 'GET', headers: requestHeaders(token) });
+    if (!response.ok) return handleResponse<never>(response, path);
+    return response.blob();
+  },
+
   /**
    * GET a list endpoint, keeping the envelope's `meta`.
    *

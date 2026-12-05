@@ -46,6 +46,10 @@ export interface SalesSummary {
   tax: number;
   /** What was charged: `gross - discounts + tax`. */
   net: number;
+  /** Tips collected, never part of `net`. */
+  tips?: number;
+  /** Donations taken less donations refunded; never part of `net`. */
+  donations?: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   netAfterRefunds: number;
@@ -60,6 +64,44 @@ export interface SalesByDay {
   orderCount: number;
   gross: number;
   net: number;
+}
+
+/** Tax collected per rate, grouped by the name and rate as sold. */
+export interface TaxByRate {
+  name: string;
+  rateBps: number;
+  orderCount: number;
+  taxableAmount: number;
+  taxAmount: number;
+}
+
+/** Gift card liability in dollars: outstanding as of the range end, movement within the range. */
+export interface GiftCardLiability {
+  outstanding: number;
+  issued: number;
+  reloaded: number;
+  redeemed: number;
+  voided: number;
+  expired: number;
+  adjusted: number;
+}
+
+/** The aging buckets of open invoices, by days past the due date, in dollars. */
+export interface ArAgingBuckets {
+  current: number;
+  days1to30: number;
+  days31to60: number;
+  days61to90: number;
+  days90plus: number;
+}
+
+/** Accounts receivable aging as of a date, in total and per customer. */
+export interface ArAging {
+  /** `YYYY-MM-DD`. */
+  asOf: string;
+  buckets: ArAgingBuckets;
+  total: number;
+  customers: Array<{ customerId: string | null; customerName: string | null; buckets: ArAgingBuckets; total: number }>;
 }
 
 export interface TopProduct {
@@ -213,12 +255,42 @@ export interface RegisterHourlyQuery extends ReportRangeQuery {
   registerId: string;
 }
 
+/** Margin per product; products with no recorded cost have null cost figures and are left out of `totals`. */
+export interface MarginProduct {
+  productId: string;
+  name: string;
+  quantity: number;
+  revenue: number;
+  hasCost: boolean;
+  costedRevenue: number | null;
+  cost: number | null;
+  margin: number | null;
+  marginPercent: number | null;
+}
+
+export interface MarginReport {
+  products: MarginProduct[];
+  totals: { costedRevenue: number; cost: number; margin: number; marginPercent: number | null; productsWithoutCost: number };
+}
+
 export const reportsApi = {
   salesSummary: (range?: ReportRangeQuery) =>
     apiClient.get<SalesSummary>(`/api/reports/sales-summary${qs(range)}`),
 
   salesByDay: (range?: ReportRangeQuery) =>
     apiClient.get<SalesByDay[]>(`/api/reports/sales-by-day${qs(range)}`),
+
+  taxByRate: (range?: ReportRangeQuery) =>
+    apiClient.get<TaxByRate[]>(`/api/reports/tax-by-rate${qs(range)}`),
+
+  giftCardLiability: (range?: ReportRangeQuery) =>
+    apiClient.get<GiftCardLiability>(`/api/reports/gift-card-liability${qs(range)}`),
+
+  arAging: (asOf?: string) =>
+    apiClient.get<ArAging>(`/api/reports/ar-aging${qs(asOf ? { asOf } : undefined)}`),
+
+  marginByProduct: (range?: ReportRangeQuery) =>
+    apiClient.get<MarginReport>(`/api/reports/margin-by-product${qs({ from: range?.from, to: range?.to })}`),
 
   topProducts: (query?: TopProductsQuery) =>
     apiClient.get<TopProduct[]>(`/api/reports/top-products${qs(query)}`),

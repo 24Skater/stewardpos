@@ -4,31 +4,48 @@ import { Input } from "@/components/ui/input";
 import ProductCard from "@/components/ProductCard";
 import Cart from "@/components/Cart";
 import VariantPicker from "@/components/VariantPicker";
+import AmountPad from "@/components/AmountPad";
+import QuickKeyPanel from "@/components/QuickKeyPanel";
+import CustomerPicker from "@/components/CustomerPicker";
+import LoyaltyRedeem from "@/components/LoyaltyRedeem";
 import ReceiptDialog from "@/components/ReceiptDialog";
-import { discountsApi, ordersApi, storeCreditsApi, terminalApi } from "@/lib/api";
+import ModifierPicker, { type ModifierSelection } from "@/components/ModifierPicker";
+import { discountsApi, isInsufficientPointsError, ordersApi, optionTypes, productsApi, quotesApi, storeCreditsApi, terminalApi } from "@/lib/api";
 import type {
+  ProductModifierGroup,
   CartItem,
   CreateOrderRequest,
+  Customer,
   DiscountType as ApiDiscountType,
   Order,
   PaymentMethodsConfig,
   PaymentRequest,
   Product,
   StoreCredit,
+  TaxExemption,
   ValidatedPromo,
 } from "@/lib/api";
-import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
+import { useLoyaltyLookup } from "@/hooks/queries/useLoyalty";
+import { useCustomerMembership } from "@/hooks/queries/useMemberships";
+import { useCreateOrder, useCurrentShift, useEndShift, useOpenCampaigns, useProducts, useRegister, useSettings } from "@/hooks/queries";
+import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
 import { useIdleLock } from "@/hooks/useIdleLock";
 import LockScreen from "@/components/register/LockScreen";
 import ActingAsBanner from "@/components/register/ActingAsBanner";
+import ConnectionIndicator from "@/components/register/ConnectionIndicator";
 import OverridePrompt, { type OverrideGrant } from "@/components/register/OverridePrompt";
 import { getDeviceToken, getSelectedRegisterId, subscribeToSelectedRegisterId } from "@/lib/register-device";
 import { ApiClientError } from "@/lib/api-client";
 import { SHIFT_REQUIRED, OVERRIDE_REQUIRED } from "@/lib/register-error-codes";
-import type { OverrideAction, EmvReceipt } from "@/lib/api";
+import type { OverrideAction, EmvReceipt, GiftCardIssued } from "@/lib/api";
+import TipSelector from "@/components/TipSelector";
+import { DEFAULT_TIP_PRESETS_BPS, tipDollarsFor, type TipRequest } from "@/lib/tips";
 import { logger } from "@/lib/logger";
-import type { AppliedDiscount } from "@/lib/register-math";
+import { cachedFetch } from "@/lib/offline/cachedFetch";
+import { isServerReachable } from "@/lib/offline/reachability";
+import { OfflineRefusedError, isQueuedMarker } from "@/lib/offline/saleQueue";
+import type { AppliedDiscount, AppliedGiftCard, CartTotals } from "@/lib/register-math";
 import {
   amountDueAfterCredit,
   buildPayments as buildPaymentsFor,
@@ -37,14 +54,26 @@ import {
   calculateTotals as totalsOf,
   changeDueFor,
   creditAppliedTo,
+  customReferences,
+  giftCardAppliedTo,
+  membershipCreditAppliedTo,
   getTotalDiscount as totalDiscountOf,
+  lineKeyOf,
   quickCashOptionsFor,
   receiptLinesFrom as receiptLinesOf,
   toDiscountRequests as discountRequestsOf,
+  withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound } from "lucide-react";
+import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
+import DonationDialog from "@/components/DonationDialog";
+import { DEFAULT_DONATION_MAX_CENTS, DEFAULT_DONATION_PRESETS_CENTS } from "@/lib/donation";
+import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
+import GiftCardCodesDialog from "@/components/GiftCardCodesDialog";
+import GiftCardBalanceDialog from "@/components/GiftCardBalanceDialog";
+import GiftCardTender from "@/components/GiftCardTender";
+import MembershipCreditTender from "@/components/MembershipCreditTender";
 import CashDrawerDialog from "@/components/CashDrawerDialog";
 import RegisterSwitcher from "@/components/RegisterSwitcher";
 import { useToast } from "@/hooks/use-toast";
@@ -52,11 +81,19 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { cartFromQuote } from "@/lib/quoteCart";
+import { displayCartOf } from "@/lib/displayCart";
+import { useDisplayLink } from "@/hooks/useDisplayLink";
 import { getErrorMessage } from '@/lib/errors';
 import { authStore, readAssumedSession } from '@/lib/auth-store';
 import { useSession } from '@/hooks/queries/useSession';
 import { hasPermission } from '@/lib/auth';
+
+/** Stands in for a category name: shows the favorites grid instead of the catalog. */
+const QUICK_KEYS_TAB = "__quick_keys__";
+
+const CUSTOM_TENDER_PREFIX = 'custom:';
 
 const CARD_PROVIDER_LABELS: Record<string, string> = {
   square: 'Square',
@@ -259,22 +296,82 @@ export default function POS() {
   const [searchQuery, setSearchQuery] = useState("");
   const [barcodeInput, setBarcodeInput] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
+  // The product awaiting a keyed price in the amount pad.
+  const [openPriceProduct, setOpenPriceProduct] = useState<Product | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [tip, setTip] = useState<TipRequest | null>(null);
   const [customerEmail, setCustomerEmail] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  // Tax-exempt sale: the certificate is sent with the sale and the server prices it with no tax.
+  const [taxExemption, setTaxExemption] = useState<TaxExemption | null>(null);
+  const [exemptDialogOpen, setExemptDialogOpen] = useState(false);
+  const [exemptCertificate, setExemptCertificate] = useState("");
+  const [exemptReason, setExemptReason] = useState("");
+  // What the server says the cart costs, keyed by the request it answered.
+  const [quoted, setQuoted] = useState<{ key: string; totals: CartTotals; tip: number; loyaltyCents: number } | null>(null);
+  // Points to spend on this sale. What they are worth comes back in the quote, never from here.
+  const [redeemPoints, setRedeemPoints] = useState<number | null>(null);
+  const [loyaltyError, setLoyaltyError] = useState<string | null>(null);
+  // A picked customer wins over a typed email; orders link to customers by email/phone.
+  const customerFields = () => {
+    const email = (selectedCustomer ? selectedCustomer.email ?? "" : customerEmail).trim();
+    const phone = selectedCustomer?.phone?.trim();
+    return { ...(email ? { customerEmail: email } : {}), ...(phone ? { customerPhone: phone } : {}) };
+  };
   const [variantPickerOpen, setVariantPickerOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  // A product with modifier groups waits here for its options before it reaches the cart.
+  const [pendingModifiers, setPendingModifiers] = useState<{
+    productId: string;
+    variantId: string;
+    openPriceCents?: number;
+    name: string;
+    groups: ProductModifierGroup[];
+  } | null>(null);
   const [receiptDialogOpen, setReceiptDialogOpen] = useState(false);
   const [lastOrderId, setLastOrderId] = useState("");
   const [lastOrderTotal, setLastOrderTotal] = useState(0);
   const [lastOrderSubtotal, setLastOrderSubtotal] = useState(0);
   const [lastOrderTax, setLastOrderTax] = useState(0);
+  const [lastOrderTip, setLastOrderTip] = useState(0);
   const [lastOrderDiscount, setLastOrderDiscount] = useState(0);
   const [lastOrderPaymentMethod, setLastOrderPaymentMethod] = useState("");
+  const [lastOrderReferences, setLastOrderReferences] = useState<Array<{ name: string; reference: string }>>([]);
   const [lastOrderItems, setLastOrderItems] = useState<CartItem[]>([]);
   const barcodeRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const { data: session } = useSession();
+
+  // "Pay now" from an accepted quote arrives with `state.quoteId`; load its lines into the cart and,
+  // once the sale is saved, mark the quote completed.
+  const routeQuoteId = (location.state as { quoteId?: string } | null)?.quoteId;
+  const sourceQuoteId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!routeQuoteId) return;
+    let cancelled = false;
+    cartFromQuote(routeQuoteId)
+      .then((items) => {
+        if (cancelled) return;
+        sourceQuoteId.current = routeQuoteId;
+        setCart(items);
+        navigate("/pos", { replace: true, state: null });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) toast({ title: "Could not load the quote", description: getErrorMessage(error, "Try again."), variant: "destructive" });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeQuoteId]);
+  useEffect(() => {
+    if (!lastOrderId || !sourceQuoteId.current) return;
+    const quoteId = sourceQuoteId.current;
+    sourceQuoteId.current = null;
+    quotesApi.setStatus(quoteId, 'completed').catch((error: unknown) => logger.warn("Could not complete the quote", error));
+  }, [lastOrderId]);
 
   /**
    * Whether to offer the Admin button at all.
@@ -309,24 +406,47 @@ export default function POS() {
   const storeName = settings?.storeName || "Steward · Register";
   const storeLogo = settings?.logoUrl || null;
   const taxRate = settings?.taxRateDefault ?? 0;
+  // Manual prices need the store switch AND this register marked for it; the server enforces both.
+  const openPriceActive = settings?.features?.openPrice === true && currentRegister?.allowOpenPrice === true;
 
   const paymentMethods: PaymentMethodsConfig = useMemo(() => {
     const configured = settings?.config?.paymentMethods;
 
     return {
       cash: { enabled: true, ...configured?.cash },
-      zelle: { enabled: false, ...configured?.zelle },
       card: { enabled: false, provider: 'square', ...configured?.card },
     };
   }, [settings]);
 
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('Cash');
+  // The shop's own payment types (Venmo, checks...) are selected as `custom:<id>`, so a type named "Cash" cannot pass for the built-in.
+  const tenderTypes = useMemo(() => settings?.tenderTypes ?? [], [settings]);
+  const customTender = tenderTypes.find((type) => selectedPaymentMethod === `${CUSTOM_TENDER_PREFIX}${type.id}`);
+  const [tenderReference, setTenderReference] = useState('');
+  const missingReference = customTender?.referenceMode === 'required' && tenderReference.trim() === '';
+  // A reference belongs to one tender: picking another clears it (and a finished sale clears it below).
+  useEffect(() => setTenderReference(''), [selectedPaymentMethod]);
   const [cashTendered, setCashTendered] = useState('');
 
   // A store credit applied to this sale. It is a *tender*, not a discount: it
   // reduces what is owed, not what the sale was worth, so it never touches the
   // totals - only how they are paid.
   const [appliedCredit, setAppliedCredit] = useState<StoreCredit | null>(null);
+  // Gift cards: the applied tender (its code lives in memory for this sale only), cards being sold
+  // (amounts, never prices), and the codes of cards just sold, held only until the dialog closes.
+  const [appliedGift, setAppliedGift] = useState<AppliedGiftCard | null>(null);
+  const [useMemberCredit, setUseMemberCredit] = useState(false);
+  const [giftSales, setGiftSales] = useState<number[]>([]);
+  // The one donation on this sale, in cents; the server checks and prices it.
+  const [donation, setDonation] = useState<number | null>(null);
+  const [donationOpen, setDonationOpen] = useState(false);
+  // The campaign (fundraiser) for this sale: undefined until the cashier touches the picker, then the register's default applies.
+  const [campaignChoice, setCampaignChoice] = useState<string | undefined>(undefined);
+  const openCampaigns = useOpenCampaigns();
+  const selectedCampaign = campaignChoice ?? openCampaigns.data?.defaultCampaignId ?? '';
+  const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
+  const [giftSellOpen, setGiftSellOpen] = useState(false);
+  const [giftBalanceOpen, setGiftBalanceOpen] = useState(false);
   const [creditCodeInput, setCreditCodeInput] = useState('');
   const [creditLoading, setCreditLoading] = useState(false);
 
@@ -358,8 +478,8 @@ export default function POS() {
   useEffect(() => {
     const enabled: Array<[string, boolean | undefined]> = [
       ['Cash', paymentMethods.cash?.enabled !== false],
-      ['Zelle', paymentMethods.zelle?.enabled],
       ['Card', paymentMethods.card?.enabled],
+      ...tenderTypes.map((type): [string, boolean] => [`${CUSTOM_TENDER_PREFIX}${type.id}`, true]),
     ];
 
     const stillOffered = enabled.some(([label, on]) => label === selectedPaymentMethod && on);
@@ -367,7 +487,7 @@ export default function POS() {
 
     const fallback = enabled.find(([, on]) => on)?.[0];
     if (fallback) setSelectedPaymentMethod(fallback);
-  }, [paymentMethods, selectedPaymentMethod]);
+  }, [paymentMethods, selectedPaymentMethod, tenderTypes]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -424,21 +544,173 @@ export default function POS() {
 
   const toDiscountRequests = (applied: AppliedDiscount[]) => discountRequestsOf(applied);
 
-  const calculateTotals = () => totalsOf(cart, appliedDiscounts, taxRate);
+  const tipsEnabled = settings?.features?.tips === true;
+  const giftCardsOn = settings?.features?.giftCards === true;
+  const donationsOn = settings?.features?.donations === true;
+  const donationLabel = settings?.config?.donationLabel ?? "Donation";
+  const loyaltyOn = settings?.features?.loyalty === true;
+  const { data: loyaltyLookup, refetch: refetchLoyalty } = useLoyaltyLookup(selectedCustomer?.id, loyaltyOn);
+  // Sent only for the internal provider: external and off never earn or spend points here.
+  const loyaltyActive = loyaltyOn && !!selectedCustomer && loyaltyLookup?.mode === 'internal' && loyaltyLookup.enabled;
+  const loyaltyRequest = loyaltyActive
+    ? { customerId: selectedCustomer.id, ...(redeemPoints ? { redeemPoints } : {}) }
+    : null;
+  const loyaltyField = () => (loyaltyRequest ? { loyalty: loyaltyRequest } : {});
+  // The server prices an active membership from the customer; the badge only tells the cashier it will.
+  const { data: membership } = useCustomerMembership(selectedCustomer?.id);
+  const memberField = () => (selectedCustomer ? { customerId: selectedCustomer.id } : {});
+  useEffect(() => {
+    setUseMemberCredit(false);
+    setRedeemPoints(null);
+    setLoyaltyError(null);
+  }, [selectedCustomer?.id]);
+  // Another register spent the points first: drop the redemption and re-read the balance.
+  const refusedForPoints = (error: unknown): boolean => {
+    if (!isInsufficientPointsError(error)) return false;
+    setRedeemPoints(null);
+    setLoyaltyError("This customer's points changed. Check the balance and redeem again.");
+    void refetchLoyalty();
+    toast({ title: 'Points no longer available', description: "The customer's balance changed. The sale was not saved; redeem again.", variant: 'destructive' });
+    return true;
+  };
+  const sentTip = tipsEnabled ? tip : null;
+  // The server prices the sale (tax classes, several rates, exemptions), so the figures shown are its
+  // quote. Until the quote for the current cart arrives, or if it fails, the local arithmetic stands in.
+  const quoteKey = JSON.stringify({
+    items: cart.map((i) => [i.productId, i.variantId || null, i.quantity, i.notes ?? null, i.openPriceCents ?? null, i.modifierOptionIds ?? null]),
+    discounts: toDiscountRequests(appliedDiscounts),
+    exempt: taxExemption?.certificateNumber ?? null,
+    tip: sentTip,
+    giftCards: giftSales,
+    donation,
+    loyalty: loyaltyRequest,
+    customerId: selectedCustomer?.id ?? null,
+  });
+  const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
+  // Gift cards and a donation add to what is owed but are never taxed, discounted or tipped (the server does the same).
+  const giftSoldDollars = (giftSales.reduce((sum, cents) => sum + cents, 0) + (donation ?? 0)) / 100;
+  // Totals before the tip; `total` here never includes it.
+  const totals: CartTotals = useMemo(
+    () => quoteCurrent?.totals ?? withGiftSales(totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate), giftSoldDollars),
+    [quoteCurrent, cart, appliedDiscounts, taxExemption, taxRate, giftSoldDollars]
+  );
+  const calculateTotals = () => totals;
+
+  useEffect(() => {
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const q = await ordersApi.quote({
+            items: cart.map((i) => ({
+              productId: i.productId,
+              ...(i.variantId ? { variantId: i.variantId } : {}),
+              quantity: i.quantity,
+              ...(i.notes ? { notes: i.notes } : {}),
+              ...(i.openPriceCents !== undefined ? { openPriceCents: i.openPriceCents } : {}),
+              ...(i.modifierOptionIds?.length ? { modifierOptionIds: i.modifierOptionIds } : {}),
+            })),
+            appliedDiscounts: toDiscountRequests(appliedDiscounts),
+            ...(taxExemption ? { taxExemption } : {}),
+            ...(sentTip ? { tip: sentTip } : {}),
+            ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
+            ...donationField(),
+            ...loyaltyField(),
+            ...memberField(),
+          });
+          if (!stale && q) {
+            setLoyaltyError(null);
+            setQuoted({
+              key: quoteKey,
+              totals: {
+                subtotal: q.subtotal,
+                discountTotal: q.discountTotal,
+                taxTotal: q.taxTotal,
+                total: Math.round((q.total - (q.tip ?? 0)) * 100) / 100,
+              },
+              tip: q.tip ?? 0,
+              loyaltyCents: q.loyaltyRedemption?.discountCents ?? 0,
+            });
+          }
+        } catch (error) {
+          logger.warn("Quote failed; showing local totals", error);
+          if (!stale && redeemPoints) {
+            // The server refused the redemption (balance, minimum, more than is owed): say why and drop it.
+            setLoyaltyError(getErrorMessage(error, 'Those points could not be redeemed'));
+            setRedeemPoints(null);
+          }
+        }
+      })();
+    }, 250);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+    // quoteKey captures every input the quote depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey]);
+
+  // Customer display: reports the cart (never prices) and applies a tip the customer picked on a touch screen.
+  const displayOn = settings?.features?.customerDisplay === true;
+  const paying = terminalState.phase !== 'idle';
+  const displayCart = useMemo(
+    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, donation, loyalty: loyaltyRequest, customerId: selectedCustomer?.id, paying }),
+    // quoteKey captures every input but `paying`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [quoteKey, paying]
+  );
+  const { announcePaid } = useDisplayLink({ enabled: displayOn, cart: displayCart, watchTips: tipsEnabled, onTip: setTip });
+  useEffect(() => {
+    if (lastOrderId) announcePaid();
+  }, [lastOrderId, announcePaid]);
+
+  const tipPresets = settings?.config?.tipPresetsBps ?? DEFAULT_TIP_PRESETS_BPS;
+  // Same base as the server: total less tax is the pre-tax, post-discount amount.
+  const tipBase = totals.total - totals.taxTotal - giftSoldDollars;
+  const tipAmount = quoteCurrent ? quoteCurrent.tip : tipsEnabled ? tipDollarsFor(tip, tipBase) : 0;
+  const totalWithTip = Math.round((totals.total + tipAmount) * 100) / 100;
 
   const creditApplied = useMemo(
-    () => creditAppliedTo(totalsOf(cart, appliedDiscounts, taxRate).total, appliedCredit),
-    [appliedCredit, cart, appliedDiscounts, taxRate]
+    () => creditAppliedTo(totalWithTip, appliedCredit),
+    [appliedCredit, totalWithTip]
+  );
+
+  const giftApplied = useMemo(
+    () => giftCardAppliedTo(amountDueAfterCredit(totalWithTip, creditApplied), appliedGift),
+    [appliedGift, creditApplied, totalWithTip]
+  );
+
+  // The card charge is priced by the terminal route, which does not know about membership credit.
+  const memberCreditCents = selectedPaymentMethod === 'Card' ? 0 : membership?.creditCents ?? 0;
+  const memberCreditApplied = useMemo(
+    () => (useMemberCredit ? membershipCreditAppliedTo(amountDueAfterCredit(totalWithTip, creditApplied + giftApplied), memberCreditCents) : 0),
+    [useMemberCredit, totalWithTip, creditApplied, giftApplied, memberCreditCents]
   );
 
   const amountDue = useMemo(
-    () =>
-      amountDueAfterCredit(totalsOf(cart, appliedDiscounts, taxRate).total, creditApplied),
-    [creditApplied, cart, appliedDiscounts, taxRate]
+    () => amountDueAfterCredit(totalWithTip, creditApplied + giftApplied + memberCreditApplied),
+    [creditApplied, giftApplied, memberCreditApplied, totalWithTip]
   );
 
+  const openExemptDialog = () => {
+    setExemptCertificate(taxExemption?.certificateNumber ?? selectedCustomer?.taxExemptCertificate ?? "");
+    setExemptReason(taxExemption?.reason ?? "");
+    setExemptDialogOpen(true);
+  };
+
+  const applyExemption = () => {
+    const certificateNumber = exemptCertificate.trim();
+    if (!certificateNumber) return;
+    setTaxExemption({ certificateNumber, ...(exemptReason.trim() ? { reason: exemptReason.trim() } : {}) });
+    setExemptDialogOpen(false);
+  };
+
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
-    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue);
+    buildPaymentsFor(
+      method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied, memberCreditApplied,
+      customTender ? { tenderTypeId: customTender.id, reference: tenderReference } : undefined
+    );
 
   const changeDue = useMemo(
     () => changeDueFor(cashTendered, amountDue),
@@ -603,19 +875,23 @@ export default function POS() {
     setAppliedDiscounts([]);
   };
 
+  // The generic open-price key: the product named "Item" if there is one, else any open-price product.
+  const genericItem = products.find((p) => p.openPrice && p.name === "Item") ?? products.find((p) => p.openPrice);
+
   const filteredProducts = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
 
     return products.filter(product => {
+      if (product.openPrice && !openPriceActive) return false;
       if (selectedCategory !== "All" && product.category !== selectedCategory) return false;
       if (!query) return true;
 
       return (
         product.name.toLowerCase().includes(query) ||
-        Boolean(product.barcode?.includes(query))
+        Boolean(product.barcode?.toLowerCase().includes(query))
       );
     });
-  }, [products, searchQuery, selectedCategory]);
+  }, [products, searchQuery, selectedCategory, openPriceActive]);
 
   const handleBarcodeSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -627,7 +903,10 @@ export default function POS() {
       p.variants.some(v => v.barcode === barcodeInput.trim())
     );
     
-    if (product) {
+    if (product?.openPrice) {
+      handleProductClick(product);
+      setBarcodeInput("");
+    } else if (product) {
       // Find variant with matching barcode
       const variant = product.variants.find(v => v.barcode === barcodeInput.trim()) || product.variants[0];
       if (variant) {
@@ -643,12 +922,15 @@ export default function POS() {
   };
 
   const handleProductClick = (product: Product) => {
+    if (product.openPrice) {
+      if (openPriceActive) setOpenPriceProduct(product);
+      else toast({ title: "Not available here", description: "This register is not set up for manual prices.", variant: "destructive" });
+      return;
+    }
+
     // Consider only in-stock variants when deciding if a picker is needed
     const inStockVariants = product.variants.filter((v) => v.stock > 0);
-    const uniqueSizes = new Set(inStockVariants.map((v) => v.size).filter(Boolean));
-    const uniqueColors = new Set(inStockVariants.map((v) => v.color).filter(Boolean));
-
-    const hasChoice = uniqueSizes.size > 1 || uniqueColors.size > 1; // true only if user has something to choose
+    const hasChoice = optionTypes(inStockVariants).some((t) => t.values.length > 1); // true only if user has something to choose
 
     // Debug logging removed - use logger.debug() if needed
 
@@ -664,26 +946,59 @@ export default function POS() {
     setVariantPickerOpen(true);
   };
 
-  const handleAddToCart = async (productId: string, variantId: string) => {
+  const handleAddToCart = async (productId: string, variantId: string, openPriceCents?: number, selection?: ModifierSelection) => {
     const product = products.find(p => p.id === productId);
     if (!product) return;
 
     const variant = product.variants.find(v => v.id === variantId);
-    if (!variant || variant.stock === 0) {
+    if (!variant || variant.stock === 0 || product.soldOut) {
       toast({
-        title: "Out of stock",
+        title: product?.soldOut ? "Sold out" : "Out of stock",
         description: "This item is currently unavailable.",
         variant: "destructive",
       });
       return;
     }
 
-    const existingItem = cart.find(
-      item => item.productId === productId && item.variantId === variantId
-    );
+    // The list only says a product has option groups; the groups themselves come from the product.
+    if (!selection && product.hasModifiers) {
+      try {
+        // Cached when fetched online so an offline till can still offer the same options.
+        const detail = await cachedFetch('product', () => productsApi.get(productId), `product:${productId}`);
+        const groups = (detail.modifierGroups ?? []).filter(g => g.options.length > 0);
+        if (groups.length > 0) {
+          setPendingModifiers({ productId, variantId, openPriceCents, name: product.name, groups });
+          return;
+        }
+      } catch (error) {
+        logger.warn("Failed to load modifier groups", error);
+        const offline = !navigator.onLine || !isServerReachable();
+        toast({
+          title: "Could not load options",
+          description: offline ? "This item's options were not saved for offline use, so it cannot be added until you are back online." : "Try again.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
 
-    // Calculate price (use variant priceOverride or priceDelta, or basePrice)
-    const price = variant.priceOverride ?? (product.basePrice + (variant.priceDelta || 0));
+    const modifiers = selection?.modifiers ?? [];
+    const chosen: Pick<CartItem, 'productId' | 'variantId' | 'modifierOptionIds' | 'notes' | 'openPriceCents'> = {
+      productId,
+      variantId,
+      modifierOptionIds: selection?.modifierOptionIds ?? [],
+      notes: selection?.notes,
+      openPriceCents,
+    };
+    const key = lineKeyOf(chosen);
+    const existingItem = cart.find(item => lineKeyOf(item) === key);
+
+    // Display only: the server prices the line from `openPriceCents` (or the catalog) plus the option ids.
+    const optionTotal = modifiers.reduce((sum, m) => sum + m.priceDelta, 0);
+    const unit = openPriceCents !== undefined
+      ? openPriceCents / 100
+      : variant.priceOverride ?? (product.basePrice + (variant.priceDelta || 0));
+    const price = Math.round((unit + optionTotal) * 100) / 100;
 
     if (existingItem) {
       if (existingItem.quantity >= variant.stock) {
@@ -695,12 +1010,15 @@ export default function POS() {
         return;
       }
       setCart(cart.map(item =>
-        item.productId === productId && item.variantId === variantId
-          ? { ...item, quantity: item.quantity + 1 }
-          : item
+        lineKeyOf(item) === key ? { ...item, quantity: item.quantity + 1 } : item
       ));
     } else {
-      setCart([...cart, { productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color }]);
+      setCart([...cart, {
+        productId, variantId, quantity: 1, price, nameSnapshot: product.name, size: variant.size, color: variant.color,
+        ...(openPriceCents !== undefined ? { openPriceCents } : {}),
+        ...(modifiers.length ? { modifierOptionIds: chosen.modifierOptionIds, modifiers } : {}),
+        ...(chosen.notes ? { notes: chosen.notes } : {}),
+      }]);
     }
 
     // ARIA live region announcement
@@ -711,20 +1029,18 @@ export default function POS() {
 
   };
 
-  const handleUpdateQuantity = async (productId: string, variantId: string, change: number) => {
-    const product = products.find(p => p.id === productId);
-    if (!product) return;
-
-    const variant = product.variants.find(v => v.id === variantId);
-    if (!variant) return;
-
-    const item = cart.find(i => i.productId === productId && i.variantId === variantId);
+  const handleUpdateQuantity = async (lineKey: string, change: number) => {
+    const item = cart.find(i => lineKeyOf(i) === lineKey);
     if (!item) return;
+
+    const product = products.find(p => p.id === item.productId);
+    const variant = product?.variants.find(v => v.id === item.variantId);
+    if (!variant) return;
 
     const newQuantity = item.quantity + change;
 
     if (newQuantity === 0) {
-      handleRemoveItem(productId, variantId);
+      handleRemoveItem(lineKey);
       return;
     }
 
@@ -737,20 +1053,55 @@ export default function POS() {
       return;
     }
 
-    setCart(cart.map(i =>
-      i.productId === productId && i.variantId === variantId
-        ? { ...i, quantity: newQuantity }
-        : i
-    ));
+    setCart(cart.map(i => (lineKeyOf(i) === lineKey ? { ...i, quantity: newQuantity } : i)));
   };
 
-  const handleRemoveItem = (productId: string, variantId: string) => {
-    setCart(cart.filter(i => !(i.productId === productId && i.variantId === variantId)));
+  const handleRemoveItem = (lineKey: string) => {
+    setCart(cart.filter(i => lineKeyOf(i) !== lineKey));
+  };
+
+  const giftCardsField = () =>
+    giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {};
+  const donationField = () => (donation ? { donation: { amountCents: donation } } : {});
+  // Always explicit once the register's open campaigns are known, so a queued offline sale keeps what was chosen here.
+  const campaignField = () => (openCampaigns.data ? { campaignId: selectedCampaign || null } : {});
+
+  /** Clears the gift card parts of a finished sale and holds any new codes for the one-time dialog. */
+  const finishGiftCards = (issued?: GiftCardIssued[]) => {
+    setIssuedCards(issued ?? []);
+    setGiftSales([]);
+    setDonation(null);
+    setCampaignChoice(undefined);
+    setAppliedGift(null);
+    // The response carried plaintext codes; do not leave it in the mutation's retained result.
+    if (issued?.length) createOrder.reset();
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 && giftSales.length === 0 && donation === null) return;
     setCheckoutOpen(true);
+  };
+
+  /** A sale saved to the offline queue is finished for the cashier: clear the cart and say it will sync. */
+  const finishQueuedSale = () => {
+    toast({
+      title: "Saved offline",
+      description: "No connection. This sale is stored on this device and will be sent when you are back online.",
+    });
+    finishGiftCards();
+    setCart([]);
+    setCashTendered('');
+    setAppliedCredit(null);
+    setTip(null);
+    setCustomerEmail("");
+    setSelectedCustomer(null);
+    setUseMemberCredit(false);
+    setTaxExemption(null);
+    setAppliedDiscounts([]);
+    setTenderReference('');
+    if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
+    else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
+    setCheckoutOpen(false);
   };
 
   const handleCompleteCheckout = async (overrideToken?: string) => {
@@ -773,25 +1124,44 @@ export default function POS() {
           if (item.size) orderItem.size = item.size;
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
-          
+          if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
+          if (item.modifierOptionIds?.length) orderItem.modifierOptionIds = item.modifierOptionIds;
+
           return orderItem;
         }),
         subtotal,
         discountTotal,
         taxTotal,
-        total,
+        total: totalWithTip,
+        ...(tip ? { tip } : {}),
         // The server recomputes the amounts; this says which discounts to honour.
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
-        paymentMethod: selectedPaymentMethod,
+        ...(taxExemption ? { taxExemption } : {}),
+        ...giftCardsField(),
+        ...donationField(),
+        ...campaignField(),
+        ...loyaltyField(),
+        ...memberField(),
+        paymentMethod: customTender?.name ?? selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
           ? { cashTendered: parseFloat(cashTendered) }
           : {}),
         // Customer information is optional - only include if provided and not empty
-        ...(customerEmail && customerEmail.trim() ? { customerEmail: customerEmail.trim() } : {}),
+        ...customerFields(),
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      const response = await createOrder.mutateAsync({
+        body: orderData,
+        overrideToken,
+        queueable: true,
+        offlineGiftCardCapCents: settings?.config?.offlineGiftCardCapCents,
+      });
+      if (isQueuedMarker(response)) {
+        finishQueuedSale();
+        return;
+      }
+
       
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.
@@ -809,17 +1179,24 @@ export default function POS() {
       setLastOrderSubtotal(response.subtotal);
       setLastOrderTax(response.taxTotal);
       setLastOrderDiscount(response.discountTotal);
-      setLastOrderPaymentMethod(selectedPaymentMethod);
+      setLastOrderPaymentMethod(customTender?.name ?? selectedPaymentMethod);
+      setLastOrderReferences(customReferences(response));
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(undefined);
+      finishGiftCards(response.giftCardsIssued);
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
+      setTip(null);
+      setLastOrderTip(response.tip ?? 0);
       setCustomerEmail("");
+      setSelectedCustomer(null);
+      setUseMemberCredit(false);
+      setTaxExemption(null);
       setAppliedDiscounts([]);
       // Reset to first enabled payment method for next sale
+      setTenderReference('');
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setCheckoutOpen(false);
       setReceiptDialogOpen(true);
@@ -841,6 +1218,11 @@ export default function POS() {
         });
         return;
       }
+      if (error instanceof OfflineRefusedError) {
+        toast({ title: "Cannot sell offline", description: error.message, variant: "destructive" });
+        return;
+      }
+      if (refusedForPoints(error)) return;
       const refused = overrideRequiredAction(error);
       if (refused === 'discount_approval') {
         // The cart is deliberately left exactly as it is. A cashier who has
@@ -878,6 +1260,11 @@ export default function POS() {
   };
 
   const handleChargeCard = async () => {
+    // No adapter reports offline card support, so a card is refused rather than queued.
+    if (!navigator.onLine || !isServerReachable()) {
+      setTerminalState({ phase: 'error', errorMessage: 'Card payments need a connection. Take cash or another payment type, or wait until you are back online.' });
+      return;
+    }
     setTerminalState({ phase: 'charging' });
 
     try {
@@ -885,7 +1272,7 @@ export default function POS() {
       // on a card, and the register can tell locally. Everything else goes to
       // the server, which prices the cart and decides the amount itself — the
       // till no longer computes a figure and asks for it to be charged.
-      if (appliedCredit && amountDue <= 0) {
+      if ((appliedCredit || appliedGift) && amountDue <= 0) {
         setTerminalState({ phase: 'idle' });
         await completeCardOrder('', undefined);
         return;
@@ -901,9 +1288,18 @@ export default function POS() {
           variantId: item.variantId || undefined,
           quantity: item.quantity,
           notes: item.notes,
+          openPriceCents: item.openPriceCents,
+          ...(item.modifierOptionIds?.length ? { modifierOptionIds: item.modifierOptionIds } : {}),
         })),
         appliedDiscounts: toDiscountRequests(appliedDiscounts) as unknown as Array<Record<string, unknown>>,
+        ...(tip ? { tip } : {}),
         storeCreditCode: appliedCredit?.code,
+        giftCardCode: appliedGift?.code,
+        ...giftCardsField(),
+        ...donationField(),
+        ...loyaltyField(),
+        ...memberField(),
+        ...(taxExemption ? { taxExemption } : {}),
         currency: 'USD',
         description: 'POS Checkout',
       });
@@ -987,24 +1383,34 @@ export default function POS() {
           if (item.size) orderItem.size = item.size;
           if (item.color) orderItem.color = item.color;
           if (item.notes) orderItem.notes = item.notes;
+          if (item.openPriceCents !== undefined) orderItem.openPriceCents = item.openPriceCents;
+          if (item.modifierOptionIds?.length) orderItem.modifierOptionIds = item.modifierOptionIds;
 
           return orderItem;
         }),
         subtotal,
         discountTotal,
         taxTotal,
-        total,
+        total: totalWithTip,
+        ...(tip ? { tip } : {}),
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
+        ...(taxExemption ? { taxExemption } : {}),
+        ...giftCardsField(),
+        ...donationField(),
+        ...campaignField(),
+        ...loyaltyField(),
+        ...memberField(),
         paymentMethod: 'Card',
         ...(buildPayments('Card') ? { payments: buildPayments('Card') } : {}),
-        ...(customerEmail && customerEmail.trim() ? { customerEmail: customerEmail.trim() } : {}),
+        ...customerFields(),
         cardTransactionId: chargeId,
         ...(cardReceipt ? { cardReceipt } : {}),
         ...(chargeAttemptRef.current ? { attemptId: chargeAttemptRef.current } : {}),
         cardAuthCode: authCode,
       };
 
-      const response = await createOrder.mutateAsync({ body: orderData, overrideToken });
+      // Never queued: the card is already charged, so the sale is saved now or reported.
+      const response = (await createOrder.mutateAsync({ body: orderData, overrideToken })) as Order;
 
       // Discount usage and promo redemption are recorded by the server as part
       // of creating the order, from the amounts it validated.
@@ -1025,13 +1431,18 @@ export default function POS() {
       setLastOrderPaymentMethod('Card');
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(authCode);
+      finishGiftCards(response.giftCardsIssued);
       setCart([]);
       setCashTendered('');
       setAppliedCredit(null);
+      setTip(null);
+      setLastOrderTip(response.tip ?? 0);
       setCustomerEmail('');
+      setSelectedCustomer(null);
+      setUseMemberCredit(false);
+      setTaxExemption(null);
       setAppliedDiscounts([]);
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
-      else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
       setTerminalState({ phase: 'idle' });
       setCheckoutOpen(false);
@@ -1053,6 +1464,7 @@ export default function POS() {
         });
         return;
       }
+      if (refusedForPoints(error)) return;
       const refused = overrideRequiredAction(error);
       if (refused === 'discount_approval') {
         // The card is already authorised at this point, so the sale must be
@@ -1140,7 +1552,14 @@ export default function POS() {
                 </Button>
               </div>
             )}
+            <ConnectionIndicator />
             <RegisterSwitcher />
+            {displayOn && (
+              <Button variant="outline" onClick={() => window.open('/display', '_blank')} className="border-border" size="sm">
+                <MonitorSmartphone className="w-4 h-4 mr-1" />
+                Customer display
+              </Button>
+            )}
             <Button
               variant="outline"
               onClick={() => setDrawerDialogOpen(true)}
@@ -1168,6 +1587,35 @@ export default function POS() {
               <Briefcase className="w-4 h-4 mr-1" />
               Services
             </Button>
+            {settings?.features?.pickup === true && (
+              <Button variant="outline" onClick={() => navigate('/pickup')} className="border-border" size="sm">
+                <Package className="w-4 h-4 mr-1" />
+                Pickup
+              </Button>
+            )}
+            {donationsOn && (
+              <Button
+                variant="outline"
+                onClick={() => setDonationOpen(true)}
+                className="border-border"
+                size="sm"
+              >
+                <Heart className="w-4 h-4 mr-1" />
+                {donation === null ? `Add ${donationLabel.toLowerCase()}` : donationLabel}
+              </Button>
+            )}
+            {giftCardsOn && (
+              <>
+                <Button variant="outline" onClick={() => setGiftSellOpen(true)} className="border-border" size="sm">
+                  <Gift className="w-4 h-4 mr-1" />
+                  Gift card
+                </Button>
+                <Button variant="outline" onClick={() => setGiftBalanceOpen(true)} className="border-border" size="sm">
+                  <Wallet className="w-4 h-4 mr-1" />
+                  Balance
+                </Button>
+              </>
+            )}
             <Button 
               variant="outline" 
               onClick={() => navigate('/inventory')}
@@ -1254,6 +1702,24 @@ export default function POS() {
               </Button>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
+              {openPriceActive && genericItem && (
+                <Badge variant="secondary" className="cursor-pointer whitespace-nowrap" role="button" tabIndex={0}
+                  onClick={() => handleProductClick(genericItem)}
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); handleProductClick(genericItem); } }}>
+                  + Item
+                </Badge>
+              )}
+              <Badge
+                variant={selectedCategory === QUICK_KEYS_TAB ? "default" : "outline"}
+                className="cursor-pointer whitespace-nowrap"
+                role="button"
+                tabIndex={0}
+                aria-pressed={selectedCategory === QUICK_KEYS_TAB}
+                onClick={() => setSelectedCategory(QUICK_KEYS_TAB)}
+                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedCategory(QUICK_KEYS_TAB); } }}
+              >
+                Quick keys
+              </Badge>
               {categories.map(category => (
                 <Badge
                   key={category}
@@ -1291,6 +1757,8 @@ export default function POS() {
                   Try again
                 </Button>
               </div>
+            ) : selectedCategory === QUICK_KEYS_TAB ? (
+              <QuickKeyPanel products={products} openPriceAllowed={openPriceActive} onSelect={handleProductClick} />
             ) : filteredProducts.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full text-center">
                 <Package className="w-16 h-16 text-muted-foreground/30 mb-4" />
@@ -1324,6 +1792,12 @@ export default function POS() {
             onUpdateQuantity={handleUpdateQuantity}
             onRemoveItem={handleRemoveItem}
             onCheckout={handleCheckout}
+            giftCardsCents={giftSales}
+            donationCents={donation}
+            donationLabel={donationLabel}
+            onRemoveDonation={() => setDonation(null)}
+            loyaltyRedemption={redeemPoints && quoteCurrent ? { points: redeemPoints, discountCents: quoteCurrent.loyaltyCents } : undefined}
+            onRemoveGiftCard={(index) => setGiftSales((current) => current.filter((_, i) => i !== index))}
           />
         </div>
       </div>
@@ -1335,9 +1809,25 @@ export default function POS() {
           className="rounded-full shadow-lg bg-primary hover:bg-primary/90 text-primary-foreground"
           onClick={handleCheckout}
         >
-          Cart ({cart.length})
+          Cart ({cart.length + giftSales.length + (donation === null ? 0 : 1)})
         </Button>
       </div>
+
+      {/* Amount pad for an open-price item */}
+      {openPriceProduct && (
+        <AmountPad
+          open
+          title={openPriceProduct.name}
+          {...openPriceBounds(openPriceProduct, settings?.config)}
+          onCancel={() => setOpenPriceProduct(null)}
+          onConfirm={(cents) => {
+            const variant = openPriceProduct.variants.find((v) => v.enabled && v.stock > 0);
+            if (variant) void handleAddToCart(openPriceProduct.id, variant.id, cents);
+            else toast({ title: "Out of stock", description: "Give this item a variant with stock.", variant: "destructive" });
+            setOpenPriceProduct(null);
+          }}
+        />
+      )}
 
       {/* Variant Picker */}
       {selectedProduct && (
@@ -1352,16 +1842,58 @@ export default function POS() {
         />
       )}
 
+      {donationsOn && (
+        <DonationDialog
+          open={donationOpen}
+          label={donationLabel}
+          presetsCents={settings?.config?.donationPresetsCents ?? DEFAULT_DONATION_PRESETS_CENTS}
+          maxCents={settings?.config?.donationMaxCents ?? DEFAULT_DONATION_MAX_CENTS}
+          saleCents={Math.round(totals.total * 100) - (donation ?? 0)}
+          currentCents={donation}
+          onSet={(cents) => {
+            setDonation(cents);
+            setDonationOpen(false);
+          }}
+          onRemove={() => {
+            setDonation(null);
+            setDonationOpen(false);
+          }}
+          onClose={() => setDonationOpen(false)}
+        />
+      )}
+      {giftCardsOn && (
+        <>
+          <GiftCardSellDialog
+            open={giftSellOpen}
+            presetsCents={settings?.config?.giftCardPresetsCents ?? DEFAULT_GIFT_CARD_PRESETS_CENTS}
+            onAdd={(cents) => {
+              setGiftSales((current) => [...current, cents]);
+              setGiftSellOpen(false);
+            }}
+            onClose={() => setGiftSellOpen(false)}
+          />
+          <GiftCardBalanceDialog
+            open={giftBalanceOpen}
+            onClose={() => setGiftBalanceOpen(false)}
+            canManage={session ? hasPermission(session, 'discounts', 'write') : false}
+          />
+        </>
+      )}
+      <GiftCardCodesDialog cards={issuedCards} onClose={() => setIssuedCards([])} />
+
       {/* Receipt Dialog */}
       <ReceiptDialog
-        open={receiptDialogOpen}
+        // The one-time code dialog goes first; the receipt follows once it is closed.
+        open={receiptDialogOpen && issuedCards.length === 0}
         onClose={() => setReceiptDialogOpen(false)}
         orderId={lastOrderId}
         total={lastOrderTotal}
         subtotal={lastOrderSubtotal}
         tax={lastOrderTax}
+        tip={lastOrderTip}
         discount={lastOrderDiscount}
         paymentMethod={lastOrderPaymentMethod}
+        paymentReferences={lastOrderReferences}
         authCode={lastOrderAuthCode}
         items={lastOrderItems.map(item => ({
           id: item.productId,
@@ -1370,8 +1902,20 @@ export default function POS() {
           quantity: item.quantity,
           size: item.size,
           color: item.color,
+          notes: item.notes,
+          modifiers: item.modifiers,
         }))}
       />
+
+      {pendingModifiers && (
+        <ModifierPicker
+          productName={pendingModifiers.name}
+          groups={pendingModifiers.groups}
+          open
+          onClose={() => setPendingModifiers(null)}
+          onConfirm={(selection) => handleAddToCart(pendingModifiers.productId, pendingModifiers.variantId, pendingModifiers.openPriceCents, selection)}
+        />
+      )}
 
       {/* Checkout Dialog */}
       <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
@@ -1500,9 +2044,22 @@ export default function POS() {
 
             {/* Customer Tab */}
             <TabsContent value="customer" className="mt-4 space-y-4">
-              <div className="space-y-2">
+              <CustomerPicker selected={selectedCustomer} onSelect={setSelectedCustomer} membership={membership} />
+              {selectedCustomer && (
+                <LoyaltyRedeem
+                  lookup={loyaltyOn ? loyaltyLookup : undefined}
+                  redeemPoints={redeemPoints}
+                  discountCents={quoteCurrent ? quoteCurrent.loyaltyCents : null}
+                  error={loyaltyError}
+                  onRedeem={(points) => {
+                    setLoyaltyError(null);
+                    setRedeemPoints(points);
+                  }}
+                />
+              )}
+              {!selectedCustomer && <div className="space-y-2">
                 <Label htmlFor="email" className="text-foreground">
-                  Customer Email <span className="text-muted-foreground text-xs font-normal">(Optional)</span>
+                  Or just an email for the receipt <span className="text-muted-foreground text-xs font-normal">(Optional)</span>
                 </Label>
                 <Input
                   id="email"
@@ -1515,9 +2072,36 @@ export default function POS() {
                 <p className="text-xs text-muted-foreground">
                   Leave blank to complete sale without customer information
                 </p>
-              </div>
+              </div>}
             </TabsContent>
           </Tabs>
+
+          {tipsEnabled && (
+            <TipSelector
+              presetsBps={tipPresets}
+              allowCustom={settings?.config?.tipAllowCustom !== false}
+              baseDollars={tipBase}
+              value={tip}
+              onChange={setTip}
+            />
+          )}
+
+          {(openCampaigns.data?.campaigns.length ?? 0) > 0 && (
+            <div className="border-t pt-4">
+              <Label htmlFor="sale-campaign" className="text-sm font-medium mb-2 block">Campaign</Label>
+              <select
+                id="sale-campaign"
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                value={selectedCampaign}
+                onChange={(e) => setCampaignChoice(e.target.value)}
+              >
+                <option value="">None</option>
+                {openCampaigns.data?.campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Payment Method Selector */}
           <div className="border-t pt-4">
@@ -1532,20 +2116,6 @@ export default function POS() {
                 >
                   <Banknote className="w-5 h-5" />
                   <span className="text-xs font-medium">Cash</span>
-                </Button>
-              )}
-              {paymentMethods.zelle?.enabled && (
-                <Button
-                  data-testid="pay-zelle"
-                  variant={selectedPaymentMethod === 'Zelle' ? 'default' : 'outline'}
-                  className="flex flex-col h-auto py-3 gap-1"
-                  onClick={() => setSelectedPaymentMethod('Zelle')}
-                >
-                  <Smartphone className="w-5 h-5" />
-                  <span className="text-xs font-medium">Zelle</span>
-                  {paymentMethods.zelle.destination && (
-                    <span className="text-xs opacity-70 truncate max-w-full px-1">{paymentMethods.zelle.destination}</span>
-                  )}
                 </Button>
               )}
               {paymentMethods.card?.enabled && (
@@ -1563,7 +2133,35 @@ export default function POS() {
                   </span>
                 </Button>
               )}
+              {tenderTypes.map((type) => (
+                <Button
+                  key={type.id}
+                  data-testid={`pay-custom-${type.id}`}
+                  variant={customTender?.id === type.id ? 'default' : 'outline'}
+                  className="flex flex-col h-auto py-3 gap-1"
+                  onClick={() => setSelectedPaymentMethod(`${CUSTOM_TENDER_PREFIX}${type.id}`)}
+                >
+                  <Wallet className="w-5 h-5" />
+                  <span className="text-xs font-medium truncate max-w-full px-1">{type.name}</span>
+                  {type.cashierNote && <span className="text-xs opacity-70 whitespace-normal px-1">{type.cashierNote}</span>}
+                </Button>
+              ))}
             </div>
+            {customTender && customTender.referenceMode !== 'none' && (
+              <div className="mt-3 space-y-1">
+                <Label htmlFor="tenderReference" className="text-sm">
+                  {customTender.referenceLabel || 'Reference'}
+                  {customTender.referenceMode === 'optional' ? ' (optional)' : ''}
+                </Label>
+                <Input
+                  id="tenderReference"
+                  value={tenderReference}
+                  maxLength={64}
+                  required={customTender.referenceMode === 'required'}
+                  onChange={(e) => setTenderReference(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
           {/* Store credit — a tender, applied before the rest is paid */}
@@ -1619,6 +2217,22 @@ export default function POS() {
             )}
           </div>
 
+          {giftCardsOn && (
+            <GiftCardTender
+              applied={appliedGift}
+              appliedAmount={giftApplied}
+              onApply={setAppliedGift}
+              onRemove={() => setAppliedGift(null)}
+            />
+          )}
+
+          <MembershipCreditTender
+            creditCents={memberCreditCents}
+            appliedAmount={memberCreditApplied}
+            on={useMemberCredit}
+            onToggle={setUseMemberCredit}
+          />
+
           {/* Cash tendered */}
           {selectedPaymentMethod === 'Cash' && amountDue > 0 && (
             <div className="border-t pt-4">
@@ -1660,7 +2274,7 @@ export default function POS() {
                 >
                   {changeDue === null ? (
                     <span className="text-sm font-medium">
-                      ${(calculateTotals().total - (parseFloat(cashTendered) || 0)).toFixed(2)} short
+                      ${(amountDue - (parseFloat(cashTendered) || 0)).toFixed(2)} short
                     </span>
                   ) : (
                     <>
@@ -1731,6 +2345,25 @@ export default function POS() {
                   <span>${calculateTotals().taxTotal.toFixed(2)}</span>
                 </div>
               )}
+              {tipAmount > 0 && (
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Tip</span>
+                  <span>${tipAmount.toFixed(2)}</span>
+                </div>
+              )}
+              {taxExemption && (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-muted-foreground">Tax exempt ({taxExemption.certificateNumber})</span>
+                  <Button variant="ghost" size="sm" onClick={() => setTaxExemption(null)}>
+                    Remove exemption
+                  </Button>
+                </div>
+              )}
+              {!taxExemption && settings?.features?.taxExemption === true && (
+                <Button variant="outline" size="sm" data-testid="tax-exempt" onClick={openExemptDialog}>
+                  Tax exempt
+                </Button>
+              )}
               <div className="border-t pt-2 flex justify-between items-center">
                 <span className="text-lg font-semibold text-foreground">Total</span>
                 {/*
@@ -1742,11 +2375,44 @@ export default function POS() {
                   another.
                 */}
                 <span className="text-2xl font-bold text-primary">
-                  ${calculateTotals().total.toFixed(2)}
+                  ${totalWithTip.toFixed(2)}
                 </span>
               </div>
             </div>
           </div>
+
+          <Dialog open={exemptDialogOpen} onOpenChange={setExemptDialogOpen}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Tax exempt sale</DialogTitle>
+                <DialogDescription>
+                  Record the customer&apos;s certificate. The sale is priced with no tax.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <Label htmlFor="exempt-certificate">Certificate number</Label>
+                  <Input
+                    id="exempt-certificate"
+                    value={exemptCertificate}
+                    onChange={(e) => setExemptCertificate(e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="exempt-reason">Reason (optional)</Label>
+                  <Input id="exempt-reason" value={exemptReason} onChange={(e) => setExemptReason(e.target.value)} />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setExemptDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button onClick={applyExemption} disabled={!exemptCertificate.trim()}>
+                  Apply exemption
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           {/* Terminal Status Panel */}
           {terminalState.phase !== 'idle' && (
@@ -1765,7 +2431,7 @@ export default function POS() {
                     <span className="font-medium">Waiting for card...</span>
                   </div>
                   <p className="text-sm text-muted-foreground">
-                    Present card on the terminal · ${(calculateSubtotal() - getTotalDiscount()).toFixed(2)}
+                    Present card on the terminal · ${amountDue.toFixed(2)}
                   </p>
                   <Button variant="outline" size="sm" onClick={handleCancelTerminal}>
                     Cancel
@@ -1832,7 +2498,7 @@ export default function POS() {
                 }
               }}
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
-              disabled={terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
+              disabled={missingReference || terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
             >
               {/* What the customer actually pays now: the priced total less any
                   store credit. The old label showed subtotal minus discount,

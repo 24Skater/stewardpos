@@ -19,6 +19,11 @@ const deleteCustomer = vi.fn();
 const archiveCustomer = vi.fn();
 const permanentDeleteCustomer = vi.fn();
 const createAuditLog = vi.fn();
+const listSmsConsent = vi.fn();
+const setSmsConsent = vi.fn();
+const listSubscriptions = vi.fn();
+const listBenefitUsage = vi.fn();
+const getMembershipCreditCents = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
@@ -32,6 +37,11 @@ vi.mock('../../../services/database', () => ({
       archiveCustomer,
       permanentDeleteCustomer,
       createAuditLog,
+      listSmsConsent,
+      setSmsConsent,
+      listSubscriptions,
+      listBenefitUsage,
+      getMembershipCreditCents,
     }),
   },
 }));
@@ -52,6 +62,7 @@ function actor(permissions: Record<string, unknown>) {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Desk', systemRole: 'standard', permissions }],
   };
@@ -70,6 +81,11 @@ beforeEach(() => {
   archiveCustomer.mockResolvedValue({ ...BUYER, archived: true });
   permanentDeleteCustomer.mockResolvedValue(true);
   createAuditLog.mockResolvedValue({});
+  listSmsConsent.mockResolvedValue([]);
+  setSmsConsent.mockResolvedValue(undefined);
+  listSubscriptions.mockResolvedValue([]);
+  listBenefitUsage.mockResolvedValue([]);
+  getMembershipCreditCents.mockResolvedValue(0);
 });
 
 describe('GET /api/customers', () => {
@@ -148,16 +164,21 @@ describe('POST /api/customers', () => {
 
 describe('PUT /api/customers/:id', () => {
   it('updates only what was sent', async () => {
-    await request(app).put('/api/customers/c1').set(auth()).send({ phone: '555-0100' });
+    await request(app).put('/api/customers/c1').set(auth()).send({ phone: '(202) 555-0100' });
 
-    expect(updateCustomer).toHaveBeenCalledWith('c1', expect.objectContaining({ phone: '555-0100' }));
+    expect(updateCustomer).toHaveBeenCalledWith('c1', expect.objectContaining({ phone: '2025550100' }));
+  });
+
+  it('refuses a phone that is not 10 digits', async () => {
+    expect((await request(app).put('/api/customers/c1').set(auth()).send({ phone: '555-0100' })).status).toBe(400);
+    expect(updateCustomer).not.toHaveBeenCalled();
   });
 
   it('404s for one that does not exist', async () => {
     updateCustomer.mockResolvedValue(null);
 
     expect(
-      (await request(app).put('/api/customers/nope').set(auth()).send({ phone: '1' })).status
+      (await request(app).put('/api/customers/nope').set(auth()).send({ phone: '2025550100' })).status
     ).toBe(404);
   });
 });
@@ -216,5 +237,63 @@ describe('POST /api/customers/:id/archive', () => {
 
     expect((await request(app).post('/api/customers/nope/archive').set(auth())).status).toBe(404);
     expect(archiveCustomer).not.toHaveBeenCalled();
+  });
+});
+
+describe('SMS consent on the customer form', () => {
+  const WITH_PHONE = { ...BUYER, phone: '5551234567' };
+
+  it('marks only opted-in phones on the list', async () => {
+    getAllCustomers.mockResolvedValue([WITH_PHONE, { ...BUYER, id: 'c2', phone: '5559999999' }]);
+    listSmsConsent.mockResolvedValue([
+      { phone: '5551234567', status: 'opted_in' },
+      { phone: '5559999999', status: 'opted_out' },
+    ]);
+    const res = await request(app).get('/api/customers').set(auth());
+    expect(res.status).toBe(200);
+    expect(res.body.data.map((c: { smsConsent: boolean }) => c.smsConsent)).toEqual([true, false]);
+  });
+
+  it('records consent on create and opt-out on update', async () => {
+    createCustomer.mockResolvedValue(WITH_PHONE);
+    updateCustomer.mockResolvedValue(WITH_PHONE);
+    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '555-123-4567', smsConsent: true });
+    await request(app).put('/api/customers/c1').set(auth()).send({ smsConsent: false });
+    expect(setSmsConsent.mock.calls).toEqual([
+      ['5551234567', 'opted_in', 'customer_form'],
+      ['5551234567', 'opted_out', 'customer_form'],
+    ]);
+    expect(createCustomer.mock.calls[0][0]).not.toHaveProperty('smsConsent');
+  });
+
+  it('records nothing without a phone or without the checkbox', async () => {
+    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', smsConsent: true });
+    createCustomer.mockResolvedValue(WITH_PHONE);
+    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '5551234567' });
+    expect(setSmsConsent).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /api/customers/:id/membership', () => {
+  const ID = '11111111-1111-4111-8111-111111111111';
+
+  it('names the active plan and the prepaid credit', async () => {
+    listSubscriptions.mockResolvedValue([{ id: 's1', planName: 'Gold', currentPeriodStart: '2026-03-01', benefits: {} }]);
+    getMembershipCreditCents.mockResolvedValue(1500);
+    const response = await request(app).get(`/api/customers/${ID}/membership`).set(auth());
+    expect(response.body.data).toEqual({ planName: 'Gold', creditCents: 1500 });
+    expect(listSubscriptions).toHaveBeenCalledWith({ customerId: ID, status: 'active' });
+  });
+
+  it('is null for a customer without an active membership', async () => {
+    const response = await request(app).get(`/api/customers/${ID}/membership`).set(auth());
+    expect(response.status).toBe(200);
+    expect(response.body.data).toBeNull();
+    expect(getMembershipCreditCents).not.toHaveBeenCalled();
+  });
+
+  it('needs customers.read', async () => {
+    getUserByEmail.mockResolvedValue(actor({ customers: { read: false } }));
+    expect((await request(app).get(`/api/customers/${ID}/membership`).set(auth())).status).toBe(403);
   });
 });

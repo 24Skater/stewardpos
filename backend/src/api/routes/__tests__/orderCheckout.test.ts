@@ -24,6 +24,8 @@ const getRegisterById = vi.fn();
 const getRegisters = vi.fn();
 const getOpenDrawerSession = vi.fn();
 const getOpenShiftForRegister = vi.fn();
+const getPaymentAttemptById = vi.fn();
+const updatePaymentAttempt = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
@@ -31,6 +33,8 @@ vi.mock('../../../services/database', () => ({
       getUserByEmail,
       getProductById,
       getSettings,
+      listTaxClasses: async () => [],
+      listTaxRates: async () => [],
       createOrder,
       createAuditLog,
       getDiscountTypeById,
@@ -45,6 +49,8 @@ vi.mock('../../../services/database', () => ({
       getRegisters,
       getOpenDrawerSession,
       getOpenShiftForRegister,
+      getPaymentAttemptById,
+      updatePaymentAttempt,
     }),
   },
 }));
@@ -89,6 +95,7 @@ beforeEach(() => {
     id: 'u1',
     email: 'admin@example.com',
     status: 'active',
+    orgId: '00000000-0000-0000-0000-000000000001',
     roleIds: ['r1'],
     roles: [{ id: 'r1', name: 'Admin', systemRole: 'admin', permissions: {} }],
   });
@@ -162,6 +169,30 @@ describe('tender', () => {
       .send({ ...CART, subtotal: 5, total: 5, paymentMethod: 'Cash', payments: [{ method: 'cash', amount: 5 }] });
 
     expect(response.status).toBe(400);
+  });
+});
+
+describe('tips', () => {
+  it('tenders and gives change against the total including the tip', async () => {
+    getSettings.mockResolvedValue({ taxRateDefault: 0, features: { tips: true } });
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Cash', tip: { presetBps: 2000 }, cashTendered: 30 });
+
+    expect(response.status).toBe(201);
+    expect(stored()).toMatchObject({ tip: 4, total: 24, changeGiven: 6 });
+    expect(stored().payments).toEqual([{ method: 'cash', amount: 24 }]);
+  });
+
+  it('refuses a tip while the feature is off', async () => {
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Cash', tip: { amountCents: 100 } });
+
+    expect(response.status).toBe(400);
+    expect(createOrder).not.toHaveBeenCalled();
   });
 });
 
@@ -473,10 +504,76 @@ describe('reading orders', () => {
       id: 'u1',
       email: 'admin@example.com',
       status: 'active',
+      orgId: '00000000-0000-0000-0000-000000000001',
       roleIds: ['r1'],
       roles: [{ id: 'r1', name: 'Standard', systemRole: 'standard', permissions: { orders: { read: false } } }],
     });
 
     expect((await request(app).get('/api/orders').set('Authorization', `Bearer ${token()}`)).status).toBe(403);
+  });
+});
+
+describe('binding a card payment attempt to the sale', () => {
+  const ATTEMPT_ID = '11111111-1111-4111-8111-111111111111';
+  const cardSale = () =>
+    request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Card', attemptId: ATTEMPT_ID });
+
+  it('records the sale and marks the attempt completed against it', async () => {
+    getPaymentAttemptById.mockResolvedValue({ id: ATTEMPT_ID, orderId: null, amountCents: 2000 });
+    updatePaymentAttempt.mockResolvedValue({});
+
+    const response = await cardSale();
+
+    expect(response.status).toBe(201);
+    expect(updatePaymentAttempt).toHaveBeenCalledWith(ATTEMPT_ID, { status: 'completed', orderId: 'o1' });
+  });
+
+  it('still records the sale when linking the attempt fails, since the money was taken', async () => {
+    getPaymentAttemptById.mockResolvedValue({ id: ATTEMPT_ID, orderId: null, amountCents: 2000 });
+    updatePaymentAttempt.mockRejectedValue(new Error('db down'));
+
+    expect((await cardSale()).status).toBe(201);
+  });
+
+  it('404s an attempt that does not exist, and records nothing', async () => {
+    getPaymentAttemptById.mockResolvedValue(null);
+
+    const response = await cardSale();
+
+    expect(response.status).toBe(404);
+    expect(createOrder).not.toHaveBeenCalled();
+  });
+
+  it('refuses to bind one charge to a second sale', async () => {
+    getPaymentAttemptById.mockResolvedValue({ id: ATTEMPT_ID, orderId: 'o-earlier', amountCents: 2000 });
+
+    const response = await cardSale();
+
+    expect(response.status).toBe(409);
+    expect(createOrder).not.toHaveBeenCalled();
+  });
+
+  it('refuses a sale whose card portion differs from what was actually charged', async () => {
+    // $20 of tea, but only $15 went through the terminal.
+    getPaymentAttemptById.mockResolvedValue({ id: ATTEMPT_ID, orderId: null, amountCents: 1500 });
+
+    const response = await cardSale();
+
+    expect(response.status).toBe(422);
+    expect(response.body.error).toContain('$15.00 was charged');
+    expect(createOrder).not.toHaveBeenCalled();
+  });
+
+  it('rejects an attempt id that is not a UUID', async () => {
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${token()}`)
+      .send({ ...CART, paymentMethod: 'Card', attemptId: 'not-a-uuid' });
+
+    expect(response.status).toBe(400);
+    expect(getPaymentAttemptById).not.toHaveBeenCalled();
   });
 });

@@ -5,9 +5,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
-import { adminApi } from '@/lib/api';
-import { Mail, Phone, Printer } from "lucide-react";
+import { adminApi, receiptsApi } from '@/lib/api';
+import type { OrderItemModifier } from '@/lib/api';
+import { Mail, Printer } from "lucide-react";
 import Barcode from '@/components/Barcode';
+import { printReceipt } from '@/lib/print-receipt';
 
 interface ReceiptSettings {
   storeName?: string;
@@ -32,6 +34,8 @@ interface CartItem {
   quantity: number;
   size?: string;
   color?: string;
+  notes?: string;
+  modifiers?: OrderItemModifier[];
 }
 
 interface ReceiptDialogProps {
@@ -41,22 +45,13 @@ interface ReceiptDialogProps {
   total: number;
   subtotal?: number;
   tax?: number;
+  tip?: number;
   discount?: number;
   paymentMethod?: string;
+  /** Confirmation or check numbers recorded against the shop's own payment types. */
+  paymentReferences?: Array<{ name: string; reference: string }>;
   authCode?: string;
   items?: CartItem[];
-}
-
-async function sendEmailMock(_email: string, _orderId: string): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 500);
-  });
-}
-
-async function sendSmsMock(_phone: string, _orderId: string): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, 500);
-  });
 }
 
 export default function ReceiptDialog({
@@ -66,13 +61,14 @@ export default function ReceiptDialog({
   total,
   subtotal = 0,
   tax = 0,
+  tip = 0,
   discount = 0,
   paymentMethod = 'cash',
+  paymentReferences = [],
   authCode,
   items = []
 }: ReceiptDialogProps) {
   const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
   const [sending, setSending] = useState(false);
   const [settings, setSettings] = useState<ReceiptSettings>({});
   const { toast } = useToast();
@@ -100,85 +96,31 @@ export default function ReceiptDialog({
       return;
     }
     setSending(true);
-    await sendEmailMock(email, orderId);
-    toast({ title: "Email sent!", description: `Receipt sent to ${email}` });
-    setSending(false);
-    onClose();
-  };
-
-  const handleSendSms = async () => {
-    if (!phone) {
-      toast({ title: "Phone required", variant: "destructive" });
-      return;
+    try {
+      const { status } = await receiptsApi.resend(orderId, email);
+      if (status === 'sent') {
+        toast({ title: "Email sent!", description: `Receipt sent to ${email}` });
+        onClose();
+      } else {
+        toast({ title: "Not sent", description: "Email is not set up, so nothing was sent", variant: "destructive" });
+      }
+    } catch (error) {
+      toast({
+        title: "Email failed",
+        description: error instanceof Error ? error.message : "The receipt could not be sent",
+        variant: "destructive",
+      });
+    } finally {
+      setSending(false);
     }
-    setSending(true);
-    await sendSmsMock(phone, orderId);
-    toast({ title: "SMS sent!", description: `Receipt sent to ${phone}` });
-    setSending(false);
-    onClose();
   };
 
   const handlePrint = () => {
     const printContent = receiptRef.current;
     if (!printContent) return;
-
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
+    if (!printReceipt(printContent, `Receipt - ${orderId}`)) {
       toast({ title: "Unable to open print window", variant: "destructive" });
-      return;
     }
-
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <title>Receipt - ${orderId}</title>
-        <style>
-          @page { 
-            size: 80mm auto; 
-            margin: 5mm;
-          }
-          body { 
-            font-family: 'Courier New', monospace; 
-            font-size: 12px; 
-            max-width: 280px;
-            margin: 0 auto;
-            padding: 10px;
-          }
-          .header { text-align: center; margin-bottom: 15px; }
-          .logo { max-height: 60px; max-width: 200px; margin-bottom: 10px; }
-          .store-name { font-size: 16px; font-weight: bold; }
-          .store-info { font-size: 11px; color: #666; }
-          .header-text { font-style: italic; margin-top: 10px; font-size: 11px; }
-          .separator { border-top: 1px dashed #000; margin: 10px 0; }
-          .item { display: flex; justify-content: space-between; margin: 5px 0; }
-          .item-details { font-size: 10px; color: #666; margin-left: 10px; }
-          .totals { margin-top: 10px; }
-          .total-line { display: flex; justify-content: space-between; }
-          .grand-total { font-weight: bold; font-size: 14px; margin-top: 5px; }
-          .footer { text-align: center; margin-top: 15px; font-size: 11px; }
-          .barcode { text-align: center; margin: 15px 0; }
-          /* The barcode is an inline SVG in the copied markup. The rule that
-             used to live here filled a 180x40 box with solid black — that was
-             the placeholder, and it would now paint over the real symbol. */
-          .barcode svg { height: 40px; width: auto; }
-          .barcode-text { font-size: 10px; margin-top: 5px; }
-          .footer-message { white-space: pre-line; color: #666; }
-        </style>
-      </head>
-      <body>
-        ${printContent.innerHTML}
-      </body>
-      </html>
-    `);
-
-    printWindow.document.close();
-    printWindow.focus();
-    
-    setTimeout(() => {
-      printWindow.print();
-      printWindow.close();
-    }, 250);
   };
 
   const formatAddress = () => {
@@ -255,6 +197,14 @@ export default function ReceiptDialog({
                     {[item.size, item.color].filter(Boolean).join(' / ')}
                   </p>
                 )}
+                {item.modifiers?.map((m, i) => (
+                  <p key={`${m.optionId ?? m.name}-${i}`} className="item-details text-xs text-gray-500 ml-2">
+                    + {m.name}
+                  </p>
+                ))}
+                {item.notes && (
+                  <p className="item-details text-xs text-gray-500 ml-2 italic">Note: {item.notes}</p>
+                )}
               </div>
             )) : (
               <p className="text-gray-500 text-center">No items</p>
@@ -279,6 +229,12 @@ export default function ReceiptDialog({
               <span>Tax</span>
               <span>${tax.toFixed(2)}</span>
             </div>
+            {tip > 0 && (
+              <div className="total-line flex justify-between">
+                <span>Tip</span>
+                <span>${tip.toFixed(2)}</span>
+              </div>
+            )}
             <div className="grand-total flex justify-between font-bold text-base border-t border-dashed pt-2 mt-2">
               <span>TOTAL</span>
               <span>${total.toFixed(2)}</span>
@@ -292,6 +248,9 @@ export default function ReceiptDialog({
             <p>{currentDate}</p>
             <p>Order #{orderId.slice(0, 8).toUpperCase()}</p>
             <p>Payment: {paymentMethod.toUpperCase()}</p>
+            {paymentReferences.map((p) => (
+              <p key={`${p.name}-${p.reference}`}>{p.name}: {p.reference}</p>
+            ))}
             {authCode && <p>Auth: {authCode}</p>}
           </div>
 
@@ -335,33 +294,6 @@ export default function ReceiptDialog({
               />
               <Button onClick={handleSendEmail} disabled={sending} className="bg-primary text-primary-foreground">
                 <Mail className="w-4 h-4 mr-2" />
-                Send
-              </Button>
-            </div>
-          </div>
-
-          <div className="relative">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t border-border" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-card px-2 text-muted-foreground">Or</span>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="receipt-phone" className="text-foreground">SMS Receipt</Label>
-            <div className="flex gap-2">
-              <Input
-                id="receipt-phone"
-                type="tel"
-                placeholder="(555) 123-4567"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="bg-background border-border flex-1"
-              />
-              <Button onClick={handleSendSms} disabled={sending} className="bg-primary text-primary-foreground">
-                <Phone className="w-4 h-4 mr-2" />
                 Send
               </Button>
             </div>
