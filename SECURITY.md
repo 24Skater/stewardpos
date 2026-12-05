@@ -165,6 +165,14 @@ npm audit fix
 npm audit fix --force
 ```
 
+**Dependency audits (CI):**
+
+- The CI job "Dependency audit" blocks a pull request only when it changes `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `backend/package.json` or `backend/package-lock.json`. Any other change passes with a "skipped" log line, so a new advisory never reds an unrelated PR.
+- When it does run, it audits production dependencies only and fails on moderate or above: `pnpm audit --prod --audit-level=moderate` and, in `backend/`, `npm audit --omit=dev --audit-level=moderate`.
+- `dependency-audit.yml` runs the full audit, dev dependencies included, every Monday 13:00 UTC (and on demand). A failure opens an issue titled "Weekly dependency audit found issues", or comments on the open one.
+- To accept a finding that has no fix yet, add its GHSA id to `pnpm.auditConfig.ignoreGhsas` in `package.json` and to `auditConfig.ignoreGhsas` in `pnpm-workspace.yaml` (CI's pnpm 9 reads the first, pnpm 10 and later the second), with a dated comment in `pnpm-workspace.yaml` giving the reason and when to re-check. Time-box it: review the entry at the next dependency update and remove it once a patched release exists. Backend (`npm audit`) has no ignore list; fix the version instead.
+- Current ignores (reviewed 2026-12-05): GHSA-vfj7-8cjw-p6xm (braces, no patched release) and GHSA-rj75-hqrm-r3gf (postcss-selector-parser, fix needs a major the bundled tailwind 3 cannot take). Both are dev-only, reached through `lovable-tagger`, and parse our own source at build time.
+
 #### 3. **Secure Coding Guidelines**
 
 **Input Validation:**
