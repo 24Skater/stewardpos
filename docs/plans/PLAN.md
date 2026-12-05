@@ -23,6 +23,8 @@ Foundations first, as hinted. Changes: T-08 (ReceiptDialog fakes "sent") goes fi
 14. Tenancy follow-ups (after T-51 and T-52 merge): {T-53, T-54, T-57, T-58} -> T-55 -> T-56 -> T-62 -> T-63. T-57 goes before T-36, T-38 and T-40.
 15. Owner-decision follow-ups (run alongside 12-14): {T-59, T-60, T-64, T-65, T-66} -> T-61
 16. Checkout for nonprofits (owner choice 2026-12-04): {T-68, T-69} -> T-70. T-68 and T-69 touch different parts of checkout and can run together; T-70 tags donations, so it follows T-69.
+16b. Owner follow-ups to phase 16 (2026-12-04, merged): {T-71, T-72} -> T-73.
+17. Store days and a clean audit (owner choice 2026-12-05): {T-74, T-75}. Different files, run together.
 
 ## Tasks
 
@@ -94,6 +96,11 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-68 | Configurable tenders and payment references | sonnet | L | T-39 | Y |
 | T-69 | Donation line at checkout | sonnet | M | T-11, T-39 | Y |
 | T-70 | Fundraiser and campaign tagging on sales | sonnet | L | T-69 | Y |
+| T-71 | One Zelle; payment types on pickup, invoice and membership payments | sonnet | L | T-68 | Y |
+| T-72 | Donation-only sales | sonnet | S | T-69 | Y |
+| T-73 | Invoice payments in the drawer tender breakdown | sonnet | S | T-71 | Y |
+| T-74 | Reports and "today" by the store's time zone | sonnet | L | - | Y |
+| T-75 | Dependency audit green | sonnet | S | - | Y |
 
 ## Multi-tenancy impact on v1.1
 
@@ -113,7 +120,6 @@ Tip pooling and payout; live Xero and QuickBooks Desktop sync (file imports are 
 
 ## PROPOSED (no tasks, nothing started)
 
-- Daily reports bucketed by store time zone.
 - One verified card path on real hardware.
 
 ## Corrections to Known repo facts
