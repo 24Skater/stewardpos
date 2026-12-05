@@ -118,6 +118,7 @@ interface CreatedOrderLike {
   pickupCode?: unknown;
   paid?: unknown;
   customerName?: unknown;
+  payments?: unknown;
   items?: { kind?: unknown; nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
 }
 
@@ -128,6 +129,10 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
   const { cardReceipt: _receipt, cardAuthCode: _authCode, ...rest } = created as T & { cardAuthCode?: unknown };
   return {
     ...(rest as T),
+    // A payment reference (a confirmation or check number) stays with the shop, like the card receipt above.
+    ...(Array.isArray(rest.payments)
+      ? { payments: rest.payments.map(({ reference: _reference, ...payment }: Record<string, unknown>) => payment) }
+      : {}),
     card: cardFor(created),
     orderId: String(created.id),
     source: externalSource ?? 'pos',

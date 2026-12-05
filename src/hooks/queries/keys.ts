@@ -78,6 +78,9 @@ export const queryKeys = {
   settings: {
     all: ['settings'] as const,
   },
+  tenderTypes: {
+    all: ['tender-types'] as const,
+  },
   timeClock: {
     all: ['timeClock'] as const,
     entries: (query?: { userId?: string; from?: string; to?: string }) =>

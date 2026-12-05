@@ -2,6 +2,7 @@ import db from './database';
 import { dateInZone } from './invoices';
 import { ValidationError } from '../utils/errors';
 import type { AccountMapping, JournalFact, JournalFactKind } from '../adapters/db/accounting';
+import { CUSTOM_REF_PREFIX } from '../adapters/db/tenderTypes';
 
 /**
  * The general journal (T-39): a day's takings as balanced debit and credit lines, one per source
@@ -82,26 +83,36 @@ const KIND_LABELS: Record<JournalSourceKind, string> = {
 
 export const JOURNAL_SOURCE_KINDS = Object.keys(KIND_LABELS) as JournalSourceKind[];
 
-function labelFor(kind: JournalSourceKind, id: string | null): string {
+/** Custom tender type names by source id (`custom:<id>`), disabled types included: their sales are still in the books. */
+type TenderNames = ReadonlyMap<string, string>;
+
+function labelFor(kind: JournalSourceKind, id: string | null, tenderNames: TenderNames = new Map()): string {
   const base = KIND_LABELS[kind];
+  if (kind === 'tender' && id?.startsWith(CUSTOM_REF_PREFIX)) return `${base}: ${tenderNames.get(id) ?? 'custom payment type'}`;
   if (kind === 'tender' && id === 'gift_card') return 'Tender: gift card (liability redeemed)';
   if (kind === 'tender' && id === 'store_credit') return 'Tender: store credit (liability)';
   return id ? `${base}: ${id}` : base;
 }
 
-/** The mapping for a source: its own, else the kind's default, else none. */
+/** The mapping for a source: its own, else the kind's default, else none. A custom tender defaults to where `other` posts. */
 function accountFor(mappings: readonly AccountMapping[], kind: string, id: string | null): string | null {
-  const own = id === null ? undefined : mappings.find((m) => m.sourceKind === kind && m.sourceId === id);
-  const fallback = mappings.find((m) => m.sourceKind === kind && m.sourceId === null);
-  return (own ?? fallback)?.accountRef ?? null;
+  const find = (sourceId: string | null) => mappings.find((m) => m.sourceKind === kind && m.sourceId === sourceId);
+  const own = id === null ? undefined : find(id);
+  const otherDefault = id?.startsWith(CUSTOM_REF_PREFIX) ? find('other') : undefined;
+  return (own ?? otherDefault ?? find(null))?.accountRef ?? null;
 }
 
 function sourceIdOf(kind: JournalSourceKind, ref: string): string | null {
-  if (kind === 'tender') return TENDERS.includes(ref) ? ref : 'other';
+  if (kind === 'tender') return TENDERS.includes(ref) || ref.startsWith(CUSTOM_REF_PREFIX) ? ref : 'other';
   return ref === '' ? null : ref;
 }
 
-function summarize(date: string, facts: readonly JournalFact[], mappings: readonly AccountMapping[]): DailySummary {
+function summarize(
+  date: string,
+  facts: readonly JournalFact[],
+  mappings: readonly AccountMapping[],
+  tenderNames: TenderNames
+): DailySummary {
   const net = new Map<string, { kind: JournalSourceKind; id: string | null; cents: number }>();
   for (const f of facts) {
     const { kind, sign } = ROUTES[f.kind];
@@ -116,7 +127,7 @@ function summarize(date: string, facts: readonly JournalFact[], mappings: readon
     .map((r) => ({
       sourceKind: r.kind,
       sourceId: r.id,
-      label: labelFor(r.kind, r.id),
+      label: labelFor(r.kind, r.id, tenderNames),
       side: r.cents > 0 ? ('debit' as const) : ('credit' as const),
       cents: Math.abs(r.cents),
       accountRef: accountFor(mappings, r.kind, r.id),
@@ -152,10 +163,12 @@ export async function buildJournal(from: string, to: string): Promise<DailySumma
   const adapter = db.getAdapter();
   const settings = (await adapter.getSettings()) as { timezone?: string } | null;
   // Zones sit within 14 hours of UTC, so a day of slack either side holds every local day in the range.
-  const [facts, mappings] = await Promise.all([
+  const [facts, mappings, tenderTypes] = await Promise.all([
     adapter.getJournalFacts(fromMs - DAY_MS, toMs + 2 * DAY_MS),
     adapter.listAccountMappings(),
+    adapter.listTenderTypes(),
   ]);
+  const tenderNames = new Map(tenderTypes.map((t) => [`${CUSTOM_REF_PREFIX}${t.id}`, t.name]));
 
   const byDay = new Map<string, JournalFact[]>();
   for (const fact of facts) {
@@ -163,7 +176,7 @@ export async function buildJournal(from: string, to: string): Promise<DailySumma
     if (day < from || day > to) continue;
     byDay.set(day, [...(byDay.get(day) ?? []), fact]);
   }
-  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings));
+  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings, tenderNames));
 }
 
 /** One local day; the timezone comes from the current org's settings, never from the caller. */

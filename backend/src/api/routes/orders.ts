@@ -16,7 +16,7 @@ import {
   type AppliedDiscountRequest,
   type ValidatedDiscount,
 } from '../../services/discountPricing';
-import { cardPortion, cashPortion, singleTender, validateTender } from '../../services/tender';
+import { cardPortion, cashPortion, resolveCustomTenders, singleTender, validateTender } from '../../services/tender';
 import {
   priceCart as priceCartService,
   taxExemptionSchema,
@@ -178,9 +178,11 @@ const createOrderSchema = z.object({
   payments: z
     .array(
       z.object({
-        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'membership_credit']),
+        method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'membership_credit', 'custom']),
         amount: z.number(),
         reference: z.string().optional(),
+        /** The shop's own payment type, for method 'custom'. */
+        tenderTypeId: z.string().uuid().optional(),
       })
     )
     .optional(),
@@ -493,7 +495,11 @@ router.post('/', requirePermission('orders', 'write'), async (req: AuthRequest, 
     // or five. A single `paymentMethod` becomes one payment covering the sale,
     // so existing callers are unchanged.
     const tender = orderData.payments
-      ? validateTender(orderData.payments, priced.total)
+      ? validateTender(
+          // A queued offline sale keeps a type the shop switched off since the register cached it.
+          await resolveCustomTenders(adapter, orderData.payments, orderData.offlineCreatedAt !== undefined),
+          priced.total
+        )
       : singleTender(orderData.paymentMethod, priced.total);
 
     // Checked again here: the till capped gift card use offline from its cached settings, which may be stale.

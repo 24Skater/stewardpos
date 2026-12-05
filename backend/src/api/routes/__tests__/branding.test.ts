@@ -19,7 +19,7 @@ const createAuditLog = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, createAuditLog }),
+    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, createAuditLog, listTenderTypes: async () => [] }),
   },
 }));
 

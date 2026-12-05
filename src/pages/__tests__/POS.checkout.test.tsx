@@ -551,6 +551,87 @@ describe('payment methods', () => {
     expect(submittedOrder().body.paymentMethod).toBe('Zelle');
   });
 
+  describe('the shops own payment types', () => {
+    const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 0, referenceMode: 'required', referenceLabel: 'Check #' };
+    const VENMO = { id: 't-venmo', name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: null };
+    const NONE = { id: 't-none', name: 'Cash', enabled: true, sortOrder: 2, referenceMode: 'none', referenceLabel: null };
+
+    it('offers each enabled type as a button after the built-in ones', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK, VENMO] };
+      const dialog = await openCheckout();
+
+      const labels = within(dialog).getAllByRole('button').map((b) => b.textContent);
+      expect(labels.indexOf('Check')).toBeGreaterThan(labels.indexOf('Cash'));
+      expect(labels.indexOf('Venmo')).toBeGreaterThan(labels.indexOf('Check'));
+      expect(within(dialog).queryByLabelText(/check #/i)).not.toBeInTheDocument();
+    });
+
+    it('asks for the reference, blocks the sale until a required one is typed, and sends it', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+      const complete = within(dialog).getByRole('button', { name: /complete sale/i });
+      expect(complete).toBeDisabled();
+      fireEvent.change(within(dialog).getByLabelText('Check #'), { target: { value: ' 1042 ' } });
+      expect(complete).toBeEnabled();
+      fireEvent.click(complete);
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+      const { body } = submittedOrder();
+      expect(body.paymentMethod).toBe('Check');
+      expect(body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-check', reference: '1042' }]);
+      expect(body).not.toHaveProperty('cashTendered');
+    });
+
+    it('takes an optional reference or none, and a type named like a built-in stays a custom tender', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [VENMO, NONE] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-venmo'));
+      expect(within(dialog).getByLabelText('Reference (optional)')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-none'));
+      expect(within(dialog).queryByLabelText(/reference/i)).not.toBeInTheDocument();
+      expect(within(dialog).queryByPlaceholderText('Amount received')).not.toBeInTheDocument();
+      completeSale(dialog);
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+      expect(submittedOrder().body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-none' }]);
+    });
+
+    it('clears the reference when another tender is picked', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+      fireEvent.change(within(dialog).getByLabelText('Check #'), { target: { value: '77' } });
+      fireEvent.click(within(dialog).getByTestId('pay-cash'));
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+
+      expect(within(dialog).getByLabelText('Check #')).toHaveValue('');
+    });
+
+    it('moves off a type the store has since switched off', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const view = renderRegister();
+      await addShirt();
+      fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [] };
+      view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <POS />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => expect(within(screen.getByRole('dialog')).queryByTestId('pay-custom-t-check')).not.toBeInTheDocument());
+    });
+  });
+
   it('names the configured card provider', async () => {
     settingsQuery.data = {
       ...DEFAULT_SETTINGS,

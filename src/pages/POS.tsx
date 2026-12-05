@@ -54,6 +54,7 @@ import {
   calculateTotals as totalsOf,
   changeDueFor,
   creditAppliedTo,
+  customReferences,
   giftCardAppliedTo,
   membershipCreditAppliedTo,
   getTotalDiscount as totalDiscountOf,
@@ -91,6 +92,8 @@ import { hasPermission } from '@/lib/auth';
 
 /** Stands in for a category name: shows the favorites grid instead of the catalog. */
 const QUICK_KEYS_TAB = "__quick_keys__";
+
+const CUSTOM_TENDER_PREFIX = 'custom:';
 
 const CARD_PROVIDER_LABELS: Record<string, string> = {
   square: 'Square',
@@ -333,6 +336,7 @@ export default function POS() {
   const [lastOrderTip, setLastOrderTip] = useState(0);
   const [lastOrderDiscount, setLastOrderDiscount] = useState(0);
   const [lastOrderPaymentMethod, setLastOrderPaymentMethod] = useState("");
+  const [lastOrderReferences, setLastOrderReferences] = useState<Array<{ name: string; reference: string }>>([]);
   const [lastOrderItems, setLastOrderItems] = useState<CartItem[]>([]);
   const barcodeRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
@@ -416,6 +420,13 @@ export default function POS() {
   }, [settings]);
 
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('Cash');
+  // The shop's own payment types (Venmo, checks...) are selected as `custom:<id>`, so a type named "Cash" cannot pass for the built-in.
+  const tenderTypes = useMemo(() => settings?.tenderTypes ?? [], [settings]);
+  const customTender = tenderTypes.find((type) => selectedPaymentMethod === `${CUSTOM_TENDER_PREFIX}${type.id}`);
+  const [tenderReference, setTenderReference] = useState('');
+  const missingReference = customTender?.referenceMode === 'required' && tenderReference.trim() === '';
+  // A reference belongs to one tender: picking another clears it (and a finished sale clears it below).
+  useEffect(() => setTenderReference(''), [selectedPaymentMethod]);
   const [cashTendered, setCashTendered] = useState('');
 
   // A store credit applied to this sale. It is a *tender*, not a discount: it
@@ -466,6 +477,7 @@ export default function POS() {
       ['Cash', paymentMethods.cash?.enabled !== false],
       ['Zelle', paymentMethods.zelle?.enabled],
       ['Card', paymentMethods.card?.enabled],
+      ...tenderTypes.map((type): [string, boolean] => [`${CUSTOM_TENDER_PREFIX}${type.id}`, true]),
     ];
 
     const stillOffered = enabled.some(([label, on]) => label === selectedPaymentMethod && on);
@@ -473,7 +485,7 @@ export default function POS() {
 
     const fallback = enabled.find(([, on]) => on)?.[0];
     if (fallback) setSelectedPaymentMethod(fallback);
-  }, [paymentMethods, selectedPaymentMethod]);
+  }, [paymentMethods, selectedPaymentMethod, tenderTypes]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -698,7 +710,10 @@ export default function POS() {
   };
 
   const buildPayments = (method: string): PaymentRequest[] | undefined =>
-    buildPaymentsFor(method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied, memberCreditApplied);
+    buildPaymentsFor(
+      method, appliedCredit, creditApplied, amountDue, appliedGift, giftApplied, memberCreditApplied,
+      customTender ? { tenderTypeId: customTender.id, reference: tenderReference } : undefined
+    );
 
   const changeDue = useMemo(
     () => changeDueFor(cashTendered, amountDue),
@@ -1083,6 +1098,7 @@ export default function POS() {
     setUseMemberCredit(false);
     setTaxExemption(null);
     setAppliedDiscounts([]);
+    setTenderReference('');
     if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
     else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
     else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
@@ -1126,7 +1142,7 @@ export default function POS() {
         ...donationField(),
         ...loyaltyField(),
         ...memberField(),
-        paymentMethod: selectedPaymentMethod,
+        paymentMethod: customTender?.name ?? selectedPaymentMethod,
         ...(buildPayments(selectedPaymentMethod) ? { payments: buildPayments(selectedPaymentMethod) } : {}),
         ...(selectedPaymentMethod === 'Cash' && cashTendered !== ''
           ? { cashTendered: parseFloat(cashTendered) }
@@ -1163,7 +1179,8 @@ export default function POS() {
       setLastOrderSubtotal(response.subtotal);
       setLastOrderTax(response.taxTotal);
       setLastOrderDiscount(response.discountTotal);
-      setLastOrderPaymentMethod(selectedPaymentMethod);
+      setLastOrderPaymentMethod(customTender?.name ?? selectedPaymentMethod);
+      setLastOrderReferences(customReferences(response));
       setLastOrderItems(receiptLinesFrom(response));
       setLastOrderAuthCode(undefined);
       finishGiftCards(response.giftCardsIssued);
@@ -1178,6 +1195,7 @@ export default function POS() {
       setTaxExemption(null);
       setAppliedDiscounts([]);
       // Reset to first enabled payment method for next sale
+      setTenderReference('');
       if (paymentMethods.cash?.enabled !== false) setSelectedPaymentMethod('Cash');
       else if (paymentMethods.zelle?.enabled) setSelectedPaymentMethod('Zelle');
       else if (paymentMethods.card?.enabled) setSelectedPaymentMethod('Card');
@@ -1877,6 +1895,7 @@ export default function POS() {
         tip={lastOrderTip}
         discount={lastOrderDiscount}
         paymentMethod={lastOrderPaymentMethod}
+        paymentReferences={lastOrderReferences}
         authCode={lastOrderAuthCode}
         items={lastOrderItems.map(item => ({
           id: item.productId,
@@ -2113,7 +2132,34 @@ export default function POS() {
                   </span>
                 </Button>
               )}
+              {tenderTypes.map((type) => (
+                <Button
+                  key={type.id}
+                  data-testid={`pay-custom-${type.id}`}
+                  variant={customTender?.id === type.id ? 'default' : 'outline'}
+                  className="flex flex-col h-auto py-3 gap-1"
+                  onClick={() => setSelectedPaymentMethod(`${CUSTOM_TENDER_PREFIX}${type.id}`)}
+                >
+                  <Wallet className="w-5 h-5" />
+                  <span className="text-xs font-medium truncate max-w-full px-1">{type.name}</span>
+                </Button>
+              ))}
             </div>
+            {customTender && customTender.referenceMode !== 'none' && (
+              <div className="mt-3 space-y-1">
+                <Label htmlFor="tenderReference" className="text-sm">
+                  {customTender.referenceLabel || 'Reference'}
+                  {customTender.referenceMode === 'optional' ? ' (optional)' : ''}
+                </Label>
+                <Input
+                  id="tenderReference"
+                  value={tenderReference}
+                  maxLength={64}
+                  required={customTender.referenceMode === 'required'}
+                  onChange={(e) => setTenderReference(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
           {/* Store credit — a tender, applied before the rest is paid */}
@@ -2450,7 +2496,7 @@ export default function POS() {
                 }
               }}
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
-              disabled={terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
+              disabled={missingReference || terminalState.phase === 'charging' || terminalState.phase === 'waiting' || terminalState.phase === 'approved'}
             >
               {/* What the customer actually pays now: the priced total less any
                   store credit. The old label showed subtotal minus discount,

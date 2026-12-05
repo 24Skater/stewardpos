@@ -89,6 +89,14 @@ describe('provisionOrg owner invite', () => {
     expect(at('SELECT pg_advisory_xact_lock')).toBeLessThan(at('SELECT used_at FROM user_invites'));
   });
 
+  it('seeds the Zelle payment type, off, and leaves it alone on a replay', async () => {
+    await provisionOrg(request);
+
+    const seed = calls.find((c) => c.text.startsWith('INSERT INTO tender_types'))!;
+    expect(seed.text).toContain("'Zelle', FALSE, 'optional'");
+    expect(seed.text).toContain('ON CONFLICT DO NOTHING');
+  });
+
   it('issues no new invite when the one it read as unused is spent before its DELETE', async () => {
     users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: false }];
     invites = [{ used_at: null }];

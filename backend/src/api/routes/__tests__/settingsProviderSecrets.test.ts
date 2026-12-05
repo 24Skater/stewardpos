@@ -7,7 +7,7 @@ const getSettings = vi.fn();
 const updateSettings = vi.fn();
 
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getSettings, updateSettings }) },
+  default: { getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, listTenderTypes: async () => [] }) },
 }));
 
 const { default: config } = await import('../../../config');

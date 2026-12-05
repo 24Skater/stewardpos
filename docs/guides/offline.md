@@ -24,7 +24,7 @@ is shown as usual and nothing is queued.
 
 | Tender | Offline |
 | --- | --- |
-| Cash, Zelle, other manual tenders | Allowed |
+| Cash, Zelle, other manual tenders, your own payment types | Allowed (a type switched off before sync is still accepted) |
 | Card | Refused. A card is only allowed when the terminal adapter reports offline support; the manual and Stripe adapters do not. |
 | Gift card | Refused unless the manager sets `offlineGiftCardCapCents` (in `settings.config`, default 0 = not allowed). Up to that cap per sale; checked again on sync. |
 | Store credit, membership credit, loyalty points | Refused: they need a live balance. |

@@ -1,5 +1,6 @@
 import { GIFT_CARD_LINE_ID } from './giftCardLedger';
 import { DONATION_LINE_ID } from './donations';
+import { CUSTOM_REF_PREFIX } from './tenderTypes';
 import type { DbRow } from './types';
 
 export function mappingFromRow(r: DbRow): AccountMapping {
@@ -111,6 +112,10 @@ const LIVE_ORDER = "o.paid AND COALESCE(o.fulfillment_status, '') <> 'CANCELED'"
 const GIFT = `'${GIFT_CARD_LINE_ID}'`;
 const DONATION = `'${DONATION_LINE_ID}'`;
 
+/** A payment's journal source: its method, or `custom:<tender type id>` so a rename never moves its account. */
+const tenderRef = (alias: string) =>
+  `CASE WHEN ${alias}.method = 'custom' THEN '${CUSTOM_REF_PREFIX}' || COALESCE(CAST(${alias}.tender_type_id AS TEXT), '') ELSE LOWER(${alias}.method) END`;
+
 /**
  * One UNION of every fact in the window. Orders, refunds and invoice payments are separate sources, so a
  * payment recorded against an invoice never doubles as a sale. A refund written before per-rate tax lines
@@ -144,7 +149,7 @@ export function journalFactsSql(d: JournalDialect): string {
      WHERE t.return_id IS NULL AND t.tax_cents <> 0 AND ${d.within('o.created_at')} AND ${LIVE_ORDER}`,
     sale('tax', `'${SALE_TAX}'`, 'o.tax_total_cents',
       `o.tax_total_cents <> 0 AND NOT EXISTS (SELECT 1 FROM order_tax_lines t WHERE t.order_id = o.id AND t.return_id IS NULL)`),
-    `SELECT ${d.ts('o.created_at')} AS ts, 'tender' AS kind, LOWER(p.method) AS ref, p.amount_cents AS cents
+    `SELECT ${d.ts('o.created_at')} AS ts, 'tender' AS kind, ${tenderRef('p')} AS ref, p.amount_cents AS cents
      FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${d.within('o.created_at')} AND ${LIVE_ORDER}`,
     // Orders from before split tender have no payments rows; their own method stands for the whole total.
     sale('tender', 'LOWER(o.payment_method)', 'o.total_cents',
@@ -164,7 +169,7 @@ export function journalFactsSql(d: JournalDialect): string {
     // 'original_payment' is not a tender: the refund goes back where the biggest part of the sale came from.
     refund('refund_tender',
       `COALESCE(NULLIF(LOWER(r.refund_method), 'original_payment'),
-        (SELECT LOWER(p3.method) FROM payments p3 WHERE p3.order_id = r.original_order_id ORDER BY p3.amount_cents DESC LIMIT 1),
+        (SELECT ${tenderRef('p3')} FROM payments p3 WHERE p3.order_id = r.original_order_id ORDER BY p3.amount_cents DESC LIMIT 1),
         'other')`,
       'r.total_cents', 'r.total_cents <> 0'),
     refund('refund_adjustment', `''`, refundAdjustment, `${refundAdjustment} <> 0`),
