@@ -551,6 +551,14 @@ describe('payment methods', () => {
     const VENMO = { id: 't-venmo', name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: null };
     const NONE = { id: 't-none', name: 'Cash', enabled: true, sortOrder: 2, referenceMode: 'none', referenceLabel: null };
 
+    it('shows a type cashier note under its button, and nothing for a type with none', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [{ ...CHECK, cashierNote: 'Send to 555-0100' }, { ...VENMO, cashierNote: null }] };
+      const dialog = await openCheckout();
+
+      expect(within(dialog).getByTestId('pay-custom-t-check')).toHaveTextContent('Send to 555-0100');
+      expect(within(dialog).getByTestId('pay-custom-t-venmo')).not.toHaveTextContent('555');
+    });
+
     it('offers each enabled type as a button after the built-in ones', async () => {
       settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK, VENMO] };
       const dialog = await openCheckout();

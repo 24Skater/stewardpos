@@ -124,8 +124,8 @@ describe('AdminInvoices', () => {
   });
 
   describe('the shops own payment types', () => {
-    const ZELLE = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #' };
-    const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 1, referenceMode: 'required', referenceLabel: 'Check #' };
+    const ZELLE = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #', cashierNote: 'Send to 555-0100' };
+    const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 1, referenceMode: 'required', referenceLabel: 'Check #', cashierNote: null };
     const openWithTypes = async () => {
       adminApi.settings.get.mockResolvedValue({ tenderTypes: [ZELLE, CHECK] });
       invoicesApi.recordPayment.mockResolvedValue({ invoice: { ...SENT, paid: 108, balanceDue: 0, status: 'paid' }, payment: {} });
@@ -137,7 +137,9 @@ describe('AdminInvoices', () => {
 
     it('offers the types as buttons, with no separate Zelle method, and sends the chosen one with its reference', async () => {
       const dialog = await openWithTypes();
-      expect(within(dialog).queryByRole('option', { name: 'Zelle' })).not.toBeInTheDocument();
+      expect(within(dialog).queryByTestId('pay-method-zelle')).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
+      expect(within(dialog).getByText('Send to 555-0100')).toBeInTheDocument();
 
       fireEvent.click(within(dialog).getByTestId('pay-custom-t-zelle'));
       fireEvent.change(within(dialog).getByLabelText('Confirmation # (optional)'), { target: { value: ' ZL-5 ' } });
@@ -153,9 +155,21 @@ describe('AdminInvoices', () => {
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('Enter Check # for Check');
       expect(invoicesApi.recordPayment).not.toHaveBeenCalled();
 
-      fireEvent.change(within(dialog).getByLabelText('Method'), { target: { value: 'card' } });
+      fireEvent.click(within(dialog).getByTestId('pay-method-card'));
+      expect(within(dialog).queryByLabelText('Check #')).not.toBeInTheDocument();
       fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
       await waitFor(() => expect(invoicesApi.recordPayment).toHaveBeenCalledWith('i5', { method: 'card', amountCents: 10800 }));
+    });
+
+    it('is one choice at a time: a type after a built-in is sent as custom with its id, and never as cash with an id', async () => {
+      const dialog = await openWithTypes();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-zelle'));
+      fireEvent.click(within(dialog).getByTestId('pay-method-other'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(invoicesApi.recordPayment).toHaveBeenLastCalledWith('i5', { method: 'other', amountCents: 10800 }));
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-zelle'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(invoicesApi.recordPayment).toHaveBeenLastCalledWith('i5', { method: 'custom', tenderTypeId: 't-zelle', amountCents: 10800 }));
     });
 
     it('lists a payment by its type name and reference, and a legacy zelle payment as Zelle', async () => {

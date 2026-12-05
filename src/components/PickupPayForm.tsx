@@ -5,7 +5,14 @@ import { Label } from '@/components/ui/label';
 import { pickupApi, type Order, type PickupPayment } from '@/lib/api';
 import { ApiClientError } from '@/lib/api-client';
 import { getErrorMessage } from '@/lib/errors';
-import TenderTypePicker, { customTenderFields, tenderReferenceError, useEnabledTenderTypes } from '@/components/TenderTypePicker';
+import TenderTypePicker, {
+  builtIn,
+  choiceType,
+  customTenderFields,
+  tenderChoiceError,
+  useEnabledTenderTypes,
+  type TenderChoice,
+} from '@/components/TenderTypePicker';
 
 const CARD_POLL_MS = 2000;
 const CARD_POLL_LIMIT = 45;
@@ -29,15 +36,15 @@ interface PickupPayFormProps {
  * there is nowhere to change a price, and the server refuses a tender that does not match its figure.
  */
 export default function PickupPayForm({ order, onPaid, cardAvailable = false }: PickupPayFormProps) {
-  const [method, setMethod] = useState<PickupPayment['method']>('cash');
+  const [choice, setChoice] = useState<TenderChoice>(builtIn('cash'));
+  const method = choice.method as PickupPayment['method'];
   const [reference, setReference] = useState('');
   const [tendered, setTendered] = useState(order.total.toFixed(2));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const tenderTypes = useEnabledTenderTypes();
-  const [typeId, setTypeId] = useState<string | null>(null);
-  const type = tenderTypes.find((t) => t.id === typeId);
-  const needsReference = !type && method !== 'cash' && method !== 'card';
+  const type = choiceType(choice, tenderTypes);
+  const needsReference = method !== 'custom' && method !== 'cash' && method !== 'card';
   const methods = cardAvailable ? [{ value: 'card' as const, label: 'Card' }, ...METHODS] : METHODS;
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
@@ -71,7 +78,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cash = Number(tendered);
-    if (!type && method === 'card') {
+    if (method === 'card') {
       setBusy(true);
       setError(null);
       try {
@@ -84,7 +91,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
       }
       return;
     }
-    if (!type && method === 'cash' && (!Number.isFinite(cash) || cash < order.total)) {
+    if (method === 'cash' && (!Number.isFinite(cash) || cash < order.total)) {
       setError('Cash handed over must cover the total');
       return;
     }
@@ -92,9 +99,9 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
       setError('Enter the code or confirmation for this tender');
       return;
     }
-    const referenceError = tenderReferenceError(type, reference);
-    if (referenceError) {
-      setError(referenceError);
+    const choiceError = tenderChoiceError(choice, tenderTypes, reference);
+    if (choiceError) {
+      setError(choiceError);
       return;
     }
     setBusy(true);
@@ -104,7 +111,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
         payments: [type
           ? { ...customTenderFields(type, reference), amount: order.total }
           : { method, amount: order.total, ...(needsReference ? { reference: reference.trim() } : {}) }],
-        ...(!type && method === 'cash' ? { cashTendered: cash } : {}),
+        ...(method === 'cash' ? { cashTendered: cash } : {}),
       });
       onPaid(paid);
     } catch (err: unknown) {
@@ -117,27 +124,17 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
   return (
     <form onSubmit={submit} className="space-y-3 rounded-md border p-3" aria-label={`Take payment for order ${order.pickupCode ?? order.id}`}>
       <p className="text-sm font-medium">Amount due ${order.total.toFixed(2)}</p>
+      <TenderTypePicker
+        idPrefix={`pickup-${order.id}`}
+        methods={methods}
+        types={tenderTypes}
+        choice={choice}
+        onChoose={setChoice}
+        reference={reference}
+        onReferenceChange={setReference}
+      />
       <div className="grid grid-cols-2 gap-3">
-        <div>
-          <Label htmlFor={`pickup-method-${order.id}`}>Method</Label>
-          <select
-            id={`pickup-method-${order.id}`}
-            className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-            value={type ? '' : method}
-            onChange={(e) => {
-              setMethod(e.target.value as PickupPayment['method']);
-              setTypeId(null);
-            }}
-          >
-            {type && <option value="" disabled>{type.name}</option>}
-            {methods.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        {type ? null : method === 'card' ? (
+        {method === 'custom' ? null : method === 'card' ? (
           <p className="self-end text-sm text-muted-foreground">The customer pays on the card reader.</p>
         ) : method === 'cash' ? (
           <div>
@@ -151,14 +148,13 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
           </div>
         )}
       </div>
-      <TenderTypePicker idPrefix={`pickup-${order.id}`} types={tenderTypes} selectedId={typeId} onSelect={setTypeId} reference={reference} onReferenceChange={setReference} />
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
       <Button type="submit" disabled={busy}>
-        {!type && method === 'card' ? (busy ? 'Waiting for the reader' : 'Charge card') : 'Take payment'}
+        {method === 'card' ? (busy ? 'Waiting for the reader' : 'Charge card') : 'Take payment'}
       </Button>
     </form>
   );

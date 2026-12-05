@@ -2143,6 +2143,7 @@ export default function POS() {
                 >
                   <Wallet className="w-5 h-5" />
                   <span className="text-xs font-medium truncate max-w-full px-1">{type.name}</span>
+                  {type.cashierNote && <span className="text-xs opacity-70 whitespace-normal px-1">{type.cashierNote}</span>}
                 </Button>
               ))}
             </div>

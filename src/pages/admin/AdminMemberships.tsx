@@ -18,7 +18,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import TenderTypePicker, { customTenderFields, tenderReferenceError, useEnabledTenderTypes } from '@/components/TenderTypePicker';
+import TenderTypePicker, {
+  builtIn,
+  choiceType,
+  customTenderFields,
+  tenderChoiceError,
+  useEnabledTenderTypes,
+  type TenderChoice,
+} from '@/components/TenderTypePicker';
 import AdminLayout from '@/components/AdminLayout';
 import CardOnFileDialog from '@/components/admin/CardOnFileDialog';
 import {
@@ -38,7 +45,11 @@ import type { MembershipPaymentMethod, MembershipPlan, PlanBenefits, PlanInterva
 import { getErrorMessage } from '@/lib/errors';
 
 const INTERVALS: PlanInterval[] = ['month', 'quarter', 'year'];
-const METHODS: MembershipPaymentMethod[] = ['cash', 'card', 'other'];
+const METHODS: Array<{ value: MembershipPaymentMethod; label: string }> = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'card', label: 'Card' },
+  { value: 'other', label: 'Other' },
+];
 const SELECT_CLASS = 'h-10 w-full rounded-md border border-input bg-background px-3 text-sm';
 const money = (dollars: number) => `$${dollars.toFixed(2)}`;
 const label = (value: string) => value.replace('_', ' ');
@@ -226,23 +237,22 @@ function EnrolDialog({ plans, onClose }: { plans: MembershipPlan[]; onClose: () 
 
 function PayDialog({ subscription, onClose }: { subscription: Subscription; onClose: () => void }) {
   const pay = usePaySubscription();
-  const [method, setMethod] = useState<MembershipPaymentMethod>('cash');
+  const [choice, setChoice] = useState<TenderChoice>(builtIn('cash'));
   const tenderTypes = useEnabledTenderTypes();
-  const [typeId, setTypeId] = useState<string | null>(null);
   const [reference, setReference] = useState('');
   const [failure, setFailure] = useState<string | null>(null);
-  const type = tenderTypes.find((t) => t.id === typeId);
+  const type = choiceType(choice, tenderTypes);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const referenceError = tenderReferenceError(type, reference);
-    if (referenceError) {
-      setFailure(referenceError);
+    const choiceError = tenderChoiceError(choice, tenderTypes, reference);
+    if (choiceError) {
+      setFailure(choiceError);
       return;
     }
     setFailure(null);
     try {
-      await pay.mutateAsync({ id: subscription.id, body: type ? customTenderFields(type, reference) : { method } });
+      await pay.mutateAsync({ id: subscription.id, body: type ? customTenderFields(type, reference) : { method: choice.method as MembershipPaymentMethod } });
       onClose();
     } catch (err: unknown) {
       setFailure(getErrorMessage(err, 'The payment could not be recorded'));
@@ -257,22 +267,7 @@ function PayDialog({ subscription, onClose }: { subscription: Subscription; onCl
           <DialogDescription>{`Pays the open renewal invoice for ${subscription.customerName} in full.`}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
-          <div className="space-y-1">
-            <Label htmlFor="pay-method">Paid by</Label>
-            <select
-              id="pay-method"
-              className={SELECT_CLASS}
-              value={type ? '' : method}
-              onChange={(e) => {
-                setMethod(e.target.value as MembershipPaymentMethod);
-                setTypeId(null);
-              }}
-            >
-              {type && <option value="" disabled>{type.name}</option>}
-              {METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
-            </select>
-          </div>
-          <TenderTypePicker idPrefix="member-pay" types={tenderTypes} selectedId={typeId} onSelect={setTypeId} reference={reference} onReferenceChange={setReference} />
+          <TenderTypePicker idPrefix="member-pay" methods={METHODS} types={tenderTypes} choice={choice} onChoose={setChoice} reference={reference} onReferenceChange={setReference} />
           {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
           <Button type="submit" disabled={pay.isPending}>Record payment</Button>
         </form>

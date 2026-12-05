@@ -9,9 +9,28 @@ export function useEnabledTenderTypes(): TenderType[] {
   return useSettings().data?.tenderTypes ?? [];
 }
 
-/** What a form checks before sending a payment in one of the shop's own types; null when it is fine. */
-export function tenderReferenceError(type: TenderType | undefined, reference: string): string | null {
-  if (type?.referenceMode === 'required' && !reference.trim()) return `Enter ${type.referenceLabel || 'a reference'} for ${type.name}`;
+/**
+ * What a form is paying with: one built-in method, or one of the shop's own types (method 'custom' and its id).
+ * The two never mix: `typeId` is set exactly when `method` is 'custom'.
+ */
+export interface TenderChoice {
+  method: string;
+  typeId: string | null;
+}
+
+export const builtIn = (method: string): TenderChoice => ({ method, typeId: null });
+
+/** The payment type behind a choice; undefined for a built-in, or for a type the shop has switched off since. */
+export function choiceType(choice: TenderChoice, types: TenderType[]): TenderType | undefined {
+  return choice.method === 'custom' ? types.find((type) => type.id === choice.typeId) : undefined;
+}
+
+/** What a form checks before sending; null when the choice is sound and its reference is there. */
+export function tenderChoiceError(choice: TenderChoice, types: TenderType[], reference: string): string | null {
+  if (choice.method !== 'custom') return null;
+  const type = choiceType(choice, types);
+  if (!type) return 'That payment type is not available. Choose another.';
+  if (type.referenceMode === 'required' && !reference.trim()) return `Enter ${type.referenceLabel || 'a reference'} for ${type.name}`;
   return null;
 }
 
@@ -23,33 +42,55 @@ export function customTenderFields(type: TenderType, reference: string): { metho
 
 interface TenderTypePickerProps {
   idPrefix: string;
+  /** The built-in methods this form allows, shown first. */
+  methods: Array<{ value: string; label: string }>;
   types: TenderType[];
-  selectedId: string | null;
-  /** The chosen type's id, or null when the cashier taps the chosen one again. */
-  onSelect: (id: string | null) => void;
+  choice: TenderChoice;
+  onChoose: (choice: TenderChoice) => void;
   reference: string;
   onReferenceChange: (value: string) => void;
 }
 
-/** Buttons for the shop's own payment types, and the reference box the chosen one asks for, as at the register. */
-export default function TenderTypePicker({ idPrefix, types, selectedId, onSelect, reference, onReferenceChange }: TenderTypePickerProps) {
-  if (types.length === 0) return null;
-  const chosen = types.find((type) => type.id === selectedId);
+/**
+ * One row of buttons, as at the register: the built-in methods, then the shop's payment types with their cashier
+ * notes, and the reference box the chosen type asks for. Exactly one choice at a time; changing it clears the reference.
+ */
+export default function TenderTypePicker({ idPrefix, methods, types, choice, onChoose, reference, onReferenceChange }: TenderTypePickerProps) {
+  const chosen = choiceType(choice, types);
+  const choose = (next: TenderChoice) => {
+    onReferenceChange('');
+    onChoose(next);
+  };
   return (
     <div className="space-y-2">
-      <div role="group" aria-label="Payment types" className="flex flex-wrap gap-2">
-        {types.map((type) => (
+      <div role="group" aria-label="Payment method" className="flex flex-wrap items-start gap-2">
+        {methods.map((m) => (
           <Button
-            key={type.id}
+            key={m.value}
             type="button"
             size="sm"
-            data-testid={`pay-custom-${type.id}`}
-            variant={type.id === selectedId ? 'default' : 'outline'}
-            aria-pressed={type.id === selectedId}
-            onClick={() => onSelect(type.id === selectedId ? null : type.id)}
+            data-testid={`pay-method-${m.value}`}
+            variant={choice.method === m.value ? 'default' : 'outline'}
+            aria-pressed={choice.method === m.value}
+            onClick={() => choose(builtIn(m.value))}
           >
-            {type.name}
+            {m.label}
           </Button>
+        ))}
+        {types.map((type) => (
+          <div key={type.id} className="flex max-w-[12rem] flex-col items-start gap-0.5">
+            <Button
+              type="button"
+              size="sm"
+              data-testid={`pay-custom-${type.id}`}
+              variant={type.id === choice.typeId ? 'default' : 'outline'}
+              aria-pressed={type.id === choice.typeId}
+              onClick={() => choose({ method: 'custom', typeId: type.id })}
+            >
+              {type.name}
+            </Button>
+            {type.cashierNote && <span className="text-xs text-muted-foreground">{type.cashierNote}</span>}
+          </div>
         ))}
       </div>
       {chosen && chosen.referenceMode !== 'none' && (

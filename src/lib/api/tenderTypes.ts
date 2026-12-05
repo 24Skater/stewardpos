@@ -11,6 +11,8 @@ export interface TenderType {
   referenceMode: ReferenceMode;
   /** What the reference box is called, for example "Check #". */
   referenceLabel: string | null;
+  /** A line shown to the cashier beside the type's button, for example "Send to 555-0100". Not on receipts. */
+  cashierNote: string | null;
 }
 
 export interface TenderTypeInput {
@@ -18,6 +20,7 @@ export interface TenderTypeInput {
   enabled: boolean;
   referenceMode: ReferenceMode;
   referenceLabel: string | null;
+  cashierNote: string | null;
 }
 
 const base = '/api/tender-types';
