@@ -22,6 +22,8 @@ A day is a calendar day in the store time zone (Settings), so a sale at 23:30 lo
 
 Debits must equal credits for every day. If they do not, the journal for that day is refused with an error rather than exported wrong.
 
+Exports can also be split by campaign (QuickBooks class, Xero tracking category) without any new mapping; see [campaigns.md](./campaigns.md).
+
 ## Mapping sources to accounts
 
 Each source needs an account (a name or number from your chart of accounts). A mapping with a category, rate or tender name applies to that source; a mapping with the source left blank is the default for its kind. A source with no mapping is never dropped: it appears in the journal as `UNMAPPED` and is listed in a warning on the screen.

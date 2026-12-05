@@ -55,6 +55,7 @@ The data is the order as the API returns it (amounts in dollars, `tipCents` and 
 | `paid` | false when the customer pays at pickup |
 | `customer.name` | Name only; build against this, not the older `customerEmail` and `customerPhone` fields, which are removed for endpoints with customer contact data switched off |
 | `card` | `{ brand, last4, reference }` for a card sale, otherwise null. See "Verifying and protecting webhook data" |
+| `campaign` | `{ id, name }` of the fundraiser the sale is tagged with, or null. See [campaigns.md](./campaigns.md) |
 | `lines` | `kind` (`item`, or `donation` for a donation line you may ignore or route), `name`, `quantity`, `modifiers` (`[{ "name" }]`), `note` (or null) and `lineTotal` in dollars |
 
 ```json
