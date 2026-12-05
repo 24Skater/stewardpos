@@ -102,7 +102,7 @@ function dollarsToCents(dollars: number): number {
  */
 export function offlineSaleRefusal(request: CreateOrderRequest, giftCardCapCents = 0): string | null {
   const methods = [request.paymentMethod.toLowerCase(), ...(request.payments ?? []).map((p) => p.method)];
-  if (methods.includes('card')) return 'Card payments need a connection. Take cash or Zelle, or wait until you are back online.';
+  if (methods.includes('card')) return 'Card payments need a connection. Take cash or another payment type, or wait until you are back online.';
   if (methods.includes('store_credit') || methods.includes('membership_credit')) {
     return 'Store credit and membership credit need a live balance, so they cannot be used offline.';
   }

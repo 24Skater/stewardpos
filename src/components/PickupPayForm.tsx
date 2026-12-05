@@ -5,13 +5,13 @@ import { Label } from '@/components/ui/label';
 import { pickupApi, type Order, type PickupPayment } from '@/lib/api';
 import { ApiClientError } from '@/lib/api-client';
 import { getErrorMessage } from '@/lib/errors';
+import TenderTypePicker, { customTenderFields, tenderReferenceError, useEnabledTenderTypes } from '@/components/TenderTypePicker';
 
 const CARD_POLL_MS = 2000;
 const CARD_POLL_LIMIT = 45;
 
 const METHODS: Array<{ value: PickupPayment['method']; label: string }> = [
   { value: 'cash', label: 'Cash' },
-  { value: 'zelle', label: 'Zelle' },
   { value: 'store_credit', label: 'Store credit' },
   { value: 'gift_card', label: 'Gift card' },
   { value: 'other', label: 'Other' },
@@ -34,7 +34,10 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
   const [tendered, setTendered] = useState(order.total.toFixed(2));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const needsReference = method !== 'cash' && method !== 'card';
+  const tenderTypes = useEnabledTenderTypes();
+  const [typeId, setTypeId] = useState<string | null>(null);
+  const type = tenderTypes.find((t) => t.id === typeId);
+  const needsReference = !type && method !== 'cash' && method !== 'card';
   const methods = cardAvailable ? [{ value: 'card' as const, label: 'Card' }, ...METHODS] : METHODS;
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
@@ -68,7 +71,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cash = Number(tendered);
-    if (method === 'card') {
+    if (!type && method === 'card') {
       setBusy(true);
       setError(null);
       try {
@@ -81,7 +84,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
       }
       return;
     }
-    if (method === 'cash' && (!Number.isFinite(cash) || cash < order.total)) {
+    if (!type && method === 'cash' && (!Number.isFinite(cash) || cash < order.total)) {
       setError('Cash handed over must cover the total');
       return;
     }
@@ -89,12 +92,19 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
       setError('Enter the code or confirmation for this tender');
       return;
     }
+    const referenceError = tenderReferenceError(type, reference);
+    if (referenceError) {
+      setError(referenceError);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       const paid = await pickupApi.pay(order.id, {
-        payments: [{ method, amount: order.total, ...(needsReference ? { reference: reference.trim() } : {}) }],
-        ...(method === 'cash' ? { cashTendered: cash } : {}),
+        payments: [type
+          ? { ...customTenderFields(type, reference), amount: order.total }
+          : { method, amount: order.total, ...(needsReference ? { reference: reference.trim() } : {}) }],
+        ...(!type && method === 'cash' ? { cashTendered: cash } : {}),
       });
       onPaid(paid);
     } catch (err: unknown) {
@@ -113,9 +123,13 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
           <select
             id={`pickup-method-${order.id}`}
             className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-            value={method}
-            onChange={(e) => setMethod(e.target.value as PickupPayment['method'])}
+            value={type ? '' : method}
+            onChange={(e) => {
+              setMethod(e.target.value as PickupPayment['method']);
+              setTypeId(null);
+            }}
           >
+            {type && <option value="" disabled>{type.name}</option>}
             {methods.map((m) => (
               <option key={m.value} value={m.value}>
                 {m.label}
@@ -123,7 +137,7 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
             ))}
           </select>
         </div>
-        {method === 'card' ? (
+        {type ? null : method === 'card' ? (
           <p className="self-end text-sm text-muted-foreground">The customer pays on the card reader.</p>
         ) : method === 'cash' ? (
           <div>
@@ -132,18 +146,19 @@ export default function PickupPayForm({ order, onPaid, cardAvailable = false }: 
           </div>
         ) : (
           <div>
-            <Label htmlFor={`pickup-ref-${order.id}`}>{method === 'zelle' || method === 'other' ? 'Confirmation' : 'Code'}</Label>
+            <Label htmlFor={`pickup-ref-${order.id}`}>{method === 'other' ? 'Confirmation' : 'Code'}</Label>
             <Input id={`pickup-ref-${order.id}`} value={reference} onChange={(e) => setReference(e.target.value)} maxLength={128} />
           </div>
         )}
       </div>
+      <TenderTypePicker idPrefix={`pickup-${order.id}`} types={tenderTypes} selectedId={typeId} onSelect={setTypeId} reference={reference} onReferenceChange={setReference} />
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
       <Button type="submit" disabled={busy}>
-        {method === 'card' ? (busy ? 'Waiting for the reader' : 'Charge card') : 'Take payment'}
+        {!type && method === 'card' ? (busy ? 'Waiting for the reader' : 'Charge card') : 'Take payment'}
       </Button>
     </form>
   );

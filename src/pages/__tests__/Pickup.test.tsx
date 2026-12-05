@@ -1,14 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 /** The counter pickup screen: lookup (shared codes list every match), status steps, tender for unpaid orders. */
 
 const pickupApi = { list: vi.fn(), move: vi.fn(), pay: vi.fn(), cardCharge: vi.fn(), cardTerminal: vi.fn() };
+const adminApi = { settings: { get: vi.fn() } };
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
-  return { ...actual, pickupApi };
+  return { ...actual, pickupApi, adminApi };
 });
+
+const ZELLE = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #' };
+const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 1, referenceMode: 'required', referenceLabel: 'Check #' };
 
 const { default: Pickup } = await import('../Pickup');
 
@@ -26,15 +31,19 @@ const order = (id: string, extra: Record<string, unknown> = {}) => ({
 
 function renderPage() {
   render(
-    <MemoryRouter>
-      <Pickup />
-    </MemoryRouter>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <Pickup />
+      </MemoryRouter>
+    </QueryClientProvider>
   );
 }
 
 beforeEach(() => {
   Object.values(pickupApi).forEach((fn) => fn.mockReset());
   pickupApi.cardTerminal.mockResolvedValue({ available: false });
+  adminApi.settings.get.mockReset();
+  adminApi.settings.get.mockResolvedValue({ tenderTypes: [] });
 });
 
 describe('Pickup', () => {
@@ -112,13 +121,57 @@ describe('Pickup', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Take payment' })[1]);
     expect(await screen.findByRole('alert')).toHaveTextContent('Cash handed over must cover the total');
 
-    fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'zelle' } });
+    fireEvent.change(screen.getByLabelText('Method'), { target: { value: 'other' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Take payment' })[1]);
     expect(await screen.findByText('Enter the code or confirmation for this tender')).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('Confirmation'), { target: { value: 'z-9' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Take payment' })[1]);
-    await waitFor(() => expect(pickupApi.pay).toHaveBeenCalledWith('o1', { payments: [{ method: 'zelle', amount: 11, reference: 'z-9' }] }));
+    await waitFor(() => expect(pickupApi.pay).toHaveBeenCalledWith('o1', { payments: [{ method: 'other', amount: 11, reference: 'z-9' }] }));
+  });
+
+  describe('the shops own payment types', () => {
+    const open = async () => {
+      pickupApi.list.mockResolvedValue([order('o1', { paid: false })]);
+      pickupApi.pay.mockResolvedValue(order('o1'));
+      adminApi.settings.get.mockResolvedValue({ tenderTypes: [ZELLE, CHECK] });
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Take payment' }));
+      return screen.findByTestId('pay-custom-t-zelle');
+    };
+    const submit = () => fireEvent.click(screen.getAllByRole('button', { name: 'Take payment' })[1]);
+
+    it('has no separate Zelle method, only the Zelle payment type', async () => {
+      await open();
+      expect(screen.queryByRole('option', { name: 'Zelle' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('pay-custom-t-zelle')).toHaveTextContent('Zelle');
+    });
+
+    it('sends the type with its trimmed reference, and no cash handed over', async () => {
+      fireEvent.click(await open());
+      fireEvent.change(screen.getByLabelText('Confirmation # (optional)'), { target: { value: ' z-9 ' } });
+      expect(screen.queryByLabelText('Cash handed over')).not.toBeInTheDocument();
+      submit();
+      await waitFor(() => expect(pickupApi.pay).toHaveBeenCalledWith('o1', { payments: [{ method: 'custom', tenderTypeId: 't-zelle', reference: 'z-9', amount: 11 }] }));
+    });
+
+    it('sends an optional reference left blank as none', async () => {
+      fireEvent.click(await open());
+      submit();
+      await waitFor(() => expect(pickupApi.pay).toHaveBeenCalledWith('o1', { payments: [{ method: 'custom', tenderTypeId: 't-zelle', amount: 11 }] }));
+    });
+
+    it('holds a required reference back until it is typed, and goes back to the method list when tapped again', async () => {
+      await open();
+      fireEvent.click(screen.getByTestId('pay-custom-t-check'));
+      submit();
+      expect(await screen.findByText('Enter Check # for Check')).toBeInTheDocument();
+      expect(pickupApi.pay).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId('pay-custom-t-check'));
+      expect(screen.getByLabelText('Cash handed over')).toBeInTheDocument();
+      expect(screen.getByLabelText('Method')).toHaveValue('cash');
+    });
   });
 
   it('shows the server message when payment is refused', async () => {

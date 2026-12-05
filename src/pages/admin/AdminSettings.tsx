@@ -16,7 +16,7 @@ import type {
   Settings,
   TerminalCredentials,
 } from '@/lib/api';
-import { Save, Store, Shield, Database, RefreshCw, CreditCard, Banknote, Smartphone } from 'lucide-react';
+import { Save, Store, Shield, Database, RefreshCw, CreditCard, Banknote } from 'lucide-react';
 import AdminLayout from '@/components/AdminLayout';
 import BrandingSettings from '@/components/settings/BrandingSettings';
 import EmailSettings from '@/components/settings/EmailSettings';
@@ -126,7 +126,6 @@ export default function AdminSettings() {
       demoMode: false,
       paymentMethods: {
         cash: { enabled: true },
-        zelle: { enabled: false, destination: '' },
         card: { enabled: false, provider: 'square' },
       },
     },
@@ -169,7 +168,6 @@ export default function AdminSettings() {
             demoMode: response.config?.demoMode || false,
             paymentMethods: {
               cash: { enabled: true },
-              zelle: { enabled: false, destination: '' },
               card: { enabled: false, provider: 'square' },
               ...response.config?.paymentMethods,
             },
@@ -487,65 +485,6 @@ export default function AdminSettings() {
                       })
                     }
                   />
-                </div>
-
-                {/* Zelle */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <Smartphone className="w-5 h-5 text-muted-foreground" />
-                      <div>
-                        <Label>Zelle</Label>
-                        <p className="text-sm text-muted-foreground">Accept Zelle digital payments</p>
-                      </div>
-                    </div>
-                    <Switch
-                      data-testid="zelle-toggle"
-                      checked={settings.config?.paymentMethods?.zelle?.enabled}
-                      onCheckedChange={(checked) =>
-                        setSettings({
-                          ...settings,
-                          config: {
-                            ...settings.config,
-                            paymentMethods: {
-                              ...settings.config?.paymentMethods,
-                              zelle: {
-                                ...settings.config?.paymentMethods?.zelle,
-                                enabled: checked,
-                              },
-                            },
-                          },
-                        })
-                      }
-                    />
-                  </div>
-                  {settings.config?.paymentMethods?.zelle?.enabled && (
-                    <div className="ml-8 space-y-2">
-                      <Label htmlFor="zelleDestination">Zelle Phone / Email</Label>
-                      <Input
-                        id="zelleDestination"
-                        data-testid="zelle-destination"
-                        placeholder="(555) 123-4567 or payments@store.com"
-                        value={settings.config?.paymentMethods?.zelle?.destination || ''}
-                        onChange={(e) =>
-                          setSettings({
-                            ...settings,
-                            config: {
-                              ...settings.config,
-                              paymentMethods: {
-                                ...settings.config?.paymentMethods,
-                                zelle: {
-                                  ...settings.config?.paymentMethods?.zelle,
-                                  destination: e.target.value,
-                                },
-                              },
-                            },
-                          })
-                        }
-                      />
-                      <p className="text-xs text-muted-foreground">Shown to cashier at checkout so they can display it to the customer</p>
-                    </div>
-                  )}
                 </div>
 
                 {/* Credit / Debit Card */}

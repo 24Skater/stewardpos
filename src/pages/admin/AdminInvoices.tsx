@@ -12,6 +12,7 @@ import { useInvoice, useInvoiceList, useVoidInvoice } from '@/hooks/queries';
 import { queryKeys } from '@/hooks/queries/keys';
 import { getErrorMessage } from '@/lib/errors';
 import type { InvoiceStatus } from '@/lib/api';
+import { invoicePaymentLabel } from '@/lib/paymentLabel';
 
 const PAGE_SIZE = 25;
 const STATUSES: InvoiceStatus[] = ['draft', 'sent', 'partly_paid', 'paid', 'overdue', 'void'];
@@ -88,7 +89,7 @@ function InvoiceDetailDialog({ id, onClose }: { id: string; onClose: () => void 
                   {invoice.payments.map((p) => (
                     <li key={p.id} className="flex justify-between">
                       <span className="capitalize">
-                        {p.method}
+                        {invoicePaymentLabel(p)}
                         {p.reference ? ` (${p.reference})` : ''}, {new Date(p.createdAt).toLocaleDateString()}
                       </span>
                       <span>{money(p.amount)}</span>

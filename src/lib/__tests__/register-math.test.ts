@@ -173,8 +173,7 @@ describe('buildPayments', () => {
   it.each([
     ['Card', 'card'],
     ['card', 'card'],
-    ['Zelle', 'zelle'],
-    ['ZELLE', 'zelle'],
+    ['Zelle', 'cash'],
     ['Cash', 'cash'],
     ['Anything else', 'cash'],
   ])('maps the %s button to the %s tender', (label, method) => {
