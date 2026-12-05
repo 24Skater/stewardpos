@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import AdminLayout from '@/components/AdminLayout';
 import { accountingApi } from '@/lib/api';
-import { useStoreTimezone } from '@/hooks/queries';
+import { useSettings, useStoreTimezone } from '@/hooks/queries';
 import { shiftDay, toDateInput } from '@/lib/report-range';
 import type { AccountMapping, JournalFormat, JournalSourceKind } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
@@ -116,6 +116,7 @@ function AddMapping({ onError, initial }: { onError: (message: string) => void; 
 
 export default function AdminAccounting() {
   // The week to the store's today (the zone the journal is cut in), until the user picks days.
+  const { isLoading: settingsLoading } = useSettings();
   const timeZone = useStoreTimezone();
   const storeToday = toDateInput(Date.now(), timeZone);
   const [pickedFrom, setFrom] = useState('');
@@ -183,7 +184,7 @@ export default function AdminAccounting() {
                 <input id="journal-campaigns" type="checkbox" checked={byCampaign} onChange={(e) => setByCampaign(e.target.checked)} />
                 <Label htmlFor="journal-campaigns">Split by campaign (adds a Campaign column, QuickBooks class or Xero tracking)</Label>
               </div>
-              <Button onClick={() => download.mutate()} disabled={!from || !to || download.isPending}>
+              <Button onClick={() => download.mutate()} disabled={settingsLoading || !from || !to || download.isPending}>
                 <Download className="mr-2 h-4 w-4" /> Download
               </Button>
             </div>

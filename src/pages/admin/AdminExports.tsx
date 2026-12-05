@@ -160,11 +160,14 @@ function ExportButtons({
 reportType,
 formats,
 loading,
+waiting = false,
 onExport,
 }: {
 reportType: string;
 formats: ('pdf' | 'excel' | 'csv')[];
 loading: string | null;
+/** Settings (the store zone) have not loaded yet, so nothing may be exported. */
+waiting?: boolean;
 onExport: (reportType: string, format: 'pdf' | 'excel' | 'csv') => void;
 }) {
   const describes = (format: string) => `Export ${reportType.replace(/-/g, ' ')} as ${format}`;
@@ -176,7 +179,7 @@ onExport: (reportType: string, format: 'pdf' | 'excel' | 'csv') => void;
         size="sm" 
         variant="outline"
         onClick={() => onExport(reportType, 'pdf')}
-        disabled={loading === reportType}
+        disabled={waiting || loading === reportType}
         aria-label={describes('PDF')}
       >
         <FileText className="w-4 h-4 mr-2" />
@@ -188,7 +191,7 @@ onExport: (reportType: string, format: 'pdf' | 'excel' | 'csv') => void;
         size="sm"
         variant="outline" 
         onClick={() => onExport(reportType, 'excel')}
-        disabled={loading === reportType}
+        disabled={waiting || loading === reportType}
         aria-label={describes('Excel')}
       >
         <FileSpreadsheet className="w-4 h-4 mr-2" />
@@ -200,7 +203,7 @@ onExport: (reportType: string, format: 'pdf' | 'excel' | 'csv') => void;
         size="sm"
         variant="outline" 
         onClick={() => onExport(reportType, 'csv')}
-        disabled={loading === reportType}
+        disabled={waiting || loading === reportType}
         aria-label={describes('CSV')}
       >
         <TableIcon className="w-4 h-4 mr-2" />
@@ -214,7 +217,7 @@ onExport: (reportType: string, format: 'pdf' | 'excel' | 'csv') => void;
 export default function AdminExports() {
   // Store identity for the PDF header: an exported report that does not say
   // which shop it came from is not much use once it leaves the building.
-  const { data: settings } = useSettings();
+  const { data: settings, isLoading: settingsLoading } = useSettings();
   // Every day on this screen, and in the files it writes, is a day in the store's time zone.
   const timeZone = useStoreTimezone();
   const [startDate, setStartDate] = useState('');
@@ -652,6 +655,9 @@ export default function AdminExports() {
               Date Range Filter
             </CardTitle>
             <CardDescription>Filter reports by date range (applies to all sales reports)</CardDescription>
+            {settingsLoading && (
+              <p role="status" className="text-sm text-muted-foreground">Loading store settings...</p>
+            )}
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -734,7 +740,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-summary" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-summary" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -747,7 +753,7 @@ export default function AdminExports() {
                   <CardDescription>Revenue and order trends by month</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-mom" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-mom" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -760,7 +766,7 @@ export default function AdminExports() {
                   <CardDescription>Revenue and order trends by week</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-wow" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-wow" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -773,7 +779,7 @@ export default function AdminExports() {
                   <CardDescription>Revenue breakdown by customer</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-customer" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-customer" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -786,7 +792,7 @@ export default function AdminExports() {
                   <CardDescription>Top selling products with revenue</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-item" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-item" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -802,7 +808,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-register" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-register" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -815,7 +821,7 @@ export default function AdminExports() {
                   <CardDescription>Per-cashier transactions, net and average ticket</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="sales-cashier" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="sales-cashier" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -831,7 +837,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="trending" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="trending" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
             </div>
@@ -853,7 +859,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="drawer-variance" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="drawer-variance" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -869,7 +875,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="no-sale-counts" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="no-sale-counts" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
             </div>
@@ -893,7 +899,7 @@ export default function AdminExports() {
                       {returns.filter(r => r.status === 'completed').length} completed
                     </Badge>
                   </div>
-                  <ExportButtons reportType="returns-all" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="returns-all" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -906,7 +912,7 @@ export default function AdminExports() {
                   <CardDescription>Which customers have the most returns</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="returns-customer" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="returns-customer" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -919,7 +925,7 @@ export default function AdminExports() {
                   <CardDescription>Return volume and refund amounts by month</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="returns-monthly" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="returns-monthly" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -932,7 +938,7 @@ export default function AdminExports() {
                   <CardDescription>Analysis of why products are being returned</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="returns-reason" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="returns-reason" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
             </div>
@@ -953,7 +959,7 @@ export default function AdminExports() {
                   <div className="flex items-center gap-2 mb-3">
                     <Badge variant="outline">{customers.length} customers</Badge>
                   </div>
-                  <ExportButtons reportType="customer-list" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="customer-list" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -981,7 +987,7 @@ export default function AdminExports() {
                       </SelectContent>
                     </Select>
                   </div>
-                  <ExportButtons reportType="customer-history" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="customer-history" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -997,7 +1003,7 @@ export default function AdminExports() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="customer-history-all" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="customer-history-all" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
             </div>
@@ -1019,7 +1025,7 @@ export default function AdminExports() {
                     <Badge variant="outline">{services.length} services</Badge>
                     <Badge variant="outline">{services.filter(s => s.isActive).length} active</Badge>
                   </div>
-                  <ExportButtons reportType="services-type" formats={['pdf', 'excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="services-type" formats={['pdf', 'excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
 
@@ -1032,7 +1038,7 @@ export default function AdminExports() {
                   <CardDescription>Category breakdown with revenue from completed quotes</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <ExportButtons reportType="services-category" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                  <ExportButtons reportType="services-category" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
                 </CardContent>
               </Card>
             </div>
@@ -1055,7 +1061,7 @@ export default function AdminExports() {
                     {products.reduce((sum, p) => sum + (p.variants?.length || 0), 0)} variants
                   </Badge>
                 </div>
-                <ExportButtons reportType="inventory" formats={['excel', 'csv']} loading={loading} onExport={handleExport} />
+                <ExportButtons reportType="inventory" formats={['excel', 'csv']} loading={loading} waiting={settingsLoading} onExport={handleExport} />
               </CardContent>
             </Card>
           </TabsContent>

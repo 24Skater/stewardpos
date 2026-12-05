@@ -199,6 +199,29 @@ async function exportAs(label: string) {
 
 const rows = (text: string) => text.split('\n');
 
+describe('AdminExports before settings load', () => {
+  it('disables every export button and says why, then enables them once the store zone is known', async () => {
+    let release: (value: unknown) => void = () => {};
+    api.settings.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AdminExports />
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByText('Loading store settings...')).toBeInTheDocument();
+    const buttons = screen.getAllByRole('button', { name: /^Export / });
+    expect(buttons.length).toBeGreaterThan(20);
+    expect(buttons.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+
+    release({ storeName: 'Corner Store', timezone: 'America/New_York' });
+
+    await waitFor(() => expect(screen.queryByText('Loading store settings...')).not.toBeInTheDocument());
+    expect(screen.getAllByRole('button', { name: /^Export / }).some((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+  }, TIMEOUT);
+});
+
 describe('AdminExports date window', () => {
   it('cuts sales reports to the chosen days', async () => {
     await renderLoaded();
