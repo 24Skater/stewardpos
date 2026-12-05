@@ -8,7 +8,7 @@ export class StripeRecurring implements RecurringPort {
   private readonly stripe: Stripe;
 
   constructor(secretKey: string, private readonly currency = 'usd') {
-    this.stripe = new Stripe(secretKey, { apiVersion: '2026-06-24.dahlia' });
+    this.stripe = new Stripe(secretKey, { apiVersion: '2026-08-26.dahlia' });
   }
 
   async createCustomer(input: { name: string; email: string | null; subscriptionId: string }): Promise<string> {

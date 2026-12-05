@@ -67,7 +67,7 @@ export class StripeTerminalAdapter implements TerminalPort {
   private readerId: string;
 
   constructor(config: StripeConfig) {
-    this.stripe = new Stripe(config.secretKey, { apiVersion: '2026-06-24.dahlia' });
+    this.stripe = new Stripe(config.secretKey, { apiVersion: '2026-08-26.dahlia' });
     this.readerId = config.readerId;
   }
 
