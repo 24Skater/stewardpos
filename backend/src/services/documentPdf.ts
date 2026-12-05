@@ -3,6 +3,7 @@ import db from './database';
 import { storage } from '../storage';
 import { toCents } from './pricing';
 import logger from '../utils/logger';
+import { dateInZone } from './invoices';
 import type { InvoiceDetail } from '../adapters/db/invoices';
 import type { PurchaseOrderDetail, Vendor } from '../adapters/db/purchaseOrders';
 
@@ -111,10 +112,11 @@ export async function loadBranding(): Promise<PdfBranding> {
 
 // ----- builders -----
 
-const dateOnly = (ms: number | string | null | undefined): string => {
+/** A stored instant as the store's calendar day (UTC when no zone is given). */
+const dateOnly = (ms: number | string | null | undefined, timeZone?: string): string => {
   if (ms === null || ms === undefined || ms === '') return '';
   const date = new Date(ms);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString().slice(0, 10);
+  return Number.isNaN(date.getTime()) ? '' : dateInZone(date.getTime(), timeZone);
 };
 
 interface CustomerLike {
@@ -136,7 +138,7 @@ export function customerParty(customer: CustomerLike | null, fallbackName: strin
 
 const taxLinesOf = (taxCents: number): PdfDocumentData['taxLines'] => (taxCents > 0 ? [{ label: 'Tax', cents: taxCents }] : []);
 
-export function invoicePdfData(invoice: InvoiceDetail, customer: CustomerLike | null): PdfDocumentData {
+export function invoicePdfData(invoice: InvoiceDetail, customer: CustomerLike | null, timeZone?: string): PdfDocumentData {
   return {
     kind: 'invoice',
     number: invoice.displayNumber,
@@ -155,7 +157,7 @@ export function invoicePdfData(invoice: InvoiceDetail, customer: CustomerLike | 
     taxLines: taxLinesOf(invoice.taxCents),
     totalCents: invoice.totalCents,
     payments: invoice.payments.map((p) => ({
-      label: `${dateOnly(p.createdAt)} ${p.method === 'custom' ? (p.tenderName ?? 'Payment') : p.method === 'zelle' ? 'Zelle' : p.method}${p.reference ? ` (${p.reference})` : ''}`.trim(),
+      label: `${dateOnly(p.createdAt, timeZone)} ${p.method === 'custom' ? (p.tenderName ?? 'Payment') : p.method === 'zelle' ? 'Zelle' : p.method}${p.reference ? ` (${p.reference})` : ''}`.trim(),
       cents: p.amountCents,
     })),
     balanceDueCents: invoice.balanceCents,
@@ -179,9 +181,9 @@ export interface QuoteDocument {
   items: Array<{ description: string; quantity: number; unitPrice: number; lineTotal: number }>;
 }
 
-export function quotePdfData(quote: QuoteDocument, customer: CustomerLike | null): PdfDocumentData {
-  const dates = [{ label: 'Issued', value: dateOnly(quote.createdAt) }];
-  if (quote.expiresAt) dates.push({ label: 'Valid until', value: dateOnly(quote.expiresAt) });
+export function quotePdfData(quote: QuoteDocument, customer: CustomerLike | null, timeZone?: string): PdfDocumentData {
+  const dates = [{ label: 'Issued', value: dateOnly(quote.createdAt, timeZone) }];
+  if (quote.expiresAt) dates.push({ label: 'Valid until', value: dateOnly(quote.expiresAt, timeZone) });
   return {
     kind: 'quote',
     number: quoteNumber(String(quote.id)),
@@ -201,8 +203,8 @@ export function quotePdfData(quote: QuoteDocument, customer: CustomerLike | null
 }
 
 /** A purchase order: lines at their ordered cost, no tax; the vendor is the "Supplier". */
-export function purchaseOrderPdfData(po: PurchaseOrderDetail, vendor: Vendor | null): PdfDocumentData {
-  const dates = [{ label: 'Ordered', value: dateOnly(po.createdAt) }];
+export function purchaseOrderPdfData(po: PurchaseOrderDetail, vendor: Vendor | null, timeZone?: string): PdfDocumentData {
+  const dates = [{ label: 'Ordered', value: dateOnly(po.createdAt, timeZone) }];
   if (po.expectedAt) dates.push({ label: 'Expected', value: po.expectedAt });
   return {
     kind: 'purchase_order',

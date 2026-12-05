@@ -236,14 +236,44 @@ describe('getSalesTotals', () => {
   });
 });
 
+/** Run `fn` with the store's time zone set, then put the previous one back. */
+async function withTimezone<T>(timezone: string, fn: () => Promise<T>): Promise<T> {
+  const before = ((await h.adapter.getSettings()) as { timezone?: string } | null)?.timezone ?? 'UTC';
+  await h.adapter.updateSettings({ timezone });
+  try {
+    return await fn();
+  } finally {
+    await h.adapter.updateSettings({ timezone: before });
+  }
+}
+
 describe('getSalesByDay', () => {
   it('groups by calendar day, in order', async () => {
-    const days = await h.adapter.getSalesByDay(RANGE);
+    const days = await withTimezone('UTC', () => h.adapter.getSalesByDay(RANGE));
 
     expect(days).toEqual([
       { date: '2001-01-10', orderCount: 2, gross: 30, net: 29.44 },
       { date: '2001-01-11', orderCount: 1, gross: 10, net: 10.8 },
     ]);
+  });
+
+  it('counts a 22:00 Los Angeles sale on that local day in a non-UTC store', async () => {
+    // 2001-01-12T06:00Z is 22:00 on the 11th in Los Angeles; the same sale is the 12th in UTC.
+    const lateId = await sale({ quantity: 1, unitPrice: 5, at: '2001-01-12T06:00:00.000Z' });
+    try {
+      const la = await withTimezone('America/Los_Angeles', () => h.adapter.getSalesByDay(RANGE));
+      const utc = await withTimezone('UTC', () => h.adapter.getSalesByDay(RANGE));
+
+      // Both day-one sales and the day-two sale fall on the same date in either zone (02:00 local).
+      expect(la.map((d) => [d.date, d.orderCount])).toEqual([['2001-01-10', 2], ['2001-01-11', 2]]);
+      expect(utc.map((d) => [d.date, d.orderCount])).toEqual([['2001-01-10', 2], ['2001-01-11', 1], ['2001-01-12', 1]]);
+      expect(la.reduce((n, d) => n + d.orderCount, 0)).toBe(utc.reduce((n, d) => n + d.orderCount, 0));
+    } finally {
+      await h.query('DELETE FROM payments WHERE order_id = $1', [lateId]);
+      await h.query('DELETE FROM order_items WHERE order_id = $1', [lateId]);
+      await h.query('DELETE FROM orders WHERE id = $1', [lateId]);
+      orderIds.splice(orderIds.indexOf(lateId), 1);
+    }
   });
 
   it('adds up to the same net as the summary', async () => {

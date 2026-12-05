@@ -35,11 +35,10 @@ export interface PortfolioCard {
 /** The current org's figures, from the same service and adapter calls its own dashboard and reports use. */
 async function readFigures(): Promise<PortfolioFigures> {
   const adapter = db.getAdapter();
-  // UTC day, as the dashboard's "today" tile asks for it.
-  const today = new Date().toISOString().slice(0, 10);
+  const today = await storeToday();
   const [sales, aging, members] = await Promise.all([
-    getSalesSummary(parseRange({ from: today, to: today })),
-    storeToday().then((asOf) => adapter.getArAging(asOf)),
+    getSalesSummary(await parseRange({ from: today, to: today })),
+    adapter.getArAging(today),
     adapter.listSubscriptions({ status: 'active' }),
   ]);
   return {

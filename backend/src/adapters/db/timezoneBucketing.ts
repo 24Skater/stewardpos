@@ -1,4 +1,4 @@
-import type { RegisterHourly } from './reports.types';
+import type { RegisterHourly, SalesByDay } from './reports.types';
 
 /**
  * Buckets a register's orders into the hour of day they fell in, **local to a
@@ -57,6 +57,47 @@ export function bucketOrdersByLocalHour(
     .map(([hour, bucket]) => ({
       hour,
       orderCount: bucket.orderCount,
+      net: bucket.netCents / 100,
+    }));
+}
+
+/**
+ * Buckets orders into the calendar day they fell on in the store's IANA zone (`YYYY-MM-DD`).
+ *
+ * Done here for the same reason as the hourly report: SQLite has no zone database, so both adapters
+ * fetch raw `(createdAt, grossCents, netCents)` rows and share this one function, and a sale at
+ * 22:00 in Los Angeles counts on its own local day in either database. A missing or unknown zone is UTC,
+ * as `dateInZone` treats it, so reports and the books agree.
+ */
+export function bucketOrdersByLocalDay(
+  orders: { createdAt: number; grossCents: number; netCents: number }[],
+  timezone?: string
+): SalesByDay[] {
+  const formatter = (zone: string) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  let dayOf: Intl.DateTimeFormat;
+  try {
+    dayOf = formatter(timezone || 'UTC');
+  } catch {
+    dayOf = formatter('UTC');
+  }
+
+  const byDay = new Map<string, { orderCount: number; grossCents: number; netCents: number }>();
+  for (const order of orders) {
+    const day = dayOf.format(new Date(order.createdAt));
+    const bucket = byDay.get(day) ?? { orderCount: 0, grossCents: 0, netCents: 0 };
+    bucket.orderCount += 1;
+    bucket.grossCents += order.grossCents;
+    bucket.netCents += order.netCents;
+    byDay.set(day, bucket);
+  }
+
+  return Array.from(byDay.entries())
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([date, bucket]) => ({
+      date,
+      orderCount: bucket.orderCount,
+      gross: bucket.grossCents / 100,
       net: bucket.netCents / 100,
     }));
 }

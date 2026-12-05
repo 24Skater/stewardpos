@@ -2,7 +2,7 @@ import { ValidationError } from '../utils/errors';
 import { toCents, toDollars } from './pricing';
 import db from './database';
 import { liabilityToDollars } from './giftCards';
-import { storeToday } from './invoices';
+import { dayRangeMs, storeTimezone, storeToday } from './invoices';
 import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
   DrawerVarianceByRegister,
@@ -50,22 +50,22 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * Turn one `?from=`/`?to=` value into an instant.
  *
- * Accepts a plain `YYYY-MM-DD` — what a date picker sends — or epoch
+ * Accepts a plain `YYYY-MM-DD` - what a date picker sends - or epoch
  * milliseconds, which is what the API hands out for every other timestamp and
  * therefore what a script written against it will have.
  *
- * A date-only value is read as **UTC**, and `to` is stretched to the last
- * millisecond of that day so that `from=2026-08-01&to=2026-08-01` is a day's
- * trading rather than a single instant with nothing in it. UTC because that is
- * how both adapters bucket days; see the note in `SQLiteAdapter`.
+ * A date-only value is a calendar day in the store's time zone (the same zone the books use):
+ * `from` is that day's local midnight and `to` its last millisecond, so
+ * `from=2026-08-01&to=2026-08-01` is a day's trading, and a 22:00 sale counts on its own local day.
  */
-function parseBound(value: string, label: string, endOfDay: boolean): number {
+function parseBound(value: string, label: string, endOfDay: boolean, timeZone?: string): number {
   if (DATE_ONLY.test(value)) {
-    const midnight = Date.parse(`${value}T00:00:00.000Z`);
-    if (Number.isNaN(midnight)) {
+    const utcMidnight = Date.parse(`${value}T00:00:00.000Z`);
+    if (Number.isNaN(utcMidnight) || new Date(utcMidnight).toISOString().slice(0, 10) !== value) {
       throw new ValidationError(`"${label}" is not a valid date`);
     }
-    return endOfDay ? midnight + MS_PER_DAY - 1 : midnight;
+    const { from, to } = dayRangeMs(value, value, timeZone);
+    return endOfDay ? to : from;
   }
 
   const epoch = Number(value);
@@ -75,6 +75,15 @@ function parseBound(value: string, label: string, endOfDay: boolean): number {
   return Math.trunc(epoch);
 }
 
+/** One optional `from`/`to` query value as an instant; every screen that filters by day goes through this. */
+export async function parseInstantParam(
+  value: string | undefined,
+  label: string,
+  endOfDay: boolean
+): Promise<number | undefined> {
+  return value === undefined || value === '' ? undefined : parseBound(value, label, endOfDay, await storeTimezone());
+}
+
 /**
  * The range a request is asking about.
  *
@@ -82,15 +91,16 @@ function parseBound(value: string, label: string, endOfDay: boolean): number {
  * unparameterised call returns something meaningful rather than everything ever
  * sold.
  */
-export function parseRange(
+export async function parseRange(
   query: { from?: string; to?: string },
   now: number = Date.now()
-): ReportRange {
-  const to = query.to === undefined ? now : parseBound(query.to, 'to', true);
+): Promise<ReportRange> {
+  const timeZone = await storeTimezone();
+  const to = query.to === undefined ? now : parseBound(query.to, 'to', true, timeZone);
   const from =
     query.from === undefined
       ? to - DEFAULT_RANGE_DAYS * MS_PER_DAY
-      : parseBound(query.from, 'from', false);
+      : parseBound(query.from, 'from', false, timeZone);
 
   if (from > to) {
     throw new ValidationError('The start of the range must not be after its end');

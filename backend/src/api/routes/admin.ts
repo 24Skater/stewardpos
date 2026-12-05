@@ -1,3 +1,4 @@
+import { parseInstantParam } from '../../services/reports';
 import { tipConfigSchema } from '../../services/tips';
 import { currentOrgId } from '../../services/orgContext';
 import { openPriceConfigSchema } from '../../services/openPrice';
@@ -1160,9 +1161,9 @@ const auditQuerySchema = z.object({
   userId: z.string().min(1).optional(),
   entity: z.string().min(1).optional(),
   action: z.string().min(1).optional(),
-  /** Epoch milliseconds, both ends inclusive. */
-  from: z.coerce.number().int().optional(),
-  to: z.coerce.number().int().optional(),
+  /** A `YYYY-MM-DD` store day or epoch milliseconds, both ends inclusive. */
+  from: z.string().optional(),
+  to: z.string().optional(),
 });
 
 /**
@@ -1175,7 +1176,12 @@ const auditQuerySchema = z.object({
  */
 router.get('/audit', requirePermission('settings', 'read'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const query = auditQuerySchema.parse(req.query);
+    const parsed = auditQuerySchema.parse(req.query);
+    const query = {
+      ...parsed,
+      from: await parseInstantParam(parsed.from, 'from', false),
+      to: await parseInstantParam(parsed.to, 'to', true),
+    };
 
     if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
       throw new ValidationError('The start of the range must not be after its end');

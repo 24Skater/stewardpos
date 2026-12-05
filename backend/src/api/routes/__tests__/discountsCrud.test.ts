@@ -39,6 +39,7 @@ const createAuditLog = vi.fn();
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
+      getSettings: async () => null,
       getUserByEmail,
       getAllDiscountTypes,
       getDiscountTypesForPOS,

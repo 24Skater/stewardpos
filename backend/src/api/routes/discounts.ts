@@ -1,3 +1,4 @@
+import { parseInstantParam } from '../../services/reports';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authenticate, AuthRequest } from '../middleware/auth';
@@ -549,8 +550,8 @@ router.get('/usage', requirePermission('discounts', 'read'), async (req: AuthReq
     const usage = await adapter.getDiscountUsage({
       orderId: orderId as string,
       customerId: customerId as string,
-      startDate: startDate ? parseInt(startDate as string) : undefined,
-      endDate: endDate ? parseInt(endDate as string) : undefined,
+      startDate: await parseInstantParam(startDate as string | undefined, 'startDate', false),
+      endDate: await parseInstantParam(endDate as string | undefined, 'endDate', true),
     });
     res.json({ success: true, data: usage });
   } catch (error) {
@@ -588,8 +589,8 @@ router.get('/stats', requirePermission('discounts', 'read'), async (req: AuthReq
     const adapter = db.getAdapter();
     const { startDate, endDate } = req.query;
     const stats = await adapter.getDiscountStats({
-      startDate: startDate ? parseInt(startDate as string) : undefined,
-      endDate: endDate ? parseInt(endDate as string) : undefined,
+      startDate: await parseInstantParam(startDate as string | undefined, 'startDate', false),
+      endDate: await parseInstantParam(endDate as string | undefined, 'endDate', true),
     });
     res.json({ success: true, data: stats });
   } catch (error) {

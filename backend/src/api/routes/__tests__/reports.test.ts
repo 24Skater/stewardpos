@@ -30,6 +30,7 @@ const getRegisterHourly = vi.fn();
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
+      getSettings: async () => null,
       getUserByEmail,
       getSalesTotals,
       getReturnsTotals,

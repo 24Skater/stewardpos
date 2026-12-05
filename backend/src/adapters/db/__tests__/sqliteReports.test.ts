@@ -91,6 +91,34 @@ describeSqlite('register reports on SQLite', () => {
     expect(await h.adapter.getReturnsByReason(RANGE, filter)).toEqual([]);
   });
 
+  it('counts a 22:00 Los Angeles sale on its own local day, and the days add up to the range', async () => {
+    await h.adapter.updateSettings({ timezone: 'America/Los_Angeles' });
+    // 2001-01-12T06:00Z is 22:00 on the 11th in Los Angeles.
+    const late = await h.adapter.createOrder({
+      items: [{ productId: ids.product, variantId: ids.variant, nameSnapshot: 'Beans', quantity: 1, unitPrice: 2, lineTotal: 2 }],
+      subtotal: 2, discountTotal: 0, taxTotal: 0, total: 2, paymentMethod: 'Cash', registerId: MAIN_REGISTER, cashierUserId: ids.casey,
+      payments: [{ method: 'cash', amount: 2 }],
+    });
+    backdate(h.db, 'orders', String(late.id), at('2001-01-12T06:00:00.000Z'));
+
+    const days = await h.adapter.getSalesByDay(RANGE);
+    const totals = await h.adapter.getSalesTotals(RANGE);
+
+    expect(days.map((d) => [d.date, d.orderCount, d.net])).toEqual([
+      ['2001-01-10', 2, 30.3],
+      ['2001-01-11', 2, 7.05],
+      ['2001-01-12', 1, 1],
+    ]);
+    expect(days.reduce((sum, d) => sum + d.orderCount, 0)).toBe(totals.orderCount);
+    expect(days.reduce((sum, d) => sum + d.net, 0)).toBeCloseTo(totals.net, 2);
+  });
+
+  it('buckets by UTC day when the zone is unset or not a real zone', async () => {
+    await h.adapter.updateSettings({ timezone: 'Not/AZone' });
+
+    expect((await h.adapter.getSalesByDay(RANGE)).map((d) => d.date)).toEqual(['2001-01-10', '2001-01-11', '2001-01-12']);
+  });
+
   it('splits sales by cashier, with pre-sign-in sales in an Unknown bucket so the total reconciles', async () => {
     const rows = await h.adapter.getSalesByCashier(RANGE);
     const totals = await h.adapter.getSalesTotals(RANGE);
