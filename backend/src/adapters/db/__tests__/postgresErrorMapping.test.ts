@@ -56,6 +56,8 @@ const NOT_QUERIES = new Set([
   'readTimeEntries',
   // Runs on the caller's client; covered via createOrder and payPickupOrder.
   'applyPaymentsTx',
+  // Reads through the caller's client; covered via createOrder and setOrderCampaign.
+  'campaignTag',
 ]);
 
 const ID = '00000000-0000-0000-0000-000000000001';

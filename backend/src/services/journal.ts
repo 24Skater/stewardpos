@@ -31,6 +31,8 @@ export interface JournalLine {
   cents: number;
   /** The mapped account, or null while the source is unmapped. */
   accountRef: string | null;
+  /** The campaign the line's sales were tagged with; '' for none. Only present when asked for with `byCampaign`. */
+  campaign?: string;
 }
 
 export interface UnmappedSource {
@@ -111,14 +113,17 @@ function summarize(
   date: string,
   facts: readonly JournalFact[],
   mappings: readonly AccountMapping[],
-  tenderNames: TenderNames
+  tenderNames: TenderNames,
+  byCampaign: boolean
 ): DailySummary {
-  const net = new Map<string, { kind: JournalSourceKind; id: string | null; cents: number }>();
+  const net = new Map<string, { kind: JournalSourceKind; id: string | null; campaign: string; cents: number }>();
   for (const f of facts) {
     const { kind, sign } = ROUTES[f.kind];
     const id = sourceIdOf(kind, f.ref);
-    const key = `${kind}\u0000${id ?? ''}`;
-    const row = net.get(key) ?? { kind, id, cents: 0 };
+    // Every fact of one sale carries its campaign, so each campaign's lines balance on their own.
+    const campaign = byCampaign ? (f.campaign ?? '') : '';
+    const key = `${kind}\u0000${id ?? ''}\u0000${campaign}`;
+    const row = net.get(key) ?? { kind, id, campaign, cents: 0 };
     net.set(key, { ...row, cents: row.cents + sign * f.cents });
   }
 
@@ -131,8 +136,14 @@ function summarize(
       side: r.cents > 0 ? ('debit' as const) : ('credit' as const),
       cents: Math.abs(r.cents),
       accountRef: accountFor(mappings, r.kind, r.id),
+      ...(byCampaign ? { campaign: r.campaign } : {}),
     }))
-    .sort((a, b) => a.sourceKind.localeCompare(b.sourceKind) || (a.sourceId ?? '').localeCompare(b.sourceId ?? ''));
+    .sort(
+      (a, b) =>
+        a.sourceKind.localeCompare(b.sourceKind) ||
+        (a.sourceId ?? '').localeCompare(b.sourceId ?? '') ||
+        (a.campaign ?? '').localeCompare(b.campaign ?? '')
+    );
 
   const total = (side: JournalLine['side']) => lines.filter((l) => l.side === side).reduce((s, l) => s + l.cents, 0);
   const debitCents = total('debit');
@@ -153,8 +164,8 @@ function assertDate(value: string): number {
   return ms;
 }
 
-/** Local days from `from` to `to` inclusive that had any activity, each balanced. */
-export async function buildJournal(from: string, to: string): Promise<DailySummary[]> {
+/** Local days from `from` to `to` inclusive that had any activity, each balanced; `byCampaign` splits lines per campaign. */
+export async function buildJournal(from: string, to: string, byCampaign = false): Promise<DailySummary[]> {
   const fromMs = assertDate(from);
   const toMs = assertDate(to);
   if (toMs < fromMs) throw new ValidationError('The end date cannot be before the start date');
@@ -176,7 +187,7 @@ export async function buildJournal(from: string, to: string): Promise<DailySumma
     if (day < from || day > to) continue;
     byDay.set(day, [...(byDay.get(day) ?? []), fact]);
   }
-  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings, tenderNames));
+  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings, tenderNames, byCampaign));
 }
 
 /** One local day; the timezone comes from the current org's settings, never from the caller. */
@@ -210,14 +221,15 @@ export function cell(value: string): string {
 
 export const money = (cents: number): string => (cents / 100).toFixed(2);
 
-/** The general journal as CSV, one row per line. Other formats sit beside it in journalFormats.ts. */
-export function journalToCsv(days: readonly DailySummary[]): string {
+/** The general journal as CSV, one row per line, with a Campaign column when `withCampaign`. Other formats sit beside it in journalFormats.ts. */
+export function journalToCsv(days: readonly DailySummary[], withCampaign = false): string {
   const rows = days.flatMap((day) =>
     day.lines.map((l) =>
-      [day.date, l.accountRef ?? 'UNMAPPED', l.label, l.side === 'debit' ? money(l.cents) : '', l.side === 'credit' ? money(l.cents) : '']
+      [day.date, l.accountRef ?? 'UNMAPPED', l.label, l.side === 'debit' ? money(l.cents) : '', l.side === 'credit' ? money(l.cents) : '',
+        ...(withCampaign ? [l.campaign ?? ''] : [])]
         .map(cell)
         .join(',')
     )
   );
-  return ['Date,Account,Description,Debit,Credit', ...rows].join('\r\n') + '\r\n';
+  return [`Date,Account,Description,Debit,Credit${withCampaign ? ',Campaign' : ''}`, ...rows].join('\r\n') + '\r\n';
 }

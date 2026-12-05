@@ -110,6 +110,15 @@ import {
   type LoyaltyProgramInput,
 } from './loyaltyLedger';
 import { DONATION_LINE_ID, lineKind } from './donations';
+import {
+  campaignFromRow,
+  totalsFromRows,
+  CAMPAIGN_NAME_TAKEN,
+  UNKNOWN_CAMPAIGN,
+  type Campaign,
+  type CampaignTotals,
+  type NewCampaign,
+} from './campaigns';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
 import {
@@ -275,6 +284,7 @@ export function mapOrderRow(order: DbRow): DbRow {
     tipCents: Number(order.tip_cents ?? 0),
     giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
     donationCents: Number(order.donation_cents ?? 0),
+    campaignId: order.campaign_id ?? null,
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -461,6 +471,7 @@ function mapRegister(row: DbRow): DbRow {
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
     allowOpenPrice: Boolean(row.allow_open_price),
+    defaultCampaignId: row.default_campaign_id ?? null,
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -2026,10 +2037,13 @@ export class PostgresAdapter {
     try {
       await client.query('BEGIN');
 
+      // Row-level security hides another org's campaign here, where a foreign key would not.
+      const campaign = order.campaignId ? await this.campaignTag(client, String(order.campaignId)) : null;
+
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents, campaign_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -2066,6 +2080,7 @@ export class PostgresAdapter {
           order.offlineCreatedAt ?? null,
           order.offlinePriceDiffCents ?? null,
           Number(order.donationCents || 0),
+          order.campaignId ?? null,
         ]
       );
 
@@ -2189,6 +2204,7 @@ export class PostgresAdapter {
         payments,
         giftCardsRedeemed,
         giftCardsIssued,
+        campaign,
       };
       await insertOutboxEvent(client, 'order.created', withOrderCreatedData(created));
 
@@ -3416,7 +3432,7 @@ export class PostgresAdapter {
       });
       const r = await this.pool.query(sql, [fromMs, toMs]);
       return r.rows.map((row) => ({
-        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents),
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents), campaign: String(row.campaign ?? ''),
       }));
     } catch (error) {
       logger.error('Error reading journal facts:', error);
@@ -4016,6 +4032,137 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error listing vendors:', error);
       throw new DatabaseError('Failed to list vendors');
+    }
+  }
+
+  // ===== Campaigns (T-70) =====
+  // Names are unique per org ignoring case. A campaign's sales are its orders; refunds follow the original order.
+
+  /** `{ id, name }` of a campaign in this org, or the unknown-campaign error. */
+  private async campaignTag(q: PgQuery, id: string): Promise<{ id: string; name: string }> {
+    const r = await q.query('SELECT id, name FROM campaigns WHERE id = $1', [id]);
+    if (!r.rows[0]) throw new ValidationError(UNKNOWN_CAMPAIGN);
+    return { id: String(r.rows[0].id), name: String(r.rows[0].name) };
+  }
+
+  async createCampaign(input: NewCampaign): Promise<Campaign> {
+    return this.inTransaction('create campaign', async (client) => {
+      try {
+        const r = await client.query(
+          `INSERT INTO campaigns (name, starts_on, ends_on, goal_cents, active, external_source, external_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+          [input.name, input.startsOn ?? null, input.endsOn ?? null, input.goalCents ?? null, input.active ?? true,
+           input.externalSource ?? null, input.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async updateCampaign(id: string, patch: Partial<NewCampaign>): Promise<Campaign | null> {
+    return this.inTransaction('update campaign', async (client) => {
+      const current = await client.query('SELECT * FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!current.rows[0]) return null;
+      const m = { ...campaignFromRow(current.rows[0]), ...patch };
+      try {
+        const r = await client.query(
+          `UPDATE campaigns SET name = $2, starts_on = $3, ends_on = $4, goal_cents = $5, active = $6,
+             external_source = $7, external_id = $8 WHERE id = $1 RETURNING *`,
+          [id, m.name, m.startsOn ?? null, m.endsOn ?? null, m.goalCents ?? null, m.active, m.externalSource ?? null, m.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async getCampaign(id: string): Promise<Campaign | null> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns WHERE id = $1', [id]);
+      return r.rows[0] ? campaignFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading campaign:', error);
+      throw new DatabaseError('Failed to read campaign');
+    }
+  }
+
+  async listCampaigns(): Promise<Campaign[]> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns ORDER BY active DESC, LOWER(name), id');
+      return r.rows.map(campaignFromRow);
+    } catch (error) {
+      logger.error('Error listing campaigns:', error);
+      throw new DatabaseError('Failed to list campaigns');
+    }
+  }
+
+  /** 'has_sales' when any order carries the campaign: such a campaign can only be deactivated. */
+  async deleteCampaign(id: string): Promise<'deleted' | 'not_found' | 'has_sales'> {
+    return this.inTransaction('delete campaign', async (client) => {
+      const locked = await client.query('SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!locked.rows[0]) return 'not_found';
+      const used = await client.query('SELECT 1 FROM orders WHERE campaign_id = $1 LIMIT 1', [id]);
+      if (used.rows[0]) return 'has_sales';
+      await client.query('DELETE FROM campaigns WHERE id = $1', [id]);
+      return 'deleted';
+    });
+  }
+
+  /** Sets the campaign of an order after the sale; returns the old and new tag, or null when there is no such order. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<{ before: string | null; after: string | null } | null> {
+    return this.inTransaction('retag order', async (client) => {
+      if (campaignId) await this.campaignTag(client, campaignId);
+      const r = await client.query(
+        `WITH old AS (SELECT id, campaign_id FROM orders WHERE id = $1 FOR UPDATE)
+         UPDATE orders o SET campaign_id = $2 FROM old WHERE o.id = old.id RETURNING old.campaign_id AS before`,
+        [orderId, campaignId]
+      );
+      return r.rows[0] ? { before: r.rows[0].before ?? null, after: campaignId } : null;
+    });
+  }
+
+  /** Per-campaign cents for orders placed in `range` and refunds raised in it; no range means all time. */
+  async getCampaignTotals(range: ReportRange | null, campaignId?: string): Promise<CampaignTotals[]> {
+    try {
+      const where = (col: string, idCol: string, params: unknown[]): string => {
+        const parts: string[] = [`${idCol} IS NOT NULL`];
+        if (range) {
+          params.push(range.from, range.to);
+          parts.push(`${col} >= to_timestamp($${params.length - 1} / 1000.0)`, `${col} <= to_timestamp($${params.length} / 1000.0)`);
+        }
+        if (campaignId) {
+          params.push(campaignId);
+          parts.push(`${idCol} = $${params.length}::uuid`);
+        }
+        return parts.join(' AND ');
+      };
+      const orderParams: unknown[] = [];
+      const orders = await this.pool.query(
+        `SELECT campaign_id, COUNT(*) AS order_count,
+                COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) AS gross,
+                COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) AS net,
+                COALESCE(SUM(donation_cents), 0) AS donations
+           FROM orders WHERE ${where('created_at', 'campaign_id', orderParams)} GROUP BY campaign_id`,
+        orderParams
+      );
+      const refundParams: unknown[] = [];
+      const refunds = await this.pool.query(
+        `SELECT o.campaign_id, COALESCE(SUM(r.total_cents), 0) AS refunded,
+                COALESCE(SUM((SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri
+                               WHERE ri.return_id = r.id AND ri.product_id = '${DONATION_LINE_ID}')), 0) AS donation_refunded
+           FROM returns r JOIN orders o ON o.id = r.original_order_id
+          WHERE r.status = 'completed' AND ${where('r.created_at', 'o.campaign_id', refundParams)} GROUP BY o.campaign_id`,
+        refundParams
+      );
+      return totalsFromRows(orders.rows, refunds.rows);
+    } catch (error) {
+      logger.error('Error getting campaign totals:', error);
+      throw new DatabaseError('Failed to get campaign totals');
     }
   }
 
@@ -6161,6 +6308,11 @@ export class PostgresAdapter {
         params.push(filters.source);
       }
 
+      if (filters.campaignId) {
+        query += ` AND o.campaign_id = $${paramIndex++}`;
+        params.push(filters.campaignId);
+      }
+
       query += ' GROUP BY o.id ORDER BY o.created_at DESC';
 
       if (filters.limit) {
@@ -6817,7 +6969,8 @@ export class PostgresAdapter {
     filter: RegisterFilter | undefined,
     registerCol: string,
     cashierCol: string | undefined,
-    nextIndex: number
+    nextIndex: number,
+    orderIdCol?: string
   ): { clause: string; params: unknown[]; nextIndex: number } {
     const parts: string[] = [];
     const params: unknown[] = [];
@@ -6840,6 +6993,12 @@ export class PostgresAdapter {
       params.push(filter.cashierUserIds);
       idx += 1;
     }
+    // A refund follows the campaign of the sale it came from.
+    if (orderIdCol && filter?.campaignId) {
+      parts.push(`${orderIdCol} IN (SELECT id FROM orders WHERE campaign_id = $${idx}::uuid)`);
+      params.push(filter.campaignId);
+      idx += 1;
+    }
 
     return { clause: parts.length ? ` AND ${parts.join(' AND ')}` : '', params, nextIndex: idx };
   }
@@ -6850,7 +7009,8 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'id'
       );
       const result = await this.pool.query(
         `SELECT
@@ -7082,7 +7242,8 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'original_order_id'
       );
       const result = await this.pool.query(
         `SELECT
@@ -8608,6 +8769,7 @@ export class PostgresAdapter {
 
       // Nullable columns: an explicit null clears them.
       if (has('placement')) assign('placement', payload.placement ?? null);
+      if (has('default_campaign_id')) assign('default_campaign_id', payload.default_campaign_id ?? null);
       if (has('terminal_provider')) assign('terminal_provider', payload.terminal_provider ?? null);
       if (has('terminal_device_id')) {
         assign('terminal_device_id', payload.terminal_device_id ?? null);

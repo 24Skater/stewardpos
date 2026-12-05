@@ -105,6 +105,8 @@ export interface RegisterFilter {
   registerIds?: string[];
   locationIds?: string[];
   cashierUserIds?: string[];
+  /** Only sales tagged with this campaign, and refunds of those sales. */
+  campaignId?: string;
 }
 
 /**

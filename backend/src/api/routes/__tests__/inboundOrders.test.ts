@@ -24,6 +24,7 @@ const adapter = {
   getSettings: async () => settings,
   getAllProducts: vi.fn(async () => ({ products: [], total: 0 })),
   findVariantsBySku: vi.fn(async (sku: string) => (sku === 'TEE-M' ? [{ productId: 'p1', variantId: 'v1' }] : sku === 'DUP' ? [{ productId: 'p1', variantId: 'v1' }, { productId: 'p2', variantId: 'v2' }] : [])),
+  getCampaign: vi.fn(),
   getOrderByExternalId: vi.fn(async (org: string, source: string, id: string) => orders.find((o) => o.orgId === org && o.externalSource === source && o.externalId === id) ?? null),
   createOrder: vi.fn(async (o: Record<string, unknown>) => {
     if (orders.some((x) => x.orgId === o.orgId && x.externalSource === o.externalSource && x.externalId === o.externalId)) {
@@ -190,5 +191,47 @@ describe('POST /api/inbound/orders', () => {
 
     expect(res.status).toBe(500);
     expect(JSON.stringify(res.body)).not.toContain('10.0.0.5');
+  });
+});
+
+describe('POST /api/inbound/orders with a campaign (T-70)', () => {
+  const CAMPAIGN = '11111111-1111-4111-8111-111111111111';
+  const open = { id: CAMPAIGN, name: 'Bake Sale', startsOn: null, endsOn: null, goalCents: null, active: true };
+
+  it('tags the order with an open campaign by id', async () => {
+    adapter.getCampaign.mockResolvedValue(open);
+
+    const res = await post(body({ campaignId: CAMPAIGN }));
+
+    expect(res.status).toBe(201);
+    expect(adapter.createOrder.mock.calls[0][0]).toMatchObject({ campaignId: CAMPAIGN });
+  });
+
+  it('tags nothing when none is given', async () => {
+    const res = await post(body());
+
+    expect(res.status).toBe(201);
+    expect(adapter.createOrder.mock.calls[0][0]).toMatchObject({ campaignId: null });
+    expect(adapter.getCampaign).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unknown or a foreign campaign with a 400 and writes nothing', async () => {
+    adapter.getCampaign.mockResolvedValue(null); // row-level security hides the other org's row
+
+    for (const campaignId of [CAMPAIGN, 'not-a-uuid']) {
+      const res = await post(body({ campaignId }));
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('Unknown campaign');
+    }
+    expect(adapter.createOrder).not.toHaveBeenCalled();
+  });
+
+  it('refuses an inactive campaign for a new order', async () => {
+    adapter.getCampaign.mockResolvedValue({ ...open, active: false });
+
+    const res = await post(body({ campaignId: CAMPAIGN }));
+
+    expect(res.status).toBe(400);
+    expect(adapter.createOrder).not.toHaveBeenCalled();
   });
 });
