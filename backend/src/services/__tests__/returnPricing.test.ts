@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { repriceReturn, type OriginalOrder } from '../returnPricing';
 import { GIFT_CARD_LINE_ID } from '../../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../../adapters/db/donations';
 
 const ORDER: OriginalOrder = {
   id: 'o1',
@@ -183,5 +184,47 @@ describe('repriceReturn of a sold gift card', () => {
       ],
     };
     expect(() => repriceReturn(order, [{ originalOrderItemId: 'oi-gc', returnQuantity: 1 }])).toThrow(/Void the card/);
+  });
+});
+
+describe('refunding a donation line', () => {
+  const donated: OriginalOrder = {
+    id: 'o2',
+    subtotal: 15,
+    taxTotal: 1,
+    total: 17,
+    tip: 1,
+    items: [
+      {
+        id: 'oi-mug', productId: 'p-mug', nameSnapshot: 'Mug', quantity: 1, unitPrice: 10, lineTotal: 10,
+        taxCents: 100, taxDetail: [{ rateId: null, name: 'Tax', rateBps: 1000, cents: 100, taxableCents: 1000 }],
+      },
+      { id: 'oi-don', productId: DONATION_LINE_ID, nameSnapshot: 'Donation', quantity: 1, unitPrice: 5, lineTotal: 5, taxCents: 0, taxDetail: [] },
+    ],
+  };
+
+  it('refunds the donation in full on its own, with no tax and no tip share', () => {
+    const priced = repriceReturn(donated, [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }]);
+    expect(priced.subtotal).toBe(5);
+    expect(priced.taxTotal).toBe(0);
+    expect(priced.tip).toBe(0);
+    expect(priced.total).toBe(5);
+  });
+
+  it('refunds with the sale, the whole tip going with the items', () => {
+    const priced = repriceReturn(donated, [
+      { originalOrderItemId: 'oi-mug', returnQuantity: 1 },
+      { originalOrderItemId: 'oi-don', returnQuantity: 1 },
+    ]);
+    expect(priced.subtotal).toBe(15);
+    expect(priced.taxTotal).toBe(1);
+    expect(priced.tip).toBe(1);
+    expect(priced.total).toBe(17);
+  });
+
+  it('cannot be refunded twice, and has no partial', () => {
+    const prior = [{ status: 'completed', items: [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }] }];
+    expect(() => repriceReturn(donated, [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }], prior as never)).toThrow(/already been returned/);
+    expect(() => repriceReturn(donated, [{ originalOrderItemId: 'oi-don', returnQuantity: 2 }])).toThrow(/Only 1/);
   });
 });

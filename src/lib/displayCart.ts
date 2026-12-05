@@ -8,6 +8,8 @@ interface DisplayCartInput {
   taxExemption: { certificateNumber: string; reason?: string } | null;
   tip: TipRequest | null;
   giftSales: number[];
+  /** The donation on the sale, in cents. */
+  donation?: number | null;
   loyalty: { customerId: string; redeemPoints?: number } | null;
   customerId?: string | null;
   /** A card is being charged right now. */
@@ -32,6 +34,7 @@ export function displayCartOf(input: DisplayCartInput): DisplayCartRequest {
     ...(input.taxExemption ? { taxExemption: input.taxExemption } : {}),
     ...(input.tip ? { tip: input.tip } : {}),
     ...(input.giftSales.length ? { giftCards: input.giftSales.map((amountCents) => ({ amountCents })) } : {}),
+    ...(input.donation ? { donation: { amountCents: input.donation } } : {}),
     ...(input.loyalty ? { loyalty: input.loyalty } : {}),
     ...(input.customerId ? { customerId: input.customerId } : {}),
     paymentStatus: input.paying ? 'paying' : 'cart',

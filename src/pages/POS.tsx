@@ -66,6 +66,8 @@ import {
 import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, Smartphone, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
+import DonationDialog from "@/components/DonationDialog";
+import { DEFAULT_DONATION_MAX_CENTS, DEFAULT_DONATION_PRESETS_CENTS } from "@/lib/donation";
 import GiftCardSellDialog, { DEFAULT_GIFT_CARD_PRESETS_CENTS } from "@/components/GiftCardSellDialog";
 import GiftCardCodesDialog from "@/components/GiftCardCodesDialog";
 import GiftCardBalanceDialog from "@/components/GiftCardBalanceDialog";
@@ -425,6 +427,9 @@ export default function POS() {
   const [appliedGift, setAppliedGift] = useState<AppliedGiftCard | null>(null);
   const [useMemberCredit, setUseMemberCredit] = useState(false);
   const [giftSales, setGiftSales] = useState<number[]>([]);
+  // The one donation on this sale, in cents; the server checks and prices it.
+  const [donation, setDonation] = useState<number | null>(null);
+  const [donationOpen, setDonationOpen] = useState(false);
   const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
   const [giftSellOpen, setGiftSellOpen] = useState(false);
   const [giftBalanceOpen, setGiftBalanceOpen] = useState(false);
@@ -527,6 +532,8 @@ export default function POS() {
 
   const tipsEnabled = settings?.features?.tips === true;
   const giftCardsOn = settings?.features?.giftCards === true;
+  const donationsOn = settings?.features?.donations === true;
+  const donationLabel = settings?.config?.donationLabel ?? "Donation";
   const loyaltyOn = settings?.features?.loyalty === true;
   const { data: loyaltyLookup, refetch: refetchLoyalty } = useLoyaltyLookup(selectedCustomer?.id, loyaltyOn);
   // Sent only for the internal provider: external and off never earn or spend points here.
@@ -561,17 +568,24 @@ export default function POS() {
     exempt: taxExemption?.certificateNumber ?? null,
     tip: sentTip,
     giftCards: giftSales,
+    donation,
     loyalty: loyaltyRequest,
     customerId: selectedCustomer?.id ?? null,
   });
   const quoteCurrent = quoted?.key === quoteKey ? quoted : null;
-  const giftSoldDollars = giftSales.reduce((sum, cents) => sum + cents, 0) / 100;
+  // Gift cards and a donation add to what is owed but are never taxed, discounted or tipped (the server does the same).
+  const giftSoldDollars = (giftSales.reduce((sum, cents) => sum + cents, 0) + (donation ?? 0)) / 100;
   // Totals before the tip; `total` here never includes it.
   const totals: CartTotals = useMemo(
     () => quoteCurrent?.totals ?? withGiftSales(totalsOf(cart, appliedDiscounts, taxExemption ? 0 : taxRate), giftSoldDollars),
     [quoteCurrent, cart, appliedDiscounts, taxExemption, taxRate, giftSoldDollars]
   );
   const calculateTotals = () => totals;
+
+  // A donation rides on a sale: emptying the cart takes it off.
+  useEffect(() => {
+    if (cart.length === 0 && giftSales.length === 0) setDonation(null);
+  }, [cart.length, giftSales.length]);
 
   useEffect(() => {
     if (cart.length === 0 && giftSales.length === 0) return;
@@ -592,6 +606,7 @@ export default function POS() {
             ...(taxExemption ? { taxExemption } : {}),
             ...(sentTip ? { tip: sentTip } : {}),
             ...(giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {}),
+            ...donationField(),
             ...loyaltyField(),
             ...memberField(),
           });
@@ -631,7 +646,7 @@ export default function POS() {
   const displayOn = settings?.features?.customerDisplay === true;
   const paying = terminalState.phase !== 'idle';
   const displayCart = useMemo(
-    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, loyalty: loyaltyRequest, customerId: selectedCustomer?.id, paying }),
+    () => displayCartOf({ cart, appliedDiscounts: toDiscountRequests(appliedDiscounts), taxExemption, tip: sentTip, giftSales, donation, loyalty: loyaltyRequest, customerId: selectedCustomer?.id, paying }),
     // quoteKey captures every input but `paying`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [quoteKey, paying]
@@ -1035,11 +1050,13 @@ export default function POS() {
 
   const giftCardsField = () =>
     giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {};
+  const donationField = () => (donation ? { donation: { amountCents: donation } } : {});
 
   /** Clears the gift card parts of a finished sale and holds any new codes for the one-time dialog. */
   const finishGiftCards = (issued?: GiftCardIssued[]) => {
     setIssuedCards(issued ?? []);
     setGiftSales([]);
+    setDonation(null);
     setAppliedGift(null);
     // The response carried plaintext codes; do not leave it in the mutation's retained result.
     if (issued?.length) createOrder.reset();
@@ -1106,6 +1123,7 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...donationField(),
         ...loyaltyField(),
         ...memberField(),
         paymentMethod: selectedPaymentMethod,
@@ -1261,6 +1279,7 @@ export default function POS() {
         storeCreditCode: appliedCredit?.code,
         giftCardCode: appliedGift?.code,
         ...giftCardsField(),
+        ...donationField(),
         ...loyaltyField(),
         ...memberField(),
         ...(taxExemption ? { taxExemption } : {}),
@@ -1360,6 +1379,7 @@ export default function POS() {
         appliedDiscounts: toDiscountRequests(appliedDiscounts),
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
+        ...donationField(),
         ...loyaltyField(),
         ...memberField(),
         paymentMethod: 'Card',
@@ -1556,6 +1576,18 @@ export default function POS() {
                 Pickup
               </Button>
             )}
+            {donationsOn && (
+              <Button
+                variant="outline"
+                onClick={() => setDonationOpen(true)}
+                disabled={cart.length === 0}
+                className="border-border"
+                size="sm"
+              >
+                <Heart className="w-4 h-4 mr-1" />
+                {donation === null ? `Add ${donationLabel.toLowerCase()}` : donationLabel}
+              </Button>
+            )}
             {giftCardsOn && (
               <>
                 <Button variant="outline" onClick={() => setGiftSellOpen(true)} className="border-border" size="sm">
@@ -1745,6 +1777,9 @@ export default function POS() {
             onRemoveItem={handleRemoveItem}
             onCheckout={handleCheckout}
             giftCardsCents={giftSales}
+            donationCents={donation}
+            donationLabel={donationLabel}
+            onRemoveDonation={() => setDonation(null)}
             loyaltyRedemption={redeemPoints && quoteCurrent ? { points: redeemPoints, discountCents: quoteCurrent.loyaltyCents } : undefined}
             onRemoveGiftCard={(index) => setGiftSales((current) => current.filter((_, i) => i !== index))}
           />
@@ -1791,6 +1826,25 @@ export default function POS() {
         />
       )}
 
+      {donationsOn && (
+        <DonationDialog
+          open={donationOpen}
+          label={donationLabel}
+          presetsCents={settings?.config?.donationPresetsCents ?? DEFAULT_DONATION_PRESETS_CENTS}
+          maxCents={settings?.config?.donationMaxCents ?? DEFAULT_DONATION_MAX_CENTS}
+          saleCents={Math.round(totals.total * 100) - (donation ?? 0)}
+          currentCents={donation}
+          onSet={(cents) => {
+            setDonation(cents);
+            setDonationOpen(false);
+          }}
+          onRemove={() => {
+            setDonation(null);
+            setDonationOpen(false);
+          }}
+          onClose={() => setDonationOpen(false)}
+        />
+      )}
       {giftCardsOn && (
         <>
           <GiftCardSellDialog

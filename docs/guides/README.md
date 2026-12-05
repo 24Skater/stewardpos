@@ -21,6 +21,7 @@ Everything an operator needs, in the order they need it.
 | [user-accounts.md](./user-accounts.md) | Adding staff, roles, deactivating, lockout protection, and how Google/OIDC sign-in will fit |
 | [api-keys.md](./api-keys.md) | Machine access: scopes, storage, revocation |
 | [inbound-orders.md](./inbound-orders.md) | Taking pickup orders from a web shop or delivery app |
+| [donations.md](./donations.md) | Adding an untaxed donation line at checkout: settings, receipt, refunds, reports |
 | [memberships.md](./memberships.md) | Membership plans, subscriptions, the renewal job, reminders and recording payment |
 | [quickbooks-setup.md](./quickbooks-setup.md) | Connecting your own Intuit app and QuickBooks company, and what each error means |
 | [pickup.md](./pickup.md) | The counter pickup screen: finding an order, status steps, taking payment, customer messages |

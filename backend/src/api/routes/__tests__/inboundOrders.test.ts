@@ -91,6 +91,20 @@ describe('POST /api/inbound/orders', () => {
     expect(created).toMatchObject({ total: 11, priceMismatch: true, externalPaidCents: 500, payments: [{ method: 'other', amount: 5, reference: 'ch_2' }] });
   });
 
+  it('hands a donation to the pricer, which owns the cap and the feature switch, and never prices it itself', async () => {
+    const res = await post(body({ donation: { amountCents: 500 } }));
+
+    expect(res.status).toBe(201);
+    expect(priceCart.mock.calls[0][3]).toEqual({ donation: { amountCents: 500 } });
+  });
+
+  it('refuses a donation that is not whole cents or carries other keys', async () => {
+    expect((await post(body({ donation: { amountCents: 0 } }))).status).toBe(400);
+    expect((await post(body({ donation: { amountCents: 1.5 } }))).status).toBe(400);
+    expect((await post(body({ donation: { amountCents: 100, totalCents: 1 } }))).status).toBe(400);
+    expect(adapter.createOrder).not.toHaveBeenCalled();
+  });
+
   it('takes an unpaid order for pay-at-pickup with no payment row', async () => {
     const res = await post(body({ paid: null }));
 

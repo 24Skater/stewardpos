@@ -20,6 +20,8 @@ export interface DrawerSession {
    * sides of it come from the same place.
    */
   expectedCash?: number | null;
+  /** Donations taken on this session's sales, in dollars: included in the takings above, shown apart. */
+  donationsTotal?: number;
   countedCash?: number | null;
   /** `counted - expected`. Negative is a shortfall. */
   variance?: number | null;

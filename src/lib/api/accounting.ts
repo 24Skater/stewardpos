@@ -3,7 +3,7 @@ import { qs } from './qs';
 
 /** Accounting endpoints (`backend/src/api/routes/accounting.ts`, mounted under /api/admin/accounting). */
 export type JournalSourceKind =
-  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'tax' | 'tax_included'
+  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'donation' | 'tax' | 'tax_included'
   | 'tender' | 'invoice_payment' | 'refund' | 'refund_adjustment';
 
 export interface AccountMapping {

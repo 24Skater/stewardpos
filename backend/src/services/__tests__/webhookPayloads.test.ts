@@ -95,6 +95,18 @@ describe('webhook payloads never carry card data', () => {
     expect(data.card).toEqual({ brand: null, last4: null, reference: null });
   });
 
+  it('order.created labels each line as an item or a donation', () => {
+    const data = withOrderCreatedData({
+      id: 'o',
+      items: [
+        { kind: 'item', nameSnapshot: 'Tea', quantity: 1, lineTotal: 5 },
+        { kind: 'donation', nameSnapshot: 'Donation', quantity: 1, lineTotal: 2 },
+        { nameSnapshot: 'Old line', quantity: 1, lineTotal: 1 },
+      ],
+    });
+    expect(data.lines.map((l) => [l.kind, l.name])).toEqual([['item', 'Tea'], ['donation', 'Donation'], ['item', 'Old line']]);
+  });
+
   it('order.created has no card block for a cash sale', () => {
     expect(withOrderCreatedData({ id: 'o' }).card).toBeNull();
   });

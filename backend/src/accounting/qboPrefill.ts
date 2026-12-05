@@ -13,6 +13,7 @@ const RULES: Record<string, Rule[]> = {
   tender: [(a) => has(a.name, 'undeposited'), (a) => a.type === 'Bank'],
   tip: [(a) => has(a.name, 'tip')],
   gift_card_sold: [(a) => has(a.name, 'gift')],
+  donation: [(a) => has(a.name, 'donation')],
   discount: [(a) => has(a.name, 'discount')],
   invoice_payment: [(a) => a.type === 'Accounts Receivable'],
   refund: [(a) => has(a.name, 'return', 'refund')],

@@ -36,6 +36,7 @@ describeSqlite('journal', () => {
     tax?: Array<[string, number]>;
     tip?: number;
     giftSold?: number;
+    donation?: number;
     pay: Array<[string, number]>;
     /** Overrides the computed total, to build an inconsistent order. */
     total?: number;
@@ -44,15 +45,15 @@ describeSqlite('journal', () => {
   function sale(o: SaleOpts): string {
     const orderId = id();
     const lineSum = o.lines.reduce((s, [, c]) => s + c, 0);
-    const subtotal = lineSum + (o.giftSold ?? 0);
+    const subtotal = lineSum + (o.giftSold ?? 0) + (o.donation ?? 0);
     const tax = (o.tax ?? []).reduce((s, [, c]) => s + c, 0);
     const total = o.total ?? subtotal - (o.discount ?? 0) + tax + (o.tip ?? 0);
     h.db
       .prepare(
-        `INSERT INTO orders (id, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, tip_cents, gift_card_sold_cents, created_at)
-         VALUES (?, ?, ?, ?, ?, 'x', ?, ?, ?)`
+        `INSERT INTO orders (id, subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, tip_cents, gift_card_sold_cents, donation_cents, created_at)
+         VALUES (?, ?, ?, ?, ?, 'x', ?, ?, ?, ?)`
       )
-      .run(orderId, subtotal, o.discount ?? 0, tax, total, o.tip ?? 0, o.giftSold ?? 0, at(o.when));
+      .run(orderId, subtotal, o.discount ?? 0, tax, total, o.tip ?? 0, o.giftSold ?? 0, o.donation ?? 0, at(o.when));
     for (const [category, cents] of o.lines) {
       h.db
         .prepare('INSERT INTO order_items (id, order_id, product_id, variant_id, name_snapshot, quantity, unit_price_cents, line_total_cents) VALUES (?, ?, ?, ?, ?, 1, ?, ?)')
@@ -63,6 +64,11 @@ describeSqlite('journal', () => {
         .prepare("INSERT INTO order_items (id, order_id, product_id, variant_id, name_snapshot, quantity, unit_price_cents, line_total_cents) VALUES (?, ?, '00000000-0000-0000-0000-0000000000c1', 'g', 'Gift card', 1, ?, ?)")
         .run(id(), orderId, o.giftSold, o.giftSold);
     }
+    if (o.donation) {
+      h.db
+        .prepare("INSERT INTO order_items (id, order_id, product_id, variant_id, name_snapshot, quantity, unit_price_cents, line_total_cents) VALUES (?, ?, '00000000-0000-0000-0000-0000000000d1', 'd', 'Donation', 1, ?, ?)")
+        .run(`${orderId}-don`, orderId, o.donation, o.donation);
+    }
     for (const [name, cents] of o.tax ?? []) {
       h.db.prepare('INSERT INTO order_tax_lines (id, order_id, name, rate_bps, taxable_cents, tax_cents) VALUES (?, ?, ?, 0, 0, ?)').run(id(), orderId, name, cents);
     }
@@ -72,7 +78,7 @@ describeSqlite('journal', () => {
     return orderId;
   }
 
-  function refund(orderId: string, when: string, subtotal: number, tax: Array<[string, number]>, method: string): void {
+  function refund(orderId: string, when: string, subtotal: number, tax: Array<[string, number]>, method: string): string {
     const returnId = id();
     const taxTotal = tax.reduce((s, [, c]) => s + c, 0);
     h.db
@@ -86,6 +92,7 @@ describeSqlite('journal', () => {
         .prepare('INSERT INTO order_tax_lines (id, order_id, return_id, name, rate_bps, taxable_cents, tax_cents) VALUES (?, ?, ?, ?, 0, 0, ?)')
         .run(id(), orderId, returnId, name, -cents);
     }
+    return returnId;
   }
 
   async function invoicePayment(when: string, cents: number): Promise<void> {
@@ -192,6 +199,30 @@ describeSqlite('journal', () => {
     const day = await buildDailySummary('2026-01-15');
     expect(line(day, 'revenue', 'Books')?.cents).toBe(500);
     expect(day.debitCents).toBe(500);
+  });
+
+  it('books a donation to its own source, unmapped by default, and reverses it on a refund', async () => {
+    const o = sale({ when: '2026-01-15T15:00:00Z', lines: [['Books', 1000]], donation: 500, tax: [['State', 40]], pay: [['cash', 1540]] });
+    const day = await buildDailySummary('2026-01-15');
+
+    expect(line(day, 'donation', null)).toMatchObject({ side: 'credit', cents: 500, label: 'Donations', accountRef: null });
+    expect(line(day, 'revenue', 'Books')).toMatchObject({ cents: 1000 });
+    expect(day.debitCents).toBe(day.creditCents);
+    expect(mergeUnmapped([day]).map((u) => u.sourceKind)).toContain('donation');
+
+    await h.adapter.setAccountMapping('donation', null, '4100');
+    expect(line(await buildDailySummary('2026-01-15'), 'donation', null)?.accountRef).toBe('4100');
+
+    // Refund the donation alone: it comes off the donation source, not off sales refunds.
+    const returnId = refund(o, '2026-01-15T18:00:00Z', 500, [], 'cash');
+    h.db
+      .prepare("INSERT INTO return_items (id, return_id, original_order_item_id, product_id, variant_id, name_snapshot, original_quantity, return_quantity, unit_price_cents, line_total_cents) VALUES (?, ?, ?, '00000000-0000-0000-0000-0000000000d1', 'd', 'Donation', 1, 1, 500, 500)")
+      .run(id(), returnId, `${o}-don`);
+    const after = await buildDailySummary('2026-01-15');
+    expect(after.debitCents).toBe(after.creditCents);
+    expect(line(after, 'donation', null)).toBeUndefined(); // 500 in, 500 back: nets to nothing
+    expect(line(after, 'refund', null)).toBeUndefined();
+    expect(line(after, 'tender', 'cash')).toMatchObject({ side: 'debit', cents: 1040 });
   });
 
   it('returns an empty balanced summary for a quiet day', async () => {
