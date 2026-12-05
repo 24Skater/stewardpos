@@ -71,6 +71,21 @@ describeSqlite('donations on SQLite', () => {
     expect(margin.map((m) => m.productId)).toEqual([productId]);
   });
 
+  it('a donation-only sale adds nothing to sales, item or margin figures, counts as a transaction and shows in donations (T-72)', async () => {
+    const order = await h.adapter.createOrder({
+      items: [{
+        productId: DONATION_LINE_ID, variantId: DONATION_LINE_ID, nameSnapshot: 'Donation', quantity: 1,
+        unitPrice: 5, lineDiscount: 0, lineTotal: 5, taxCents: 0, taxDetail: [],
+      }],
+      subtotal: 5, discountTotal: 0, taxTotal: 0, total: 5, donationCents: 500,
+      paymentMethod: 'Cash', payments: [{ method: 'cash', amount: 5 }],
+    });
+
+    expect(order).toMatchObject({ donationCents: 500, total: 5 });
+    expect(await h.adapter.getSalesTotals(RANGE)).toMatchObject({ orderCount: 1, gross: 0, net: 0, donations: 5 });
+    expect(await h.adapter.getSalesByDay(RANGE)).toMatchObject([{ gross: 0, net: 0 }]);
+  });
+
   it('keeps a gift card and a donation apart', async () => {
     const { productId, variantId } = await seedProduct(h.adapter, 'Widget', 10);
     await h.adapter.createOrder({

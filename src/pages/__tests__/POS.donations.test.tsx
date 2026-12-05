@@ -123,11 +123,31 @@ describe('donations on the register', () => {
     expect(screen.queryByRole('button', { name: /donation/i })).not.toBeInTheDocument();
   });
 
-  it('keeps the action disabled until there is a sale', async () => {
+  it('is enabled on an empty cart so a donation can stand alone', async () => {
     renderRegister();
-    expect(await screen.findByRole('button', { name: /add donation/i })).toBeDisabled();
-    await addLatte();
-    expect(screen.getByRole('button', { name: /add donation/i })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: /add donation/i })).toBeEnabled();
+  });
+
+  it('pays a donation-only sale: the cart shows only the donation, Checkout is on, and no items are posted (T-72)', async () => {
+    quote.mockImplementation((body: { donation?: { amountCents: number } }) => {
+      const total = (body.donation?.amountCents ?? 0) / 100;
+      return Promise.resolve({ subtotal: total, discountTotal: 0, taxTotal: 0, total, tip: 0 });
+    });
+    renderRegister();
+    expect(screen.queryByRole('button', { name: /checkout/i })).toBeDisabled();
+    await openDonation();
+    fireEvent.click(screen.getByRole('button', { name: '$5.00' }));
+    await screen.findByRole('button', { name: 'Remove the $5.00 donation from the order' });
+    expect(screen.queryByRole('button', { name: /^Latte,/ })).toBeTruthy(); // the grid is still there; the cart has no latte
+    expect(screen.queryByText('Latte', { selector: 'h4' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /complete sale/i }));
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+
+    expect(sentBody().items).toEqual([]);
+    expect(sentBody().donation).toEqual({ amountCents: 500 });
   });
 
   it('adds a preset donation as its own cart line and asks the server to price it', async () => {

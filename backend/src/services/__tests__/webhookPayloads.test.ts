@@ -95,6 +95,14 @@ describe('webhook payloads never carry card data', () => {
     expect(data.card).toEqual({ brand: null, last4: null, reference: null });
   });
 
+  it('order.created carries a donation-only sale as a single donation line', () => {
+    const data = withOrderCreatedData({
+      id: 'o',
+      items: [{ kind: 'donation', nameSnapshot: 'Donation', quantity: 1, lineTotal: 5 }],
+    });
+    expect(data.lines.map((l) => l.kind)).toEqual(['donation']);
+  });
+
   it('order.created labels each line as an item or a donation', () => {
     const data = withOrderCreatedData({
       id: 'o',

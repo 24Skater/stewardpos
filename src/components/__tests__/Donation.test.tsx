@@ -123,6 +123,14 @@ describe('Receipt with a donation', () => {
     expect(screen.getByText('No goods or services were provided.')).toBeInTheDocument();
   });
 
+  it('prints a donation-only sale: the gift, the note and a subtotal of $0.00 for items (T-72)', () => {
+    const only = { ...order, subtotal: 5, taxTotal: 0, total: 5 } as Order;
+    const { container } = render(<Receipt order={only} orderItems={items.slice(1)} settings={settings('No goods or services were provided.')} />);
+    expect(container.textContent).toContain('Donation:$5.00');
+    expect(container.textContent).toContain('Subtotal:$0.00');
+    expect(screen.getByText('No goods or services were provided.')).toBeInTheDocument();
+  });
+
   it('leaves the note off a sale without one', () => {
     render(<Receipt order={order} orderItems={items.slice(0, 1)} settings={settings('No goods or services were provided.')} />);
     expect(screen.queryByText('No goods or services were provided.')).toBeNull();

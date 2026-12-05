@@ -94,7 +94,7 @@ const chargeSchema = z.object({
   currency: z.string().default('USD'),
   readerId: z.string().optional(),
   description: z.string().optional(),
-}).refine((cart) => cart.items.length + cart.giftCards.length > 0, {
+}).refine((cart) => cart.items.length + cart.giftCards.length > 0 || cart.donation !== undefined, {
   message: 'A card payment needs something to sell',
   path: ['items'],
 });

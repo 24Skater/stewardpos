@@ -287,7 +287,7 @@ router.put('/cart', authenticate, requirePermission('orders', 'write'), async (r
     const body = cartSchema.parse(req.body);
     const requestedAt = Date.now();
     const register = await resolveCallerRegister(req);
-    const hasSale = body.items.length + body.giftCards.length > 0;
+    const hasSale = body.items.length + body.giftCards.length > 0 || body.donation !== undefined;
     if (!hasSale) {
       await setCart(register.id, { view: EMPTY_VIEW, prompt: null, paymentStatus: body.paymentStatus === 'paid' ? 'paid' : 'idle', baseCents: 0, requestedAt });
       res.json({ success: true, data: await mirrorOf(register.id) });

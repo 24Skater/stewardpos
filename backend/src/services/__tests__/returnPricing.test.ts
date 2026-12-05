@@ -222,6 +222,15 @@ describe('refunding a donation line', () => {
     expect(priced.total).toBe(17);
   });
 
+  it('refunds a donation-only sale in full', () => {
+    const only: OriginalOrder = {
+      id: 'o3', subtotal: 5, taxTotal: 0, total: 5, tip: 0,
+      items: [{ id: 'oi-don', productId: DONATION_LINE_ID, nameSnapshot: 'Donation', quantity: 1, unitPrice: 5, lineTotal: 5, taxCents: 0, taxDetail: [] }],
+    };
+    const priced = repriceReturn(only, [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }]);
+    expect(priced).toMatchObject({ subtotal: 5, taxTotal: 0, tip: 0, total: 5 });
+  });
+
   it('cannot be refunded twice, and has no partial', () => {
     const prior = [{ status: 'completed', items: [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }] }];
     expect(() => repriceReturn(donated, [{ originalOrderItemId: 'oi-don', returnQuantity: 1 }], prior as never)).toThrow(/already been returned/);

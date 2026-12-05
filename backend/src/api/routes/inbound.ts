@@ -62,7 +62,7 @@ const inboundOrderSchema = z
       })
       .strict()
       .default({}),
-    lines: z.array(lineSchema).min(1).max(MAX_LINES),
+    lines: z.array(lineSchema).max(MAX_LINES),
     /** A donation on the order: the amount only; refused when the store has donations off or over its cap. */
     donation: donationRequestSchema.optional(),
     /** A campaign by id, open for new sales; an unknown or another org's id is a 400. */
@@ -76,7 +76,11 @@ const inboundOrderSchema = z
       .strict()
       .nullable(),
   })
-  .strict();
+  .strict()
+  .refine((order) => order.lines.length > 0 || order.donation !== undefined, {
+    message: 'An order needs at least one line',
+    path: ['lines'],
+  });
 
 type InboundOrder = z.infer<typeof inboundOrderSchema>;
 
