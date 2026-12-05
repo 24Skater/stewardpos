@@ -3,6 +3,7 @@ import { audit } from './audit';
 import { sendEmail, type EmailStatus } from './email';
 import { renderTemplate } from './templates';
 import { toCents } from './pricing';
+import { storeTimezone } from './invoices';
 import * as invoices from './invoices';
 import {
   formatCents,
@@ -65,12 +66,12 @@ async function loadQuote(id: string): Promise<QuoteDocument & { status: string; 
 
 export async function invoicePdf(id: string): Promise<RenderedPdf> {
   const invoice = await loadInvoice(id);
-  return pdfOf(invoicePdfData(invoice, await customerOf(invoice.customerId)));
+  return pdfOf(invoicePdfData(invoice, await customerOf(invoice.customerId), await storeTimezone()));
 }
 
 export async function quotePdf(id: string): Promise<RenderedPdf> {
   const quote = await loadQuote(id);
-  return pdfOf(quotePdfData(quote, await customerOf(quote.customerId ?? null)));
+  return pdfOf(quotePdfData(quote, await customerOf(quote.customerId ?? null), await storeTimezone()));
 }
 
 function requireEmail(customer: Customer | null): string {
@@ -108,7 +109,7 @@ export async function sendInvoice(req: AuthRequest, id: string): Promise<{ invoi
   if (before.status === 'void') throw new ConflictError('A void invoice cannot be sent', 'INVOICE_VOID');
   const customer = await customerOf(before.customerId);
   const to = requireEmail(customer);
-  const pdf = await pdfOf(invoicePdfData(before, customer));
+  const pdf = await pdfOf(invoicePdfData(before, customer, await storeTimezone()));
   const { status: emailStatus, detail: emailDetail } = await deliver(
     to,
     'invoice',
@@ -137,7 +138,7 @@ export async function sendQuote(req: AuthRequest, id: string) {
   }
   const customer = await customerOf(before.customerId ?? null);
   const to = requireEmail(customer);
-  const pdf = await pdfOf(quotePdfData(before, customer));
+  const pdf = await pdfOf(quotePdfData(before, customer, await storeTimezone()));
   const { status: emailStatus, detail: emailDetail } = await deliver(
     to,
     'quote',
@@ -145,6 +146,7 @@ export async function sendQuote(req: AuthRequest, id: string) {
       number: quoteNumber(before.id),
       customerName: customer?.name ?? '',
       total: formatCents(toCents(before.total)),
+      // UTC date on purpose, as on the PDF: a promise to the customer, possibly stored as a UTC-midnight instant.
       validUntil: before.expiresAt ? new Date(before.expiresAt).toISOString().slice(0, 10) : 'further notice',
     },
     pdf
@@ -164,7 +166,7 @@ export async function sendQuote(req: AuthRequest, id: string) {
 export async function purchaseOrderPdf(id: string): Promise<RenderedPdf> {
   const po = await db.getAdapter().getPurchaseOrder(id);
   if (!po) throw new NotFoundError('Purchase order');
-  return pdfOf(purchaseOrderPdfData(po, await db.getAdapter().getVendor(po.vendorId)));
+  return pdfOf(purchaseOrderPdfData(po, await db.getAdapter().getVendor(po.vendorId), await storeTimezone()));
 }
 
 /** Emails the PO PDF to the vendor. The status does not move: `send` is its own action. Cancelled orders are refused. */
@@ -176,7 +178,7 @@ export async function emailPurchaseOrder(req: AuthRequest, id: string): Promise<
   const vendor = await adapter.getVendor(po.vendorId);
   const to = vendor?.email?.trim();
   if (!to) throw new UnprocessableEntityError('This vendor has no email address; add one before sending');
-  const pdf = await pdfOf(purchaseOrderPdfData(po, vendor));
+  const pdf = await pdfOf(purchaseOrderPdfData(po, vendor, await storeTimezone()));
   const { status: emailStatus, detail: emailDetail } = await deliver(to, 'purchase_order', { number: po.displayNumber, supplierName: po.vendorName, total: formatCents(po.totalCents) }, pdf);
   await audit(req, { action: 'update', entity: 'purchase_order', entityId: id, after: { emailStatus, sentTo: to } });
   return { emailStatus, emailDetail };

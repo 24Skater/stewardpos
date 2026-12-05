@@ -28,3 +28,8 @@ export function useUpdateSettings() {
     },
   });
 }
+
+/** The store's IANA time zone, the zone every report day is counted in; UTC until settings load or when unset. */
+export function useStoreTimezone(): string {
+  return useSettings().data?.timezone || 'UTC';
+}

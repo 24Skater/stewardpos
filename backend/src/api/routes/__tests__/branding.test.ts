@@ -140,3 +140,21 @@ describe('PUT /api/admin/settings — branding', () => {
     expect(response.body.data).toMatchObject({ brandColor: '#1B2A41', logoUrl: BRANDING.logoUrl });
   });
 });
+
+describe('PUT /api/admin/settings - time zone', () => {
+  it('refuses an unknown zone with a clear message and writes nothing', async () => {
+    const response = await request(app).put('/api/admin/settings').set(auth()).send({ timezone: 'Mars/Olympus' });
+
+    expect(response.status).toBe(400);
+    expect(JSON.stringify(response.body)).toContain('Unknown time zone');
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('accepts a real zone and stores an empty one as UTC', async () => {
+    await request(app).put('/api/admin/settings').set(auth()).send({ timezone: 'America/Los_Angeles' });
+    await request(app).put('/api/admin/settings').set(auth()).send({ timezone: '' });
+
+    expect(updateSettings).toHaveBeenNthCalledWith(1, expect.objectContaining({ timezone: 'America/Los_Angeles' }));
+    expect(updateSettings).toHaveBeenNthCalledWith(2, expect.objectContaining({ timezone: 'UTC' }));
+  });
+});

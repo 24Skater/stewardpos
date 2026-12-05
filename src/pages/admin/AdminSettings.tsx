@@ -1,3 +1,4 @@
+import { isKnownTimeZone } from '@/lib/report-range';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -441,6 +442,12 @@ export default function AdminSettings() {
                         ))}
                       </SelectContent>
                     </Select>
+                    {!isKnownTimeZone(settings.timezone) && (
+                      <p role="alert" className="text-sm text-destructive">
+                        The saved time zone &quot;{settings.timezone}&quot; is not recognised, so reports and the books are
+                        counting days in UTC. Pick a time zone and save.
+                      </p>
+                    )}
                   </div>
                 </div>
               </CardContent>

@@ -54,6 +54,40 @@ export function dateInZone(nowMs: number, timeZone?: string): string {
   }
 }
 
+/** The store's IANA zone from settings; blank or unknown means UTC wherever it is used. */
+export async function storeTimezone(): Promise<string | undefined> {
+  const settings = (await db.getAdapter().getSettings()) as { timezone?: string } | null;
+  return settings?.timezone || undefined;
+}
+
+/** Milliseconds a zone is ahead of UTC at an instant; an unknown zone is UTC. */
+function zoneOffsetMs(utcMs: number, timeZone?: string): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'UTC', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date(utcMs));
+    const n = (type: string): number => Number(parts.find((p) => p.type === type)?.value);
+    return Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute'), n('second')) - Math.floor(utcMs / 1000) * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+/** The instant a calendar day starts in the zone (local midnight); two passes honour a DST change. */
+export function startOfDayInZone(date: string, timeZone?: string): number {
+  const guess = Date.parse(`${date}T00:00:00.000Z`);
+  return guess - zoneOffsetMs(guess - zoneOffsetMs(guess, timeZone), timeZone);
+}
+
+/**
+ * Epoch-ms bounds for an inclusive range of store-local days: local midnight of `from` to the last
+ * millisecond before local midnight after `to`. A day is 23 or 25 hours long where the clocks change.
+ */
+export function dayRangeMs(from: string, to: string, timeZone?: string): { from: number; to: number } {
+  return { from: startOfDayInZone(from, timeZone), to: startOfDayInZone(addDays(to, 1), timeZone) - 1 };
+}
+
 export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);

@@ -11,6 +11,7 @@
  */
 import type { ExportRow } from './export-core';
 import { exportToCSV, exportToExcel } from './export-core';
+import { toDateInput } from './report-range';
 import type {
   CashierSales,
   DrawerVarianceByRegister,
@@ -18,9 +19,11 @@ import type {
   RegisterSales,
 } from '@/lib/api';
 
-/** `YYYY-MM-DD` in UTC, matching how the server buckets a day. */
-function isoDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+/** The reporting range an export is named for; `timeZone` is the store's, for the day a blank range means. */
+export interface ExportRange {
+  from?: string;
+  to?: string;
+  timeZone?: string;
 }
 
 export function generateRegisterReport(rows: RegisterSales[]): ExportRow[] {
@@ -63,20 +66,20 @@ export function generateNoSaleReport(rows: NoSaleCount[]): ExportRow[] {
 }
 
 /** `range` names the export file, the same way the sales-summary export is named for its period. */
-function periodSuffix(range?: { from?: string; to?: string }): string {
-  if (!range?.from && !range?.to) return isoDay(Date.now());
+function periodSuffix(range?: ExportRange): string {
+  if (!range?.from && !range?.to) return toDateInput(Date.now(), range?.timeZone);
   if (!range.from) return range.to as string;
   if (!range.to) return range.from;
   return range.from === range.to ? range.from : `${range.from}-to-${range.to}`;
 }
 
-export function exportRegisterReportToCSV(rows: RegisterSales[], range?: { from?: string; to?: string }): boolean {
+export function exportRegisterReportToCSV(rows: RegisterSales[], range?: ExportRange): boolean {
   return exportToCSV(generateRegisterReport(rows), `sales-by-register-${periodSuffix(range)}.csv`);
 }
 
 export async function exportRegisterReportToExcel(
   rows: RegisterSales[],
-  range?: { from?: string; to?: string }
+  range?: ExportRange
 ): Promise<boolean> {
   return exportToExcel(
     [{ name: 'Sales by Register', data: generateRegisterReport(rows) }],
@@ -84,13 +87,13 @@ export async function exportRegisterReportToExcel(
   );
 }
 
-export function exportCashierReportToCSV(rows: CashierSales[], range?: { from?: string; to?: string }): boolean {
+export function exportCashierReportToCSV(rows: CashierSales[], range?: ExportRange): boolean {
   return exportToCSV(generateCashierReport(rows), `sales-by-cashier-${periodSuffix(range)}.csv`);
 }
 
 export async function exportCashierReportToExcel(
   rows: CashierSales[],
-  range?: { from?: string; to?: string }
+  range?: ExportRange
 ): Promise<boolean> {
   return exportToExcel(
     [{ name: 'Sales by Cashier', data: generateCashierReport(rows) }],
@@ -100,14 +103,14 @@ export async function exportCashierReportToExcel(
 
 export function exportDrawerVarianceReportToCSV(
   rows: DrawerVarianceByRegister[],
-  range?: { from?: string; to?: string }
+  range?: ExportRange
 ): boolean {
   return exportToCSV(generateDrawerVarianceReport(rows), `drawer-variance-${periodSuffix(range)}.csv`);
 }
 
 export async function exportDrawerVarianceReportToExcel(
   rows: DrawerVarianceByRegister[],
-  range?: { from?: string; to?: string }
+  range?: ExportRange
 ): Promise<boolean> {
   return exportToExcel(
     [{ name: 'Drawer Variance', data: generateDrawerVarianceReport(rows) }],
@@ -115,13 +118,13 @@ export async function exportDrawerVarianceReportToExcel(
   );
 }
 
-export function exportNoSaleReportToCSV(rows: NoSaleCount[], range?: { from?: string; to?: string }): boolean {
+export function exportNoSaleReportToCSV(rows: NoSaleCount[], range?: ExportRange): boolean {
   return exportToCSV(generateNoSaleReport(rows), `no-sale-counts-${periodSuffix(range)}.csv`);
 }
 
 export async function exportNoSaleReportToExcel(
   rows: NoSaleCount[],
-  range?: { from?: string; to?: string }
+  range?: ExportRange
 ): Promise<boolean> {
   return exportToExcel(
     [{ name: 'No-Sale Counts', data: generateNoSaleReport(rows) }],

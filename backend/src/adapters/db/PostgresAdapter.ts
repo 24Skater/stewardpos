@@ -186,7 +186,7 @@ import {
 } from './types';
 import { toCents } from '../../services/pricing';
 import { withOrderCreatedData } from '../../services/outbox';
-import { bucketOrdersByLocalHour } from './timezoneBucketing';
+import { bucketOrdersByLocalDay, bucketOrdersByLocalHour } from './timezoneBucketing';
 import type {
   DeliveryMark,
   WebhookDeliveryRow,
@@ -7061,24 +7061,24 @@ export class PostgresAdapter {
       );
       const result = await this.pool.query(
         `SELECT
-           to_char(created_at, 'YYYY-MM-DD') as date,
-           COUNT(*) as order_count,
-           COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
-           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
+           EXTRACT(EPOCH FROM created_at) * 1000 as created_at_ms,
+           subtotal_cents - gift_card_sold_cents - donation_cents as gross,
+           total_cents - tip_cents - gift_card_sold_cents - donation_cents as net
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
-           AND created_at <= to_timestamp($2 / 1000.0)${clause}
-         GROUP BY 1
-         ORDER BY 1`,
+           AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
         [range.from, range.to, ...filterParams]
       );
+      const timezone = ((await this.getSettings()) as { timezone?: string } | null)?.timezone;
 
-      return result.rows.map((row) => ({
-        date: row.date as string,
-        orderCount: parseInt(row.order_count, 10),
-        gross: centsToDollars(row.gross),
-        net: centsToDollars(row.net),
-      }));
+      return bucketOrdersByLocalDay(
+        result.rows.map((row) => ({
+          createdAt: Math.round(parseFloat(row.created_at_ms)),
+          grossCents: Number(row.gross ?? 0),
+          netCents: Number(row.net ?? 0),
+        })),
+        timezone
+      );
     } catch (error) {
       logger.error('Error getting sales by day:', error);
       throw new DatabaseError('Failed to get sales by day');

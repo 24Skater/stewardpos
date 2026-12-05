@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { pdfDocs } from '@/test/fake-pdf-kit';
+import { format, parseISO, subMonths } from 'date-fns';
+import { toDateInput } from '@/lib/report-range';
 
 /**
  * Receipts: the screen a clerk uses to find a sale, send it again, print it,
@@ -148,13 +150,30 @@ async function openReceipt() {
 }
 
 describe('AdminReceipts listing', () => {
-  it('asks the search endpoint for the default one-month window, since the plain list ignores filters', async () => {
+  it('asks the search endpoint for the default one-month window as a store day, since the plain list ignores filters', async () => {
     await renderLoaded();
 
     const query = api.search.mock.calls[0][0];
     expect(query).toMatchObject({ limit: 25, offset: 0, paymentMethod: undefined });
-    expect(query.endDate - query.startDate).toBeGreaterThanOrEqual(28 * 86_400_000);
+    // Calendar days for the server to resolve in the store's zone, and no end so the search runs to now.
+    expect(query.startDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(query.endDate).toBeUndefined();
     expect(api.list).not.toHaveBeenCalled();
+  }, TIMEOUT);
+
+  it('searches nothing until settings load, then starts a month back from the store day', async () => {
+    let release: (value: unknown) => void = () => {};
+    api.settings.mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    render(<AdminReceipts />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(api.search).not.toHaveBeenCalled();
+
+    release({ storeName: 'Corner Store', timezone: 'Pacific/Tongatapu' });
+    await waitFor(() => expect(api.search).toHaveBeenCalledTimes(1));
+
+    const expected = format(subMonths(parseISO(toDateInput(Date.now(), 'Pacific/Tongatapu')), 1), 'yyyy-MM-dd');
+    expect(api.search.mock.calls[0][0].startDate).toBe(expected);
   }, TIMEOUT);
 
   it('shows the net after returns beside the original total', async () => {

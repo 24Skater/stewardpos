@@ -545,3 +545,45 @@ describe('PDF content', () => {
     expect(pdfDocs[0].savedAs).toBe(`returns-by-reason-${today}.pdf`);
   });
 });
+
+describe('money exports in the store zone', () => {
+  const LA = 'America/Los_Angeles';
+  // 23:30 on 31 January in Los Angeles is 07:30 on 1 February in UTC.
+  const lateJanuary = Date.parse('2026-02-01T07:30:00.000Z');
+  // 00:30 on 1 February in Los Angeles.
+  const earlyFebruary = Date.parse('2026-02-01T08:30:00.000Z');
+
+  it('month over month puts a 23:30 store-time sale in its own month, not the next UTC month', () => {
+    const orders = [order({ createdAt: lateJanuary, total: 40 }), order({ createdAt: earlyFebruary, total: 10 })];
+
+    const store = generateSalesMoMReport(orders, LA);
+    const utc = generateSalesMoMReport(orders);
+
+    expect(store.map((r) => [r.Month, r['Total Revenue']])).toEqual([['February 2026', 10], ['January 2026', 40]]);
+    expect(utc.map((r) => [r.Month, r['Total Revenue']])).toEqual([['February 2026', 50]]);
+  });
+
+  it('week over week starts weeks on Sunday in the store zone', () => {
+    // Saturday 10 January 23:30 in Los Angeles is already Sunday the 11th in UTC.
+    const report = generateSalesWoWReport([order({ createdAt: Date.parse('2026-01-11T07:30:00.000Z'), total: 9 })], LA);
+
+    expect(report.map((r) => r.Week)).toEqual(['Week of Jan 4']);
+  });
+
+  it('returns by month use the store month', () => {
+    const report = generateReturnsMonthlyReport([ret({ createdAt: lateJanuary, total: 5, status: 'completed' })], LA);
+
+    expect(report.map((r) => r.Month)).toEqual(['January 2026']);
+  });
+
+  it('trending counts the last 30 store days, with a store-midnight edge', () => {
+    const now = Date.parse('2026-03-02T20:00:00.000Z'); // 12:00 on 2 March in Los Angeles
+    // The 30-day window starts at 00:00 on 1 February in Los Angeles (08:00 UTC).
+    const inside = order({ createdAt: Date.parse('2026-02-01T08:30:00.000Z'), items: [item('Tea', 2, 2)] });
+    const outside = order({ createdAt: Date.parse('2026-02-01T07:30:00.000Z'), items: [item('Tea', 5, 5)] });
+
+    const { productTrends } = generateTrendingReport([inside, outside], [], 30, LA, now);
+
+    expect(productTrends[0]).toMatchObject({ Product: 'Tea', 'Recent Sales': 2, 'Previous Period': 5 });
+  });
+});

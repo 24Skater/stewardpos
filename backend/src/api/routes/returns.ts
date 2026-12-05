@@ -1,3 +1,4 @@
+import { parseInstantParam } from '../../services/reports';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import crypto from 'crypto';
@@ -138,8 +139,8 @@ router.get('/', requirePermission('returns', 'read'), async (req: AuthRequest, r
     
     const returns = await adapter.getAllReturns({
       status: status as string,
-      startDate: startDate ? parseInt(startDate as string) : undefined,
-      endDate: endDate ? parseInt(endDate as string) : undefined,
+      startDate: await parseInstantParam(startDate as string | undefined, 'startDate', false),
+      endDate: await parseInstantParam(endDate as string | undefined, 'endDate', true),
       customerId: customerId as string,
     });
 
@@ -162,8 +163,8 @@ router.get('/stats', requirePermission('returns', 'read'), async (req: AuthReque
     const { startDate, endDate } = req.query;
     
     const stats = await adapter.getReturnStats({
-      startDate: startDate ? parseInt(startDate as string) : undefined,
-      endDate: endDate ? parseInt(endDate as string) : undefined,
+      startDate: await parseInstantParam(startDate as string | undefined, 'startDate', false),
+      endDate: await parseInstantParam(endDate as string | undefined, 'endDate', true),
     });
 
     res.json({

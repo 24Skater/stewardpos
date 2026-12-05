@@ -17,7 +17,7 @@ const getAuditLogs = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getAuditLogs }),
+    getAdapter: () => ({ getUserByEmail, getAuditLogs, getSettings: async () => null }),
   },
 }));
 

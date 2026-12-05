@@ -9,6 +9,10 @@ const idle = { data: undefined, isLoading: false, error: null };
 const campaignReport = { data: undefined as unknown, isLoading: false, error: null as unknown };
 const useCampaignReport = vi.fn((_range: unknown) => campaignReport);
 const reportCsv = vi.fn();
+const settingsState: { data: { features: object; timezone?: string } | undefined; isLoading: boolean } = {
+  data: { features: {} },
+  isLoading: false,
+};
 
 vi.mock('@/hooks/queries', () => ({
   useSalesReport: () => idle,
@@ -20,7 +24,8 @@ vi.mock('@/hooks/queries', () => ({
   useArAgingReport: () => idle,
   useMarginReport: () => idle,
   useCampaignReport: (range: unknown) => useCampaignReport(range),
-  useSettings: () => ({ data: { features: {} } }),
+  useSettings: () => settingsState,
+  useStoreTimezone: () => settingsState.data?.timezone ?? 'UTC',
   useRegisters: () => ({ data: [] }),
   useLocations: () => ({ data: [] }),
 }));
@@ -43,9 +48,30 @@ beforeEach(() => {
   vi.clearAllMocks();
   campaignReport.data = { from: 0, to: 1, campaigns: [figures] };
   campaignReport.error = null;
+  settingsState.data = { features: {} };
+  settingsState.isLoading = false;
 });
 
 const openTab = () => fireEvent.mouseDown(screen.getByRole('tab', { name: /campaigns/i }), { button: 0 });
+
+describe('the reports screen and the store zone', () => {
+  it('asks for nothing until the store settings have loaded, then asks once in the store zone', () => {
+    settingsState.data = undefined;
+    settingsState.isLoading = true;
+    const view = render(<MemoryRouter><AdminReports /></MemoryRouter>);
+
+    expect(screen.getByRole('status')).toHaveTextContent(/loading store settings/i);
+    expect(useCampaignReport).not.toHaveBeenCalled();
+
+    settingsState.data = { features: {}, timezone: 'Pacific/Tongatapu' };
+    settingsState.isLoading = false;
+    view.rerender(<MemoryRouter><AdminReports /></MemoryRouter>);
+
+    const asked = useCampaignReport.mock.calls.map(([range]) => range);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(new Set(asked.map((range) => JSON.stringify(range))).size).toBe(1);
+  });
+});
 
 describe('the Campaigns tab of the reports screen', () => {
   it('shows what each campaign raised in the picked range', async () => {

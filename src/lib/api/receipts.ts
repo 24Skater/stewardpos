@@ -4,8 +4,8 @@ import type { Order } from './types';
 
 export interface ReceiptSearchQuery {
   query?: string;
-  startDate?: number;
-  endDate?: number;
+  startDate?: number | string;
+  endDate?: number | string;
   customerEmail?: string;
   minAmount?: number;
   maxAmount?: number;

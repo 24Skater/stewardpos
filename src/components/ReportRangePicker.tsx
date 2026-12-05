@@ -1,13 +1,15 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { PERIOD_LABELS, periodRange, type ReportPeriod } from '@/lib/report-range';
+import { MAX_REPORT_DAYS, PERIOD_LABELS, periodRange, shiftDay, type ReportPeriod } from '@/lib/report-range';
 import type { ReportRangeQuery } from '@/lib/api';
 
 interface ReportRangePickerProps {
   period: ReportPeriod;
   range: ReportRangeQuery;
   onChange: (period: ReportPeriod, range: ReportRangeQuery) => void;
+  /** The store's IANA zone; presets are days in it. */
+  timeZone?: string;
 }
 
 const PRESETS: Exclude<ReportPeriod, 'custom'>[] = ['today', '7days', '30days'];
@@ -23,7 +25,7 @@ const PRESETS: Exclude<ReportPeriod, 'custom'>[] = ['today', '7days', '30days'];
  * screen-reader-accessible without any work, they carry the platform's own
  * locale handling, and the value is already the `YYYY-MM-DD` the API takes.
  */
-export default function ReportRangePicker({ period, range, onChange }: ReportRangePickerProps) {
+export default function ReportRangePicker({ period, range, onChange, timeZone }: ReportRangePickerProps) {
   const setCustom = (patch: Partial<ReportRangeQuery>) => {
     const next = { ...range, ...patch };
     // Typing a start after the end would ask the server for a backwards range
@@ -32,6 +34,11 @@ export default function ReportRangePicker({ period, range, onChange }: ReportRan
     if (next.from && next.to && next.from > next.to) {
       if (patch.from) next.to = next.from;
       else next.from = next.to;
+    }
+    // A report covers at most MAX_REPORT_DAYS days; move the other end rather than send a range the server refuses.
+    if (next.from && next.to && shiftDay(next.from, MAX_REPORT_DAYS - 1) < next.to) {
+      if (patch.from) next.to = shiftDay(next.from, MAX_REPORT_DAYS - 1);
+      else next.from = shiftDay(next.to, -(MAX_REPORT_DAYS - 1));
     }
     onChange('custom', next);
   };
@@ -48,7 +55,7 @@ export default function ReportRangePicker({ period, range, onChange }: ReportRan
             key={preset}
             variant={period === preset ? 'default' : 'outline'}
             aria-pressed={period === preset}
-            onClick={() => onChange(preset, periodRange(preset))}
+            onClick={() => onChange(preset, periodRange(preset, Date.now(), timeZone))}
           >
             {PERIOD_LABELS[preset]}
           </Button>

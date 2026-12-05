@@ -24,7 +24,7 @@ export {
   useVendors,
 } from './usePurchaseOrders';
 export { useBeginCardSetup, useCustomerMembership, useEnrol, useMembershipPlans, usePaySubscription, useRemoveCard, useSaveCard, useSavePlan, useSubscriptionAction, useSubscriptions } from './useMemberships';
-export { useSettings, useUpdateSettings } from './useSettings';
+export { useSettings, useStoreTimezone, useUpdateSettings } from './useSettings';
 export {
   useSalesReport,
   useTaxByRateReport,
