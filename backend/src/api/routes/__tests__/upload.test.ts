@@ -171,6 +171,62 @@ describe('POST /api/upload/:type', () => {
   });
 });
 
+describe('POST /api/upload/:type limits and malformed bodies', () => {
+  const post = () =>
+    request(app).post('/api/upload/logo').set('Authorization', `Bearer ${token()}`);
+
+  it('refuses a file over the 5MB limit with the size message, as a 400', async () => {
+    const big = Buffer.concat([png(), Buffer.alloc(5 * 1024 * 1024 + 1)]);
+
+    const response = await post().attach('file', big, { filename: 'big.png', contentType: 'image/png' });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error ?? response.body.message).toMatch(/larger than 5MB/i);
+  });
+
+  it('refuses a disallowed type with the type message, as a 400', async () => {
+    const response = await post().attach('file', Buffer.from('MZ'), {
+      filename: 'a.exe',
+      contentType: 'application/octet-stream',
+    });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error ?? response.body.message).toMatch(/images are allowed/i);
+  });
+
+  it('accepts a valid image', async () => {
+    const response = await post().attach('file', png(), attachment);
+
+    expect(response.status).toBe(200);
+    fs.rmSync(path.join(orgLogosDir, response.body.data.filename), { force: true });
+  });
+
+  it('answers a truncated multipart body with a 4xx, not a 500', async () => {
+    const response = await post()
+      .set('Content-Type', 'multipart/form-data; boundary=XX')
+      .send(
+        '--XX\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n' +
+          'Content-Type: image/png\r\n\r\nabc'
+      );
+
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+  });
+
+  it('answers a multipart request with no boundary with a 4xx, not a 500', async () => {
+    const response = await post().set('Content-Type', 'multipart/form-data').send('garbage');
+
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+  });
+
+  it('answers a body that is not multipart with a 400 and no file', async () => {
+    const response = await post().set('Content-Type', 'application/json').send({ file: 'x' });
+
+    expect(response.status).toBe(400);
+  });
+});
+
 describe('DELETE /api/upload/:type/:filename', () => {
   it('refuses a traversal sequence', async () => {
     // Express decodes the parameter, so this arrives as `../../../tmp/probe`.
