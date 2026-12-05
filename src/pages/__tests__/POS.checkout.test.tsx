@@ -157,7 +157,7 @@ function renderRegister() {
   );
 }
 
-const productTile = (name: string) => screen.findByRole('button', { name: new RegExp(`^${name},`) });
+const productTile = (name: string) => screen.findByRole('button', { name: new RegExp(`^${name}\\b`) });
 
 async function addShirt(times = 1) {
   const tile = await productTile('Blue Shirt');
@@ -236,7 +236,7 @@ describe('the catalog', () => {
 
     fireEvent.change(search, { target: { value: 'hood' } });
     expect(await productTile('Hoodie')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Blue Shirt,/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Blue Shirt\b/ })).not.toBeInTheDocument();
 
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(screen.getByText('No products found')).toBeInTheDocument();
@@ -251,7 +251,7 @@ describe('the catalog', () => {
     });
 
     expect(await productTile('Blue Shirt')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Hoodie,/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Hoodie\b/ })).not.toBeInTheDocument();
   });
 
   it('matches an alphanumeric product barcode typed exactly as printed', async () => {
@@ -262,8 +262,8 @@ describe('the catalog', () => {
       target: { value: 'SHIRT-01' },
     });
 
-    expect(screen.queryByRole('button', { name: /^Hoodie,/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Blue Shirt,/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Hoodie\b/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Blue Shirt\b/ })).toBeInTheDocument();
   });
 
   it('shows only the chosen category', async () => {
@@ -272,7 +272,7 @@ describe('the catalog', () => {
     fireEvent.click(screen.getAllByText('Outerwear')[0]);
 
     expect(await productTile('Hoodie')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Blue Shirt,/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Blue Shirt\b/ })).not.toBeInTheDocument();
   });
 });
 

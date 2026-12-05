@@ -100,7 +100,7 @@ beforeEach(() => {
 describe('POS open price', () => {
   it('opens the amount pad, adds the keyed price, and quotes it as openPriceCents', async () => {
     renderRegister();
-    fireEvent.click(await screen.findByRole('button', { name: /^Item,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Item\b/ }));
 
     const pad = await screen.findByRole('dialog');
     keyIn('2', '5', '0');
@@ -117,7 +117,7 @@ describe('POS open price', () => {
   it('keeps two prices of the same item on separate lines, and merges the same price', async () => {
     renderRegister();
     for (const digits of [['2', '5', '0'], ['5', '0', '0'], ['2', '5', '0']]) {
-      fireEvent.click(await screen.findByRole('button', { name: /^Item,/ }));
+      fireEvent.click(await screen.findByRole('button', { name: /^Item\b/ }));
       keyIn(...digits);
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Add' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -137,7 +137,7 @@ describe('POS open price', () => {
 
   it('sends openPriceCents on the order', async () => {
     renderRegister();
-    fireEvent.click(await screen.findByRole('button', { name: /^Item,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Item\b/ }));
     keyIn('7', '5');
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Add' }));
     fireEvent.click(await screen.findByRole('button', { name: /checkout/i }));
@@ -151,16 +151,16 @@ describe('POS open price', () => {
   it('hides open-price items on a register without the flag, and when the feature is off', async () => {
     registerQuery.data = { id: 'reg-1', allowOpenPrice: false };
     const { unmount } = renderRegister();
-    await screen.findByRole('button', { name: /^Blue Shirt,/ });
-    expect(screen.queryByRole('button', { name: /^Item,/ })).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: /^Blue Shirt\b/ });
+    expect(screen.queryByRole('button', { name: /^Item\b/ })).not.toBeInTheDocument();
     expect(screen.queryByText('+ Item')).not.toBeInTheDocument();
     unmount();
 
     registerQuery.data = { id: 'reg-1', allowOpenPrice: true };
     settingsQuery.data = { storeName: 'Shop', taxRateDefault: 0, config: {}, features: {} };
     renderRegister();
-    await screen.findByRole('button', { name: /^Blue Shirt,/ });
-    expect(screen.queryByRole('button', { name: /^Item,/ })).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: /^Blue Shirt\b/ });
+    expect(screen.queryByRole('button', { name: /^Item\b/ })).not.toBeInTheDocument();
   });
 
   it('offers a generic Item key that opens the pad', async () => {

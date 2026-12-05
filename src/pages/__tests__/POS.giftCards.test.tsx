@@ -117,10 +117,10 @@ describe('gift cards on the register', () => {
   it('shows nothing gift-card related when the feature is off', async () => {
     settingsQuery.data = { ...settingsWith(), features: {} };
     renderRegister();
-    await screen.findByRole('button', { name: /^Latte,/ });
+    await screen.findByRole('button', { name: /^Latte\b/ });
     expect(screen.queryByRole('button', { name: /gift card/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /balance/i })).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
     const dialog = await checkout();
     expect(within(dialog).queryByLabelText(/gift card/i)).not.toBeInTheDocument();
   });
@@ -168,7 +168,7 @@ describe('gift cards on the register', () => {
     lookup.mockResolvedValue({ id: 'gc1', last4: 'WXYZ', status: 'active', balanceCents: 150, expiresAt: null });
     mutateAsync.mockResolvedValue({ id: 'order-2', subtotal: 4, discountTotal: 0, taxTotal: 0, total: 4, items: [] });
     renderRegister();
-    fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
     const dialog = await checkout();
 
     fireEvent.change(within(dialog).getByLabelText('Gift Card'), { target: { value: 'abcd-efgh' } });
@@ -193,7 +193,7 @@ describe('gift cards on the register', () => {
       })
     );
     renderRegister();
-    fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
     const dialog = await checkout();
     fireEvent.change(within(dialog).getByLabelText('Gift Card'), { target: { value: 'WRONG' } });
     fireEvent.click(within(dialog).getByTestId('apply-gift-card'));
@@ -204,7 +204,7 @@ describe('gift cards on the register', () => {
   it('refuses a card that is not active', async () => {
     lookup.mockResolvedValue({ id: 'gc1', last4: 'WXYZ', status: 'void', balanceCents: 0, expiresAt: null });
     renderRegister();
-    fireEvent.click(await screen.findByRole('button', { name: /^Latte,/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Latte\b/ }));
     const dialog = await checkout();
     fireEvent.change(within(dialog).getByLabelText('Gift Card'), { target: { value: 'CODE' } });
     fireEvent.click(within(dialog).getByTestId('apply-gift-card'));
