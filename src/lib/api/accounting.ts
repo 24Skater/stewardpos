@@ -82,6 +82,8 @@ export const accountingApi = {
   qboConnect: () => apiClient.post<{ authorizeUrl: string }>(`${base}/qbo/connect`, {}),
   qboTest: () => apiClient.post<{ ok: boolean; message: string }>(`${base}/qbo/test`, {}),
   qboDisconnect: () => apiClient.delete<null>(`${base}/qbo`),
-  journalCsv: (range: JournalRange) => apiClient.getBlob(`${base}/journal.csv${qs(range)}`),
-  journalFile: (format: JournalFormat, range: JournalRange) => apiClient.getBlob(`${base}/journal.${format}${qs(range)}`),
+  journalCsv: (range: JournalRange, campaigns = false) =>
+    apiClient.getBlob(`${base}/journal.csv${qs({ ...range, campaigns: campaigns ? '1' : undefined })}`),
+  journalFile: (format: JournalFormat, range: JournalRange, campaigns = false) =>
+    apiClient.getBlob(`${base}/journal.${format}${qs({ ...range, campaigns: campaigns ? '1' : undefined })}`),
 };

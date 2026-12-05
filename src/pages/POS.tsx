@@ -27,7 +27,7 @@ import type {
 } from "@/lib/api";
 import { useLoyaltyLookup } from "@/hooks/queries/useLoyalty";
 import { useCustomerMembership } from "@/hooks/queries/useMemberships";
-import { useCreateOrder, useCurrentShift, useEndShift, useProducts, useRegister, useSettings } from "@/hooks/queries";
+import { useCreateOrder, useCurrentShift, useEndShift, useOpenCampaigns, useProducts, useRegister, useSettings } from "@/hooks/queries";
 import { openPriceBounds } from "@/lib/open-price";
 import { useRegisterHeartbeat } from "@/hooks/useRegisterHeartbeat";
 import { useIdleLock } from "@/hooks/useIdleLock";
@@ -441,6 +441,10 @@ export default function POS() {
   // The one donation on this sale, in cents; the server checks and prices it.
   const [donation, setDonation] = useState<number | null>(null);
   const [donationOpen, setDonationOpen] = useState(false);
+  // The campaign (fundraiser) for this sale: undefined until the cashier touches the picker, then the register's default applies.
+  const [campaignChoice, setCampaignChoice] = useState<string | undefined>(undefined);
+  const openCampaigns = useOpenCampaigns();
+  const selectedCampaign = campaignChoice ?? openCampaigns.data?.defaultCampaignId ?? '';
   const [issuedCards, setIssuedCards] = useState<GiftCardIssued[]>([]);
   const [giftSellOpen, setGiftSellOpen] = useState(false);
   const [giftBalanceOpen, setGiftBalanceOpen] = useState(false);
@@ -1066,12 +1070,15 @@ export default function POS() {
   const giftCardsField = () =>
     giftSales.length ? { giftCards: giftSales.map((amountCents) => ({ amountCents })) } : {};
   const donationField = () => (donation ? { donation: { amountCents: donation } } : {});
+  // Always explicit once the register's open campaigns are known, so a queued offline sale keeps what was chosen here.
+  const campaignField = () => (openCampaigns.data ? { campaignId: selectedCampaign || null } : {});
 
   /** Clears the gift card parts of a finished sale and holds any new codes for the one-time dialog. */
   const finishGiftCards = (issued?: GiftCardIssued[]) => {
     setIssuedCards(issued ?? []);
     setGiftSales([]);
     setDonation(null);
+    setCampaignChoice(undefined);
     setAppliedGift(null);
     // The response carried plaintext codes; do not leave it in the mutation's retained result.
     if (issued?.length) createOrder.reset();
@@ -1140,6 +1147,7 @@ export default function POS() {
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
         ...donationField(),
+        ...campaignField(),
         ...loyaltyField(),
         ...memberField(),
         paymentMethod: customTender?.name ?? selectedPaymentMethod,
@@ -1398,6 +1406,7 @@ export default function POS() {
         ...(taxExemption ? { taxExemption } : {}),
         ...giftCardsField(),
         ...donationField(),
+        ...campaignField(),
         ...loyaltyField(),
         ...memberField(),
         paymentMethod: 'Card',
@@ -2086,6 +2095,23 @@ export default function POS() {
               value={tip}
               onChange={setTip}
             />
+          )}
+
+          {(openCampaigns.data?.campaigns.length ?? 0) > 0 && (
+            <div className="border-t pt-4">
+              <Label htmlFor="sale-campaign" className="text-sm font-medium mb-2 block">Campaign</Label>
+              <select
+                id="sale-campaign"
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                value={selectedCampaign}
+                onChange={(e) => setCampaignChoice(e.target.value)}
+              >
+                <option value="">None</option>
+                {openCampaigns.data?.campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
           )}
 
           {/* Payment Method Selector */}

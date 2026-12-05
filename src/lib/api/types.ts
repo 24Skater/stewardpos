@@ -311,6 +311,8 @@ export interface Order {
   createdAt: number;
   /** Includes any donation; `donationCents` is the part of it that is a gift. */
   donationCents?: number;
+  /** The campaign (fundraiser) the sale is tagged with, if any. */
+  campaignId?: string | null;
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -510,6 +512,8 @@ export interface CreateOrderRequest {
   giftCards?: GiftCardSale[];
   /** A donation: an amount only; never taxed or discounted, and the server checks it. */
   donation?: DonationSale;
+  /** The campaign chosen at the register; null clears the register's default, absent takes it. */
+  campaignId?: string | null;
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */
   customerId?: string;

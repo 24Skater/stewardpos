@@ -10,6 +10,8 @@ export { qs } from './qs';
 export * from './types';
 
 export { adminApi } from './admin';
+export { campaignsApi } from './campaigns';
+export type { Campaign, CampaignFigures, CampaignInput, CampaignReport, CampaignReportQuery, OpenCampaigns } from './campaigns';
 export { apiKeysApi } from './apiKeys';
 export { authApi } from './auth';
 export { componentsApi } from './components';
