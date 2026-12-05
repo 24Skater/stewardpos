@@ -71,7 +71,7 @@ afterAll(async () => {
   else process.env.RATE_LIMIT_MAX_LOGIN_ATTEMPTS = savedLoginLimit;
   Object.assign(config.platform, original);
   await h.query('DELETE FROM products WHERE description = $1', [mark]);
-  for (const table of ['audit_logs', 'user_invites', 'user_roles', 'users', 'roles', 'settings', 'products']) {
+  for (const table of ['audit_logs', 'tender_types', 'user_invites', 'user_roles', 'users', 'roles', 'settings', 'products']) {
     await h.query(`DELETE FROM ${table} WHERE org_id = ANY($1)`, [[ORG_A, ORG_B, ORG_C]]);
   }
   await h.query('DELETE FROM identities WHERE email ILIKE $1', [`%${mark}%`]);
