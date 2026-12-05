@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { PERIOD_LABELS, periodRange, type ReportPeriod } from '@/lib/report-range';
+import { MAX_REPORT_DAYS, PERIOD_LABELS, periodRange, shiftDay, type ReportPeriod } from '@/lib/report-range';
 import type { ReportRangeQuery } from '@/lib/api';
 
 interface ReportRangePickerProps {
@@ -34,6 +34,11 @@ export default function ReportRangePicker({ period, range, onChange, timeZone }:
     if (next.from && next.to && next.from > next.to) {
       if (patch.from) next.to = next.from;
       else next.from = next.to;
+    }
+    // A report covers at most MAX_REPORT_DAYS days; move the other end rather than send a range the server refuses.
+    if (next.from && next.to && shiftDay(next.from, MAX_REPORT_DAYS - 1) < next.to) {
+      if (patch.from) next.to = shiftDay(next.from, MAX_REPORT_DAYS - 1);
+      else next.from = shiftDay(next.to, -(MAX_REPORT_DAYS - 1));
     }
     onChange('custom', next);
   };

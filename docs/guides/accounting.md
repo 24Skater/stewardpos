@@ -38,7 +38,14 @@ Use the Format picker to download a file that imports into QuickBooks Online, Qu
 
 ## Days and time zones
 
-Reports, exports and the books all count a day the same way: a calendar day in the store time zone (Settings > time zone, an IANA name such as America/Los_Angeles). A 22:00 sale in Los Angeles counts on that local day in Sales by day, the report totals, the CSV exports and the journal, not on the next UTC day. "Today", "Last 7 Days" and "Last 30 Days" are store days, and a day is 23 or 25 hours long on the days the clocks change. If the time zone is blank or not a real zone, the store counts in UTC. The hourly report keeps using each register's location time zone. Stores with locations in different zones still use the one store zone for daily figures.
+Reports, exports and the books all count a day the same way: a calendar day in the store time zone (Settings > time zone, an IANA name such as America/Los_Angeles). A 22:00 sale in Los Angeles counts on that local day in Sales by day, the report totals, the CSV exports and the journal, not on the next UTC day. "Today", "Last 7 Days" and "Last 30 Days" are store days, and a day is 23 or 25 hours long on the days the clocks change. The month, week and trending exports use store months, weeks (Sunday start) and days too, so they match the Reports screen for the same period.
+
+- Settings refuses a time zone the server does not know ("Unknown time zone"); leaving it empty means UTC. If an older saved zone is not recognised, Settings shows a warning and reports count in UTC until you pick one.
+- Report screens wait for your settings to load before asking for figures, so they never show a UTC day first.
+- A report covers at most 366 days; a longer range gets a clear error. Date filters accept either a day (`2026-12-05`, read in the store zone, the whole day included) or epoch milliseconds.
+- A quote's "valid until" date is a promise to the customer and is still printed as a UTC date.
+- The hourly report keeps using each register's location time zone. Stores with locations in different zones still use the one store zone for daily figures.
+- "Generated" dates and file names on exports are not yet store days.
 
 ## Not covered yet
 

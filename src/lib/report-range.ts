@@ -11,6 +11,9 @@ import { formatInstant, fromZonedInput } from './timeClockFormat';
  */
 export type ReportPeriod = 'today' | '7days' | '30days' | 'custom';
 
+/** The most days one report may cover; the server refuses more. */
+export const MAX_REPORT_DAYS = 366;
+
 export const PERIOD_LABELS: Record<Exclude<ReportPeriod, 'custom'>, string> = {
   today: 'Today',
   '7days': 'Last 7 Days',
@@ -28,6 +31,17 @@ export function toDateInput(ms: number, timeZone?: string): string {
     return formatInstant(new Date(ms).toISOString(), timeZone || 'UTC').slice(0, 10);
   } catch {
     return new Date(ms).toISOString().slice(0, 10);
+  }
+}
+
+/** Whether the runtime knows this IANA zone; a blank zone means UTC and is fine. */
+export function isKnownTimeZone(timeZone: string | undefined): boolean {
+  if (!timeZone) return true;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
   }
 }
 

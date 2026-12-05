@@ -46,7 +46,20 @@ interface Quote {
   items: { description: string; quantity: number; lineTotal: number }[];
 }
 
+/** Reports count days in the store's zone, so nothing is requested until settings have loaded. */
 export default function AdminReports() {
+  const { isLoading } = useSettings();
+  if (isLoading) {
+    return (
+      <AdminLayout>
+        <p role="status" className="p-8 text-muted-foreground">Loading store settings...</p>
+      </AdminLayout>
+    );
+  }
+  return <AdminReportsBody />;
+}
+
+function AdminReportsBody() {
   const timeZone = useStoreTimezone();
   const [period, setPeriod] = useState<ReportPeriod>('today');
   // Only a hand-picked range is stored; a preset is worked out from the store's zone, so it is right once settings load.

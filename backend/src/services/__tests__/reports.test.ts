@@ -110,6 +110,43 @@ describe('parseRange', () => {
     await expect(reports.parseRange({ from: 'last tuesday' }, NOW)).rejects.toThrow(ValidationError);
   });
 
+  it('takes a day and epoch milliseconds in either order', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+    const dayStart = Date.parse('2026-12-05T08:00:00.000Z');
+    const dayEnd = Date.parse('2026-12-06T07:59:59.999Z');
+
+    expect(await reports.parseRange({ from: '2026-12-05', to: String(dayEnd) }, NOW)).toEqual({ from: dayStart, to: dayEnd });
+    expect(await reports.parseRange({ from: String(dayStart), to: '2026-12-05' }, NOW)).toEqual({ from: dayStart, to: dayEnd });
+  });
+
+  it('includes a 23:30 store-time sale on the "to" day and nothing after midnight', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+    const sale = Date.parse('2026-12-06T07:30:00.000Z'); // 23:30 on 5 December in Los Angeles
+    const after = Date.parse('2026-12-06T08:00:00.000Z'); // 00:00 on 6 December
+
+    const range = await reports.parseRange({ from: '2026-12-01', to: '2026-12-05' }, NOW);
+
+    expect(sale >= range.from && sale <= range.to).toBe(true);
+    expect(after > range.to).toBe(true);
+  });
+
+  it('allows 366 days, even across a 25-hour day, and refuses more with a clear message', async () => {
+    getSettings.mockResolvedValue({ timezone: 'America/Los_Angeles' });
+
+    await expect(reports.parseRange({ from: '2026-01-01', to: '2026-12-31' }, NOW)).resolves.toBeDefined();
+    await expect(reports.parseRange({ from: '2025-11-02', to: '2026-11-02' }, NOW)).resolves.toBeDefined();
+    await expect(reports.parseRange({ from: '2025-01-01', to: '2026-01-02' }, NOW)).rejects.toThrow(
+      'A report covers at most 366 days'
+    );
+  });
+
+  it('applies the cap to epoch milliseconds and to an open start', async () => {
+    const day = 24 * 60 * 60 * 1000;
+
+    await expect(reports.parseRange({ from: '0', to: String(400 * day) }, NOW)).rejects.toThrow(ValidationError);
+    await expect(reports.parseRange({ from: '2024-01-01' }, NOW)).rejects.toThrow('at most 366 days');
+  });
+
   it('refuses a date that does not exist', async () => {
     await expect(reports.parseRange({ from: '2026-02-31' }, NOW)).rejects.toThrow(ValidationError);
   });

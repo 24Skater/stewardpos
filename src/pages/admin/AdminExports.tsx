@@ -390,7 +390,7 @@ export default function AdminExports() {
         }
 
         case 'sales-mom': {
-          const data = generateSalesMoMReport(filteredOrders);
+          const data = generateSalesMoMReport(filteredOrders, timeZone);
           if (format === 'pdf') {
             await exportSalesMoMToPDF(data);
           } else if (format === 'excel') {
@@ -402,7 +402,7 @@ export default function AdminExports() {
         }
         
         case 'sales-wow': {
-          const data = generateSalesWoWReport(filteredOrders);
+          const data = generateSalesWoWReport(filteredOrders, timeZone);
           if (format === 'pdf') {
             await exportSalesWoWToPDF(data);
           } else if (format === 'excel') {
@@ -438,7 +438,7 @@ export default function AdminExports() {
         }
         
         case 'trending': {
-          const { productTrends, serviceTrends } = generateTrendingReport(filteredOrders, filteredQuotes);
+          const { productTrends, serviceTrends } = generateTrendingReport(filteredOrders, filteredQuotes, 30, timeZone);
           if (format === 'pdf') {
             await exportTrendingToPDF(productTrends, serviceTrends);
           } else if (format === 'excel') {
@@ -582,7 +582,7 @@ export default function AdminExports() {
         
         case 'returns-monthly': {
           const filteredReturns = filterByDateRange(returns);
-          const data = generateReturnsMonthlyReport(filteredReturns);
+          const data = generateReturnsMonthlyReport(filteredReturns, timeZone);
           if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Monthly Returns', data }], 'returns-monthly.xlsx'));
           } else {

@@ -183,7 +183,8 @@ export interface QuoteDocument {
 
 export function quotePdfData(quote: QuoteDocument, customer: CustomerLike | null, timeZone?: string): PdfDocumentData {
   const dates = [{ label: 'Issued', value: dateOnly(quote.createdAt, timeZone) }];
-  if (quote.expiresAt) dates.push({ label: 'Valid until', value: dateOnly(quote.expiresAt, timeZone) });
+  // Valid-until stays a UTC date: it is a promise to the customer and a client may store it as a UTC-midnight instant.
+  if (quote.expiresAt) dates.push({ label: 'Valid until', value: dateOnly(quote.expiresAt) });
   return {
     kind: 'quote',
     number: quoteNumber(String(quote.id)),

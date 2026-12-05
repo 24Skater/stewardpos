@@ -667,12 +667,26 @@ const flexibleUrl = z.string()
   .optional()
   .nullable();
 
+function isKnownTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const updateSettingsSchema = z.object({
   taxRateDefault: z.number().min(0).max(1).optional(),
   storeName: z.string().optional(),
   storeEmail: z.string().email().optional().nullable().or(z.literal('')),
   storePhone: z.string().optional().nullable(),
-  timezone: z.string().optional(),
+  // An unknown zone would silently make every report count in UTC; empty means UTC.
+  timezone: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? 'UTC' : value))
+    .refine((value) => value === undefined || isKnownTimeZone(value), { message: 'Unknown time zone' }),
   logoUrl: flexibleUrl,
   iconUrl: flexibleUrl,
   brandColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional().nullable().or(z.literal('')),

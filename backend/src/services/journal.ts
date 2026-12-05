@@ -14,7 +14,7 @@ import { CUSTOM_REF_PREFIX } from '../adapters/db/tenderTypes';
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_RANGE_DAYS = 366;
+export const MAX_RANGE_DAYS = 366;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const TENDERS = ['cash', 'card', 'gift_card', 'store_credit', 'membership_credit', 'zelle', 'other'];
 

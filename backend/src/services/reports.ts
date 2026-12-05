@@ -2,6 +2,7 @@ import { ValidationError } from '../utils/errors';
 import { toCents, toDollars } from './pricing';
 import db from './database';
 import { liabilityToDollars } from './giftCards';
+import { MAX_RANGE_DAYS } from './journal';
 import { dayRangeMs, storeTimezone, storeToday } from './invoices';
 import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
@@ -104,6 +105,10 @@ export async function parseRange(
 
   if (from > to) {
     throw new ValidationError('The start of the range must not be after its end');
+  }
+  // Rounded so a 366-day span that crosses a 25-hour day is still 366 days.
+  if (Math.round((to - from + 1) / MS_PER_DAY) > MAX_RANGE_DAYS) {
+    throw new ValidationError(`A report covers at most ${MAX_RANGE_DAYS} days`);
   }
 
   return { from, to };

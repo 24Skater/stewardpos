@@ -3,7 +3,7 @@ import { audit } from './audit';
 import { sendEmail, type EmailStatus } from './email';
 import { renderTemplate } from './templates';
 import { toCents } from './pricing';
-import { dateInZone, storeTimezone } from './invoices';
+import { storeTimezone } from './invoices';
 import * as invoices from './invoices';
 import {
   formatCents,
@@ -146,7 +146,8 @@ export async function sendQuote(req: AuthRequest, id: string) {
       number: quoteNumber(before.id),
       customerName: customer?.name ?? '',
       total: formatCents(toCents(before.total)),
-      validUntil: before.expiresAt ? dateInZone(new Date(before.expiresAt).getTime(), await storeTimezone()) : 'further notice',
+      // UTC date on purpose, as on the PDF: a promise to the customer, possibly stored as a UTC-midnight instant.
+      validUntil: before.expiresAt ? new Date(before.expiresAt).toISOString().slice(0, 10) : 'further notice',
     },
     pdf
   );

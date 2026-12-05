@@ -103,7 +103,9 @@ export default function AdminReceipts() {
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState<ReceiptSettings>({});
   const [searchQuery, setSearchQuery] = useState('');
-  const [startDate, setStartDate] = useState<Date | undefined>(subMonths(new Date(), 1));
+  // Nothing is fetched until the store zone is known, so the default start (a month back) is a store day.
+  const [ready, setReady] = useState(false);
+  const [startDate, setStartDate] = useState<Date | undefined>(undefined);
   // No default end: the search runs to now, so no browser-local "today" decides which day a sale falls on.
   const [endDate, setEndDate] = useState<Date | undefined>(undefined);
   const [paymentFilter, setPaymentFilter] = useState<string>('all');
@@ -142,9 +144,16 @@ export default function AdminReceipts() {
   };
 
   useEffect(() => {
-    loadReceipts();
-    loadSettings();
-  }, [page, startDate, endDate, paymentFilter]);
+    void (async () => {
+      const loaded = await loadSettings();
+      setStartDate(subMonths(parseISO(toDateInput(Date.now(), loaded?.timezone || 'UTC')), 1));
+      setReady(true);
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (ready) loadReceipts();
+  }, [ready, page, startDate, endDate, paymentFilter]);
 
   /**
    * Fetch a page of receipts.
@@ -191,12 +200,14 @@ export default function AdminReceipts() {
     }
   };
 
-  const loadSettings = async () => {
+  const loadSettings = async (): Promise<ReceiptSettings | undefined> => {
     try {
       const res = (await adminApi.settings.get()) as unknown as ReceiptSettings;
       setSettings(res);
+      return res;
     } catch (error) {
       console.error('Failed to load receipt settings:', error);
+      return undefined;
     }
   };
 
