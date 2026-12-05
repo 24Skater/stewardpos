@@ -3,16 +3,17 @@
  *
  * Without this file ESLint walks up to the repository root and finds a
  * browser/React flat config built against typescript-eslint v8, which needs
- * ESLint 9 — while `backend/` resolves ESLint 8.57 locally. The result was that
+ * ESLint 9 or later, while `backend/` had its own older ESLint. The result was that
  * `npm run lint` crashed instead of linting, and backend source had never been
  * linted at all.
  *
- * Flat config (8.57 supports it) and CommonJS, because `backend/package.json`
+ * Flat config and CommonJS, because `backend/package.json`
  * declares no `"type": "module"`.
  */
 
-const tsParser = require('@typescript-eslint/parser');
-const tsPlugin = require('@typescript-eslint/eslint-plugin');
+const tseslint = require('typescript-eslint');
+const tsParser = tseslint.parser;
+const tsPlugin = tseslint.plugin;
 const globals = require('globals');
 
 module.exports = [
