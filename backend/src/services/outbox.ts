@@ -44,6 +44,8 @@ export async function enqueueEvent(adapter: OutboxAdapter, type: EventType, data
 
 /** One line of a new order as a kitchen display or online store needs it. Amounts are dollars, like every other order event. */
 export interface OrderCreatedLine {
+  /** 'donation' for a donation line, which a receiver may ignore or route; else 'item'. */
+  kind: 'donation' | 'item';
   name: string;
   quantity: number;
   modifiers: { name: string }[];
@@ -67,6 +69,8 @@ export interface OrderCreatedData {
   paid: boolean;
   customer: { name: string | null };
   card: OrderCreatedCard | null;
+  /** The campaign (fundraiser) the sale is tagged with, or null. */
+  campaign: { id: string; name: string } | null;
   lines: OrderCreatedLine[];
 }
 
@@ -116,7 +120,9 @@ interface CreatedOrderLike {
   pickupCode?: unknown;
   paid?: unknown;
   customerName?: unknown;
-  items?: { nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
+  payments?: unknown;
+  campaign?: { id: string; name: string } | null;
+  items?: { kind?: unknown; nameSnapshot?: unknown; quantity?: unknown; notes?: unknown; lineTotal?: unknown; modifiers?: { name?: unknown }[] }[];
 }
 
 /** The order as created plus the additive fields in `OrderCreatedData`. */
@@ -126,6 +132,10 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
   const { cardReceipt: _receipt, cardAuthCode: _authCode, ...rest } = created as T & { cardAuthCode?: unknown };
   return {
     ...(rest as T),
+    // A payment reference (a confirmation or check number) stays with the shop, like the card receipt above.
+    ...(Array.isArray(rest.payments)
+      ? { payments: rest.payments.map(({ reference: _reference, ...payment }: Record<string, unknown>) => payment) }
+      : {}),
     card: cardFor(created),
     orderId: String(created.id),
     source: externalSource ?? 'pos',
@@ -135,7 +145,9 @@ export function withOrderCreatedData<T extends CreatedOrderLike>(created: T): T 
     pickupCode: (created.pickupCode as string | null | undefined) ?? null,
     paid: created.paid !== false,
     customer: { name: (created.customerName as string | null | undefined) ?? null },
+    campaign: created.campaign ?? null,
     lines: (created.items ?? []).map((item) => ({
+      kind: item.kind === 'donation' ? ('donation' as const) : ('item' as const),
       name: String(item.nameSnapshot ?? ''),
       quantity: Number(item.quantity),
       modifiers: (item.modifiers ?? []).map((m) => ({ name: String(m.name) })),

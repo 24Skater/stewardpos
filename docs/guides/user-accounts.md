@@ -8,11 +8,60 @@ cashier PIN (see [register-management.md](./register-management.md)).
 
 - **Add User** takes a name, email, starting password and one or more roles.
   The password must pass the same policy the sign-in screen enforces.
-- **Edit** changes name, email, roles or password (leave the password blank to
+- **Edit** changes name, roles or password (leave the password blank to
   keep it), and whether the person may approve manager overrides at the till.
-- **Deactivate** stops a user signing in from their next request onward. Their
+  The sign-in email cannot be changed here: it belongs to the person's sign-in
+  identity.
+- **Deactivate** stops a user signing in from their next request onward. Someone who types the right
+  password for a deactivated account is told "This account is not active. Ask an administrator to
+  reactivate it." (HTTP 403); a wrong password still gets the same "Invalid credentials" as for any
+  unknown address, so the message never confirms an account exists. On a hosted organization this is
+  about that organization's row only. Their
   sales, shifts and audit history stay attached to them; **Reactivate** undoes it.
 - New users appear in **Cashier PINs** below, where they can be given a PIN.
+
+### Sign-in identity, passwords and lockout
+
+Each person's password, failed-attempt counter, lock and forced-change flag live
+on a **sign-in identity** (T-62b, `docs/plans/T-62-MULTI-ORG-DESIGN.md`), not on
+the per-organization user row. Today every identity has one user row, so
+nothing looks different, with these effects:
+
+- Five wrong passwords lock the identity for 15 minutes. **Unlock** (Cashier
+  PINs screen) clears it, but only for a person who has a user row in no other
+  organization; otherwise the lock clears on its own.
+- Setting someone's password from **Edit** follows the same rule: an admin
+  cannot set the password of a person who also works in another organization.
+- A password change, an admin reset or a lockout ends every older session of
+  that person, in every organization, at their next request. Changing your own
+  password signs you in again with a fresh session. Till (PIN) sessions are
+  not affected.
+
+### Adding people on a hosted organization
+
+On a hosted organization **Add user** sends an invite: the person gets a one-time link (72 hours) and
+the admin sets no password. If the person already has a StewardPOS sign-in from another organization,
+they enter that password on the accept page, which adds this organization to their sign-in without
+changing it; otherwise they choose one. Until they accept, the user cannot sign in with a password and
+you cannot set one for them. A user who has not accepted can still be given a PIN for the till. Standalone
+installs keep the current form, where the admin types the password.
+
+On a hosted organization the Add User dialog has no password field and its button reads **Send invite**. When the invite goes out you see "Invite sent to <email>". If the email could not be sent, a message stays at the top of the list until you dismiss it, and **Resend invite** on that person's row tries again.
+
+If the email does not arrive (the admin is told when it could not be sent), use **Resend invite** on that
+person's row. It appears only for a user who has not accepted yet; each resend replaces the earlier link,
+so only the newest one works, and the link is only ever emailed, never shown to the admin.
+
+### Working in several organizations
+
+A person who works in two or more hosted organizations sees an **organization** menu in the admin
+sidebar (T-62d). Choosing one signs them in to that organization on its own web address: the server
+hands the browser a one-time link that works for 60 seconds, once, only on that organization's
+address, and only while they are still an active, back-office user there. The session in the first
+organization stays open. Removing someone from an organization removes it from their menu and ends
+their access there only. The menu is not shown on a standalone install or to someone in one
+organization, and a cashier on a PIN session cannot use it. Organizations never see which others a
+person belongs to.
 
 ### Lockout protection
 

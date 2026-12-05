@@ -14,7 +14,7 @@ let spendAfterRead = false;
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
   calls.push({ text, values });
   if (text.startsWith('INSERT INTO organizations')) return { rows: [{ id: ORG }] };
-  if (text === 'SELECT id, email, must_change_password FROM users') return { rows: users };
+  if (text === 'SELECT id, email, must_change_password, identity_id FROM users') return { rows: users };
   if (text.startsWith('SELECT used_at FROM user_invites')) {
     const seen = invites;
     // The accept that wins the race commits after this read and before the replay's DELETE.
@@ -29,6 +29,10 @@ vi.mock('../dbPools', () => ({
   appPoolConfig: () => ({}),
   withPool: (_cfg: unknown, fn: (pool: unknown) => unknown) => fn({ connect: async () => ({ query, release: vi.fn() }) }),
 }));
+const setIdentityPassword = vi.fn();
+const identityHasOtherOrgs = vi.fn();
+vi.mock('../systemDb', () => ({ setIdentityPassword, identityHasOtherOrgs }));
+vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 const sendEmail = vi.fn();
 vi.mock('../email', () => ({ sendEmail }));
 const warn = vi.fn();
@@ -49,6 +53,8 @@ beforeEach(() => {
   invites = [];
   userInsertConflicts = false;
   spendAfterRead = false;
+  setIdentityPassword.mockReset().mockResolvedValue(undefined);
+  identityHasOtherOrgs.mockReset().mockResolvedValue(false);
   sendEmail.mockReset().mockResolvedValue({ status: 'sent', detail: 'ok' });
   warn.mockReset();
   config.platform.rootDomain = 'platform.test';
@@ -81,6 +87,14 @@ describe('provisionOrg owner invite', () => {
     const at = (prefix: string) => calls.findIndex((c) => c.text.startsWith(prefix));
     expect(at('SELECT pg_advisory_xact_lock')).toBeGreaterThan(-1);
     expect(at('SELECT pg_advisory_xact_lock')).toBeLessThan(at('SELECT used_at FROM user_invites'));
+  });
+
+  it('seeds the Zelle payment type, off, and leaves it alone on a replay', async () => {
+    await provisionOrg(request);
+
+    const seed = calls.find((c) => c.text.startsWith('INSERT INTO tender_types'))!;
+    expect(seed.text).toContain("'Zelle', FALSE, 'optional'");
+    expect(seed.text).toContain('ON CONFLICT DO NOTHING');
   });
 
   it('issues no new invite when the one it read as unused is spent before its DELETE', async () => {
@@ -160,6 +174,15 @@ describe('provisionOrg owner invite', () => {
     expect(String(reset.values[1])).toMatch(/^\$2[aby]\$/);
   });
 
+  it('also replaces it on the identity, which is what sign-in reads, and only after COMMIT', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: true, identity_id: 'i1' }];
+
+    await provisionOrg(request);
+
+    expect(setIdentityPassword).toHaveBeenCalledWith({}, 'i1', expect.stringMatching(/^\$2[aby]\$/));
+    expect(calls.some((c) => c.text === 'COMMIT')).toBe(true);
+  });
+
   it('does not touch the password of an owner who is only waiting on an invite', async () => {
     users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: false }];
     invites = [{ used_at: null }];
@@ -190,11 +213,32 @@ describe('provisionOrg owner invite', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it('keeps an owner email used in another org a 409', async () => {
+  it('sends an invite, not a 409, for an owner address another org already uses (T-62c)', async () => {
+    const result = await provisionOrg(request);
+
+    expect(result.ok && result.created).toBe(true);
+    expect(inviteInsert()).toBeDefined();
+    // The owner row is created unlinked; the insert is per org, so another org's row cannot collide with it.
+    const insert = calls.find((c) => c.text.startsWith('INSERT INTO users'))!;
+    expect(insert.text).toContain('ON CONFLICT (org_id, lower(email)) DO NOTHING');
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a replay that lost a race on the owner row to the invite that won', async () => {
     userInsertConflicts = true;
 
-    expect(await provisionOrg(request)).toEqual({ ok: false, status: 409, error: 'owner_email_taken' });
+    expect(await provisionOrg(request)).toEqual({ ok: true, created: true });
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('does not reset the password of an owner identity that also works in another org', async () => {
+    users = [{ id: 'u1', email: 'pastor@example.com', must_change_password: true, identity_id: 'ident-1' }];
+    invites = [{ used_at: null }];
+    identityHasOtherOrgs.mockResolvedValue(true);
+
+    await provisionOrg(request);
+
+    expect(setIdentityPassword).not.toHaveBeenCalled();
   });
 
   it('issues no invite when the console names no owner', async () => {

@@ -3,7 +3,7 @@ import { audit } from './audit';
 import { actorOf } from './giftCards';
 import { priceDocument, type DocumentLine } from './documentPricing';
 import { toCents, toDollars } from './pricing';
-import { validateTender } from './tender';
+import { resolveCustomTenders, validateTender } from './tender';
 import { resolveCallerRegister } from '../api/middleware/registerContext';
 import type { AuthRequest } from '../api/middleware/auth';
 import type {
@@ -165,6 +165,8 @@ export interface PaymentInput {
   method: InvoicePaymentMethod | 'store_credit' | 'gift_card';
   amountCents: number;
   reference?: string;
+  /** The shop's payment type, for method 'custom'. */
+  tenderTypeId?: string;
 }
 
 const REGISTER_HEADERS = ['x-register-token', 'x-register-id'];
@@ -172,7 +174,8 @@ const REGISTER_HEADERS = ['x-register-token', 'x-register-id'];
 /**
  * A payment can be taken at a register. It carries one only when the request names it (the same
  * headers checkout uses), never by guessing a default: a back-office payment must not land in
- * somebody's till. A cash payment at a register with an open drawer is attached to that session.
+ * somebody's till. A payment at a register with an open drawer is attached to that session, so the drawer
+ * close lists it by tender; only cash is refused where the register takes none.
  */
 async function registerContext(
   req: AuthRequest,
@@ -180,8 +183,7 @@ async function registerContext(
 ): Promise<{ registerId: string | null; drawerSessionId: string | null }> {
   if (!REGISTER_HEADERS.some((name) => req.headers[name])) return { registerId: null, drawerSessionId: null };
   const register = await resolveCallerRegister(req);
-  if (method !== 'cash') return { registerId: register.id, drawerSessionId: null };
-  if (!register.acceptsCash) {
+  if (method === 'cash' && !register.acceptsCash) {
     throw new ConflictError(`Register ${register.displayCode} does not accept cash`);
   }
   const session = await db.getAdapter().getOpenDrawerSession(register.id);
@@ -202,9 +204,11 @@ export async function recordPayment(
   }
   // The payment is its own tender: shape and reference checks only; the cap is the invoice balance.
   const dollars = toDollars(input.amountCents);
-  validateTender([{ method, amount: dollars, reference: input.reference }], dollars);
-
   const adapter = db.getAdapter();
+  // A custom type goes through the same lookup as a sale: unknown, other-org or disabled is one 400, and the
+  // type's reference rules apply. The name is snapshotted so a later rename leaves this payment's label alone.
+  const [tender] = await resolveCustomTenders(adapter, [{ method, amount: dollars, reference: input.reference, tenderTypeId: input.tenderTypeId }], false);
+  validateTender([tender], dollars);
   const before = await adapter.getInvoice(invoiceId);
   if (!before) throw new NotFoundError('Invoice');
   const register = await registerContext(req, method);
@@ -212,7 +216,8 @@ export async function recordPayment(
     invoiceId,
     method,
     amountCents: input.amountCents,
-    reference: input.reference ?? null,
+    reference: tender.reference || null,
+    ...(method === 'custom' ? { tenderTypeId: tender.tenderTypeId, tenderName: tender.tenderName } : {}),
     ...register,
     actorId: actorOf(req),
     nowMs: Date.now(),
@@ -225,6 +230,7 @@ export async function recordPayment(
     after: {
       paymentId: result.payment.id,
       method,
+      ...(method === 'custom' ? { tenderName: tender.tenderName } : {}),
       amountCents: input.amountCents,
       status: result.invoice.status,
       paidCents: result.invoice.paidCents,
@@ -300,6 +306,8 @@ export function paymentToWire(p: InvoiceDetail['payments'][number]) {
   return {
     id: p.id,
     method: p.method,
+    tenderTypeId: p.tenderTypeId,
+    tenderName: p.tenderName,
     amount: toDollars(p.amountCents),
     reference: p.reference,
     registerId: p.registerId,

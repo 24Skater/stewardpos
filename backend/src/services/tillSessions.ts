@@ -20,6 +20,12 @@ export interface SessionUser {
 
 export interface MintSessionInput {
   user: SessionUser;
+  /**
+   * The identity's session version at mint (T-62b). A password change, reset or lockout bumps it, and
+   * authenticate then refuses this token on every org host. Omitted for till sessions, which rest on a
+   * PIN and a device, not the password.
+   */
+  sessionVersion?: number;
   /** Present on a PIN session: binds the token's life to the shift's. */
   shiftId?: string;
   /** Present on any till session, including a no-PIN one that has no shift. */
@@ -72,6 +78,7 @@ export function mintSession(input: MintSessionInput): { token: string; expiresIn
       // Carried so a consumer can read the tenant without a lookup. The
       // middleware still prefers the stored value; see there for why.
       orgId: input.user.orgId ?? currentOrgId(),
+      ...(input.sessionVersion === undefined ? {} : { sv: input.sessionVersion }),
       ...(input.shiftId ? { shiftId: input.shiftId } : {}),
       ...(input.registerId ? { registerId: input.registerId } : {}),
       ...(input.assumed ? { assumed: true } : {}),

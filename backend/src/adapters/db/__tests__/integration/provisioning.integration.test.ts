@@ -78,6 +78,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await Promise.allSettled(closables.map((c) => (c.close ? c.close() : c.end?.())));
+  // The seeder links identities through the system pool (T-62b); it holds the scratch database open.
+  const { closeSystemPool } = await import('../../../../services/systemDb');
+  await closeSystemPool();
   Object.assign(config.database, original);
 
   if (admin) {

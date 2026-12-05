@@ -2,11 +2,12 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { appPoolConfig, withPool } from './dbPools';
+import db from './database';
+import { identityHasOtherOrgs, setIdentityPassword } from './systemDb';
 import { DEFAULT_ROLES } from './defaultRoles';
 import { BCRYPT_ROUNDS } from './hashing';
-import { sendEmail } from './email';
-import { hashInviteToken, INVITE_TTL_MS, newInviteToken } from './inviteToken';
-import logger from '../utils/logger';
+import { hashInviteToken, newInviteToken } from './inviteToken';
+import { issueInvite, mailInvite } from './userInvites';
 import { runWithOrg } from './orgContext';
 import { isValidSlug, tenantOrigin } from './platform/domain';
 
@@ -31,14 +32,14 @@ export type ProvisionResult =
 export const LOCK_KEY = 4_740_002;
 const UNIQUE_VIOLATION = '23505';
 const SLUG_CONSTRAINT = 'organizations_slug_key';
-const EMAIL_CONSTRAINT = 'users_email_key';
 
 type Client = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> };
 
 /** What the transaction decided about the owner: whether an invite was issued for this address. */
 interface OwnerOutcome {
-  failure?: ProvisionResult;
   invited?: string;
+  /** The owner's identity, whose temporary password the new link replaces (T-62b: sign-in reads the identity). */
+  resetIdentityId?: string;
 }
 
 /**
@@ -51,7 +52,8 @@ interface OwnerOutcome {
  *
  * The link is mailed after COMMIT and returned as `inviteUrl` either way: a failed send is still a 201/200,
  * so the console can show the link instead of failing until mail works. Only the token's hash is stored.
- * `users.email` is unique across orgs until T-62, so an owner address used in another org is a 409.
+ * An owner address that already has a sign-in (a person who works in another org) gets the same invite: the
+ * accept page then asks for their existing password and links it (T-62c). It is never a 409.
  */
 export async function provisionOrg(request: ProvisionRequest): Promise<ProvisionResult> {
   const slug = request.slug.trim().toLowerCase();
@@ -93,15 +95,16 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
           request.organizationName,
         ]);
 
+        // Every org starts with the Zelle payment type, off (migration 075 does the same for existing orgs).
+        await client.query(
+          "INSERT INTO tender_types (name, enabled, reference_mode, reference_label, legacy_method) VALUES ('Zelle', FALSE, 'optional', 'Confirmation #', 'zelle') ON CONFLICT DO NOTHING"
+        );
+
         const owner: OwnerOutcome = request.ownerEmail
           ? await grantOwner(client, request.ownerEmail, unusableHash, hashInviteToken(token))
           : {};
-        if (owner.failure) {
-          await client.query('ROLLBACK');
-          return { result: owner.failure };
-        }
         await client.query('COMMIT');
-        return { result: { ok: true, created } as ProvisionResult, invited: owner.invited };
+        return { result: { ok: true, created } as ProvisionResult, invited: owner.invited, resetIdentityId: owner.resetIdentityId };
       } catch (error) {
         await client.query('ROLLBACK').catch(() => undefined);
         const failure = uniqueViolation(error);
@@ -114,17 +117,19 @@ export async function provisionOrg(request: ProvisionRequest): Promise<Provision
   );
 
   if (!outcome.invited || !outcome.result.ok) return outcome.result;
+  // After COMMIT, because the identity is on the system path: the temporary password stops working everywhere.
+  // An identity that also works in another org keeps its password: one org's invite never resets it.
+  if (outcome.resetIdentityId && !(await identityHasOtherOrgs(db.getAdapter(), outcome.resetIdentityId, request.orgId))) await setIdentityPassword(db.getAdapter(), outcome.resetIdentityId, unusableHash);
   const inviteUrl = `${tenantOrigin(slug)}/accept-invite#token=${token}`;
   await mailInvite(request.orgId, outcome.invited, inviteUrl, request.organizationName);
   return { ...outcome.result, inviteUrl };
 }
 
-/** Only the two constraints this transaction can race on map to a 409; anything else is a real failure. */
+/** Only the slug constraint this transaction can race on maps to a 409; anything else is a real failure. */
 function uniqueViolation(error: unknown): ProvisionResult | null {
   const { code, constraint } = error as { code?: string; constraint?: string };
   if (code !== UNIQUE_VIOLATION) return null;
   if (constraint === SLUG_CONSTRAINT) return { ok: false, status: 409, error: 'slug_taken' };
-  if (constraint === EMAIL_CONSTRAINT) return { ok: false, status: 409, error: 'owner_email_taken' };
   return null;
 }
 
@@ -135,19 +140,22 @@ function uniqueViolation(error: unknown): ProvisionResult | null {
  */
 async function grantOwner(client: Client, rawEmail: string, unusableHash: string, tokenHash: string): Promise<OwnerOutcome> {
   const email = rawEmail.trim().toLowerCase();
-  const users = await client.query('SELECT id, email, must_change_password FROM users');
+  const users = await client.query('SELECT id, email, must_change_password, identity_id FROM users');
 
   if (users.rows.length === 0) {
     const user = await client.query(
       `INSERT INTO users (email, password_hash, name, status) VALUES ($1, $2, $3, 'active')
-       ON CONFLICT (email) DO NOTHING RETURNING id`,
+       ON CONFLICT (org_id, lower(email)) DO NOTHING RETURNING id`,
       [email, unusableHash, email.split('@')[0]]
     );
-    if (user.rows.length === 0) return { failure: { ok: false, status: 409, error: 'owner_email_taken' } };
+    // Only a concurrent replay can have created the row first (the advisory lock makes that unlikely): it issues the invite.
+    if (user.rows.length === 0) return {};
     await client.query(
       `INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE system_role = 'admin'`,
       [user.rows[0].id]
     );
+    // Unlinked: the account has no usable password, so it cannot sign in. Accepting the invite creates and
+    // links an identity, or links the one this address already has (services/inviteAccept.ts).
     await issueInvite(client, String(user.rows[0].id), tokenHash);
     return { invited: email };
   }
@@ -164,33 +172,5 @@ async function grantOwner(client: Client, rawEmail: string, unusableHash: string
   }
   // Defence in depth with the advisory lock: if the invite we read as unused is gone (spent meanwhile), issue nothing.
   const issued = await issueInvite(client, String(only.id), tokenHash, only.must_change_password !== true);
-  return issued ? { invited: email } : {};
-}
-
-/** One live invite per user: a replay replaces the token, so the link mailed before stops working. */
-async function issueInvite(client: Client, userId: string, tokenHash: string, requireReplaced = false): Promise<boolean> {
-  const removed = await client.query('DELETE FROM user_invites WHERE user_id = $1 AND used_at IS NULL RETURNING id', [userId]);
-  if (requireReplaced && removed.rows.length === 0) return false;
-  // The database clock, so the accept route's `expires_at > NOW()` compares like with like.
-  await client.query(
-    'INSERT INTO user_invites (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + make_interval(secs => $3))',
-    [userId, tokenHash, INVITE_TTL_MS / 1000]
-  );
-  return true;
-}
-
-/** Best effort: a failed send is not a failed provisioning, because the caller also gets the link. */
-async function mailInvite(orgId: string, to: string, url: string, orgName: string): Promise<void> {
-  const sent = await runWithOrg(orgId, () =>
-    sendEmail({
-      to,
-      subject: `Set up your ${orgName} StewardPOS account`,
-      text: `Your StewardPOS administrator account is ready.\n\nChoose your password here (the link works once and expires in 72 hours):\n${url}\n\nYour sign-in email is ${to}.`,
-      template: 'provisioning',
-      sensitive: true,
-      purpose: 'platform',
-    })
-  ).catch(() => ({ status: 'failed' as const }));
-  // The org id only: the address, link and token stay out of every log.
-  if (sent.status !== 'sent') logger.warn(`[provision] Owner invite mail not delivered for org ${orgId}`);
+  return issued ? { invited: email, resetIdentityId: typeof only.identity_id === 'string' ? only.identity_id : undefined } : {};
 }

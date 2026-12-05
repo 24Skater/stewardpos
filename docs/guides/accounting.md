@@ -8,12 +8,13 @@ A day is a calendar day in the store time zone (Settings), so a sale at 23:30 lo
 
 | Source | Side | Notes |
 |--------|------|-------|
-| Sales (per category) | credit | Item value before discounts; gift cards sold are not sales |
+| Sales (per category) | credit | Item value before discounts; gift cards sold and donations are not sales |
 | Discounts | debit | |
 | Sales tax (per rate name) | credit | Refunded tax reduces it |
 | Tips payable | credit | Refunded tips reduce it |
 | Gift card liability (sold) | credit | Revenue is recognized when the card is spent |
-| Tender (cash, card, gift_card, store_credit, membership_credit, zelle, other) | debit | Gift card and store credit tenders are liability redeemed; a refund to a tender credits it |
+| Donations | credit | Donation lines are not sales; a refunded donation reverses it. See [donations.md](./donations.md) |
+| Tender (cash, card, gift_card, store_credit, membership_credit, zelle (older payments only), other, and one source per payment type you add, including Zelle, for register sales, pickup pay, invoice payments and membership payments) | debit | Gift card and store credit tenders are liability redeemed; a refund to a tender credits it |
 | Invoice payments | credit | Money collected against invoices, including membership renewals; the tender is debited |
 | Refunds and returns | debit | Value of returned items |
 | Tax included in prices | debit | Only for stores whose prices include tax |
@@ -21,9 +22,13 @@ A day is a calendar day in the store time zone (Settings), so a sale at 23:30 lo
 
 Debits must equal credits for every day. If they do not, the journal for that day is refused with an error rather than exported wrong.
 
+Exports can also be split by campaign (QuickBooks class, Xero tracking category) without any new mapping; see [campaigns.md](./campaigns.md).
+
 ## Mapping sources to accounts
 
 Each source needs an account (a name or number from your chart of accounts). A mapping with a category, rate or tender name applies to that source; a mapping with the source left blank is the default for its kind. A source with no mapping is never dropped: it appears in the journal as `UNMAPPED` and is listed in a warning on the screen.
+
+Each custom payment type ([payments.md](./payments.md)) is its own tender source, listed as `Tender: <name>` in the journal and every export, and mapped by the type rather than its name, so renaming it keeps its account. Until you map one it posts to the account `other` maps to, then to the tender default, then shows as `UNMAPPED`.
 
 ## Download
 

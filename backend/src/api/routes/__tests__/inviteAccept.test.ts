@@ -18,6 +18,10 @@ let failUsersUpdate = false;
 
 const query = vi.fn(async (text: string, values: unknown[] = []) => {
   statements.push(text);
+  if (text.includes('SET used_at = NULL')) {
+    invite.usedAt = null;
+    return { rows: [] };
+  }
   if (text.startsWith('UPDATE user_invites')) {
     const live = invite.usedAt === null && invite.expiresAt.getTime() > Date.now() && values[0] === invite.id;
     if (live) {
@@ -26,7 +30,10 @@ const query = vi.fn(async (text: string, values: unknown[] = []) => {
     }
     return { rows: live ? [{ user_id: 'u1' }] : [] };
   }
-  if (text.startsWith('SELECT u.email')) return { rows: [{ email: user.email, name: user.name }] };
+  if (text.startsWith('SELECT u.id')) {
+    const live = invite.usedAt === null && invite.expiresAt.getTime() > Date.now();
+    return { rows: live ? [{ id: 'u1', email: user.email, name: user.name, identity_id: null }] : [] };
+  }
   if (text.startsWith('UPDATE users')) {
     if (failUsersUpdate) throw new Error('connection lost');
     user.passwordHash = String(values[0]);
@@ -42,11 +49,27 @@ vi.mock('../../../services/dbPools', () => ({
   appPoolConfig: () => ({}),
   withPool: (_cfg: unknown, fn: (pool: unknown) => unknown) => fn({ connect: async () => ({ query, release: vi.fn() }) }),
 }));
-vi.mock('../../../services/database', () => ({ default: { getAdapter: () => ({}) } }));
+const createAuditLog = vi.fn();
+const adapter = { createAuditLog };
+vi.mock('../../../services/database', () => ({ default: { getAdapter: () => adapter } }));
 const findInviteByTokenHash = vi.fn();
+const ensureIdentityForUser = vi.fn();
+const setIdentityPassword = vi.fn();
+const findLoginIdentity = vi.fn();
+const identityHasOtherOrgs = vi.fn();
+const linkUserToIdentity = vi.fn();
+const recordIdentityPasswordFailure = vi.fn();
+const clearIdentityPasswordFailures = vi.fn();
 vi.mock('../../../services/systemDb', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../services/systemDb')>()),
   findInviteByTokenHash,
+  ensureIdentityForUser,
+  setIdentityPassword,
+  findLoginIdentity,
+  identityHasOtherOrgs,
+  linkUserToIdentity,
+  recordIdentityPasswordFailure,
+  clearIdentityPasswordFailures,
   findOrgIdBySlug: async (_a: unknown, slug: string) => ({ alpha: ORG_A, bravo: ORG_B })[slug] ?? null,
 }));
 
@@ -64,6 +87,14 @@ const accept = (body: Record<string, unknown>, host = hostA) =>
 beforeEach(() => {
   statements.length = 0;
   query.mockClear();
+  ensureIdentityForUser.mockReset().mockResolvedValue('i1');
+  setIdentityPassword.mockReset().mockResolvedValue(undefined);
+  findLoginIdentity.mockReset().mockResolvedValue(null);
+  identityHasOtherOrgs.mockReset().mockResolvedValue(false);
+  linkUserToIdentity.mockReset().mockResolvedValue(true);
+  recordIdentityPasswordFailure.mockReset();
+  clearIdentityPasswordFailures.mockReset();
+  createAuditLog.mockReset();
   spendOpen = false;
   Object.assign(invite, { usedAt: null, expiresAt: new Date(Date.now() + 3_600_000) });
   Object.assign(user, { passwordHash: 'old', mustChange: true });
@@ -83,6 +114,13 @@ describe('POST /api/auth/invite/accept', () => {
     expect(user.passwordHash).toMatch(/^\$2[aby]\$/);
     expect(user.mustChange).toBe(false);
     expect(JSON.stringify(response.body)).not.toContain(GOOD);
+  });
+
+  it('puts the password on the identity too, which is what sign-in reads', async () => {
+    await accept({ token: TOKEN, password: GOOD });
+
+    expect(ensureIdentityForUser).toHaveBeenCalledWith(adapter, 'u1');
+    expect(setIdentityPassword).toHaveBeenCalledWith(adapter, 'i1', user.passwordHash);
   });
 
   it('takes the provisioning advisory lock before it spends the invite', async () => {

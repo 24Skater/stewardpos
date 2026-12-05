@@ -5,10 +5,11 @@ import jwt from 'jsonwebtoken';
 const getUserByEmail = vi.fn();
 const getSettings = vi.fn();
 const updateSettings = vi.fn();
+let tenderTypes: Array<{ id: string; name: string; enabled: boolean }> = [];
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings }),
+    getAdapter: () => ({ getUserByEmail, getSettings, updateSettings, listTenderTypes: async () => tenderTypes }),
   },
 }));
 
@@ -62,6 +63,18 @@ beforeEach(() => {
 });
 
 describe('GET /api/admin/settings', () => {
+  it('carries the enabled payment types for the register, and leaves the disabled ones out', async () => {
+    tenderTypes = [
+      { id: 't1', name: 'Venmo', enabled: true },
+      { id: 't2', name: 'Old', enabled: false },
+    ];
+
+    const response = await request(app).get('/api/admin/settings').set('Authorization', `Bearer ${adminToken()}`);
+
+    expect(response.body.data.tenderTypes).toEqual([{ id: 't1', name: 'Venmo', enabled: true }]);
+    tenderTypes = [];
+  });
+
   it('never returns terminal credentials', async () => {
     const response = await request(app)
       .get('/api/admin/settings')

@@ -34,6 +34,9 @@ vi.mock('pg', () => ({
 }));
 
 vi.mock('better-sqlite3', () => ({ default: class {} }));
+// The demo administrator's sign-in identity (T-62b) is not what these tests are about.
+vi.mock('../systemDb', () => ({ ensureIdentityForUser: async () => 'identity-1', setIdentityPassword: async () => undefined }));
+vi.mock('../database', () => ({ default: { getAdapter: () => ({}) } }));
 
 const { default: config } = await import('../../config');
 const { Seeder } = await import('../seeder');

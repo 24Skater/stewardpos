@@ -36,6 +36,8 @@ export interface CallerRegister {
    */
   terminalProvider: string | null;
   terminalDeviceId: string | null;
+  /** The campaign every sale here is tagged with while it is open (T-70); null for none. */
+  defaultCampaignId: string | null;
 }
 
 function toCallerRegister(register: Record<string, unknown>): CallerRegister {
@@ -51,6 +53,7 @@ function toCallerRegister(register: Record<string, unknown>): CallerRegister {
     canOpenDrawerNoSale: Boolean(register.canOpenDrawerNoSale),
     terminalProvider: (register.terminalProvider as string | null) ?? null,
     terminalDeviceId: (register.terminalDeviceId as string | null) ?? null,
+    defaultCampaignId: (register.defaultCampaignId as string | null) ?? null,
   };
 }
 

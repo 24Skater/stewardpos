@@ -239,7 +239,7 @@ export async function resumeSubscription(req: AuthRequest, id: string): Promise<
 export async function payLatestInvoice(
   req: AuthRequest,
   id: string,
-  input: { method: InvoicePaymentMethod; amountCents?: number; reference?: string }
+  input: { method: InvoicePaymentMethod; amountCents?: number; reference?: string; tenderTypeId?: string }
 ): Promise<Subscription> {
   const adapter = db.getAdapter();
   const sub = await adapter.getSubscription(id);
@@ -251,6 +251,7 @@ export async function payLatestInvoice(
     method: input.method,
     amountCents: input.amountCents ?? invoice.balanceCents,
     reference: input.reference,
+    tenderTypeId: input.tenderTypeId,
   });
   const updated = (await adapter.getSubscription(id)) as Subscription;
   return reactivateIfPaid(updated, await storeToday());

@@ -6,11 +6,13 @@ import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { adminApi } from '@/lib/api';
 import type { Role, User } from '@/lib/api';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/hooks/use-toast';
-import { Edit, Loader2, Plus, UserCheck, UserX } from 'lucide-react';
+import { useMailStatus } from '@/components/settings/useMailStatus';
+import { Edit, Loader2, Mail, Plus, UserCheck, UserX, X } from 'lucide-react';
 
 interface UserManagerProps {
   roles: Role[];
@@ -33,12 +35,15 @@ const EMPTY: Draft = { name: '', email: '', password: '', roleIds: [], canOverri
 /** Staff accounts: who can sign in to the admin screens, and with which roles. */
 export default function UserManager({ roles, currentUserId, canEdit, onChanged }: UserManagerProps) {
   const { toast } = useToast();
+  const { hosted } = useMailStatus(); // standalone until the server answers, so the password field shows
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<User | 'new' | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  // Stays until dismissed: a toast would vanish before the admin read that the invite did not go out.
+  const [inviteWarning, setInviteWarning] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -71,9 +76,10 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
     setSaving(true);
     setFormError(null);
     try {
+      let created: Awaited<ReturnType<typeof adminApi.users.create>> | undefined;
       const base = { name: draft.name.trim(), email: draft.email.trim(), roleIds: draft.roleIds };
       if (editing === 'new') {
-        const created = await adminApi.users.create({ ...base, password: draft.password });
+        created = await adminApi.users.create(hosted ? base : { ...base, password: draft.password });
         // The create endpoint does not take canOverride; set it as a follow-up.
         if (draft.canOverride) await adminApi.users.update(created.id, { canOverride: true });
       } else {
@@ -83,7 +89,12 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
           ...(draft.password ? { password: draft.password } : {}),
         });
       }
-      toast({ title: editing === 'new' ? 'User added' : 'User updated' });
+      if (editing === 'new' && hosted) {
+        if (created?.inviteSent) toast({ title: `Invite sent to ${base.email}` });
+        else setInviteWarning(`${base.name || base.email} was added, but the invite email did not send. Use Resend invite in the list to try again.`);
+      } else {
+        toast({ title: editing === 'new' ? 'User added' : 'User updated' });
+      }
       setEditing(null);
       await load();
       onChanged?.();
@@ -105,8 +116,21 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
     }
   };
 
+  const resendInvite = async (user: User) => {
+    try {
+      const { inviteSent } = await adminApi.users.resendInvite(user.id);
+      toast(
+        inviteSent
+          ? { title: 'Invitation sent', description: `A new link was emailed to ${user.email}.` }
+          : { title: 'Invitation not sent', description: `The email to ${user.email} could not be delivered. Check the email settings and try again.`, variant: 'destructive' }
+      );
+    } catch (error: unknown) {
+      toast({ title: 'Could not send invitation', description: getErrorMessage(error), variant: 'destructive' });
+    }
+  };
+
   const isNew = editing === 'new';
-  const canSave = draft.name.trim() && draft.email.trim() && draft.roleIds.length > 0 && (!isNew || draft.password);
+  const canSave = draft.name.trim() && draft.email.trim() && draft.roleIds.length > 0 && (!isNew || hosted || draft.password);
 
   return (
     <section className="mt-10 space-y-4" aria-labelledby="users-heading">
@@ -122,6 +146,15 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
           </Button>
         )}
       </div>
+
+      {inviteWarning && (
+        <Alert variant="destructive" className="flex items-start justify-between gap-2">
+          <AlertDescription>{inviteWarning}</AlertDescription>
+          <Button variant="ghost" size="sm" onClick={() => setInviteWarning(null)} aria-label="Dismiss">
+            <X className="h-4 w-4" />
+          </Button>
+        </Alert>
+      )}
 
       <div className="rounded-md border border-border">
         <Table>
@@ -153,6 +186,11 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
                       <Button variant="ghost" size="sm" onClick={() => open(user)} aria-label={`Edit ${user.name}`}>
                         <Edit className="h-4 w-4" />
                       </Button>
+                      {user.invitePending && user.status === 'active' && (
+                        <Button variant="ghost" size="sm" onClick={() => resendInvite(user)} aria-label={`Resend invite to ${user.name}`}>
+                          <Mail className="h-4 w-4" />
+                        </Button>
+                      )}
                       {user.id !== currentUserId && (user.status === 'active' ? (
                         <Button variant="ghost" size="sm" onClick={() => setStatus(user, 'inactive')} aria-label={`Deactivate ${user.name}`}>
                           <UserX className="h-4 w-4" />
@@ -176,7 +214,7 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
           <DialogHeader>
             <DialogTitle>{isNew ? 'Add User' : 'Edit User'}</DialogTitle>
             <DialogDescription>
-              {isNew ? 'They sign in with this email and password.' : 'Leave the password blank to keep the current one.'}
+              {isNew ? (hosted ? 'They get an email with a link to set their own password.' : 'They sign in with this email and password.') : 'Leave the password blank to keep the current one.'}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4">
@@ -188,10 +226,10 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
               <Label htmlFor="user-email">Email</Label>
               <Input id="user-email" type="email" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} />
             </div>
-            <div className="space-y-1">
+            {!(isNew && hosted) && <div className="space-y-1">
               <Label htmlFor="user-password">{isNew ? 'Password' : 'New password'}</Label>
               <Input id="user-password" type="password" autoComplete="new-password" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} />
-            </div>
+            </div>}
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">Roles</legend>
               {roles.map((role) => (
@@ -211,7 +249,7 @@ export default function UserManager({ roles, currentUserId, canEdit, onChanged }
             <Button variant="outline" onClick={() => setEditing(null)} disabled={saving}>Cancel</Button>
             <Button onClick={save} disabled={saving || !canSave}>
               {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {isNew ? 'Add User' : 'Save Changes'}
+              {isNew ? (hosted ? 'Send invite' : 'Add User') : 'Save Changes'}
             </Button>
           </DialogFooter>
         </DialogContent>

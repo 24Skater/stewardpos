@@ -27,6 +27,7 @@ const updateTerminalTransactionByChargeId = vi.fn();
 const findOpenPickupAttempt = vi.fn();
 const createCharge = vi.fn();
 const getChargeStatus = vi.fn();
+const getTenderType = vi.fn();
 vi.mock('../../../services/terminalGateway', () => ({
   resolveTerminal: async () => ({ terminal: { createCharge, getChargeStatus }, provider: 'stripe' }),
 }));
@@ -37,7 +38,7 @@ vi.mock('../../../services/database', () => ({
       getUserByEmail, getSettings, createAuditLog, getRegisters, getOpenDrawerSession, getOpenShiftForRegister,
       getOrderById, findPickupOrderIds, transitionFulfillment, payPickupOrder, getMessageTemplates, createMessageLog,
       createPaymentAttempt, updatePaymentAttempt, getPaymentAttemptById, getPaymentAttemptByChargeId, findOpenPickupAttempt,
-      createTerminalTransaction, updateTerminalTransactionByChargeId,
+      createTerminalTransaction, updateTerminalTransactionByChargeId, getTenderType,
     }),
   },
 }));
@@ -235,6 +236,38 @@ describe('POST /api/pickup/orders/:id/pay', () => {
     expect(res.status).toBe(200);
     expect(getOpenDrawerSession).not.toHaveBeenCalled();
     expect(payPickupOrder.mock.calls[0][1].drawerSessionId).toBeNull();
+  });
+
+  describe('a shop-defined payment type', () => {
+    const TYPE = '22222222-2222-4222-8222-222222222222';
+    const venmo = { id: TYPE, name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: 'Handle' };
+    const custom = (extra: Record<string, unknown> = {}) => ({ payments: [{ method: 'custom', amount: 11, tenderTypeId: TYPE, ...extra }] });
+    beforeEach(() => getTenderType.mockResolvedValue(venmo));
+
+    it('records the type, its name and the trimmed reference, and labels the sale by the type', async () => {
+      const res = await pay(custom({ reference: ' @shop ' }));
+      expect(res.status).toBe(200);
+      expect(payPickupOrder).toHaveBeenCalledWith('o1', expect.objectContaining({
+        paymentMethod: 'Venmo',
+        payments: [{ method: 'custom', amount: 11, reference: '@shop', tenderTypeId: TYPE, tenderName: 'Venmo' }],
+      }));
+      expect(getOpenDrawerSession).not.toHaveBeenCalled();
+    });
+
+    it('refuses a blank reference the type requires', async () => {
+      getTenderType.mockResolvedValue({ ...venmo, referenceMode: 'required', referenceLabel: 'Check #' });
+      expect((await pay(custom())).status).toBe(400);
+      expect(payPickupOrder).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unknown, other-org or disabled type, and a custom payment with no type', async () => {
+      getTenderType.mockResolvedValueOnce(null);
+      expect((await pay(custom())).status).toBe(400);
+      getTenderType.mockResolvedValueOnce({ ...venmo, enabled: false });
+      expect((await pay(custom())).status).toBe(400);
+      expect((await pay({ payments: [{ method: 'custom', amount: 11 }] })).status).toBe(400);
+      expect(payPickupOrder).not.toHaveBeenCalled();
+    });
   });
 
   it('lets a paid order be handed over afterwards', async () => {

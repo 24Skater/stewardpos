@@ -24,9 +24,14 @@ const seederClose = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
-    getAdapter: () => ({}),
+    getAdapter: () => ({ getUserByEmail: async () => ({ id: 'u1' }) }),
     reset,
   },
+}));
+// The administrator is linked to a sign-in identity after creation (T-62b).
+vi.mock('../../../services/systemDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../services/systemDb')>()),
+  ensureIdentityForUser: async () => 'identity-1',
 }));
 
 vi.mock('../../../services/migrator', () => ({

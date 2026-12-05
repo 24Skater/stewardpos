@@ -48,6 +48,8 @@ export interface SalesSummary {
   net: number;
   /** Tips collected, never part of `net`. */
   tips?: number;
+  /** Donations taken less donations refunded; never part of `net`. */
+  donations?: number;
   /** Completed refunds raised in this range. */
   refunds: number;
   netAfterRefunds: number;

@@ -3,7 +3,7 @@ import { qs } from './qs';
 
 /** Accounting endpoints (`backend/src/api/routes/accounting.ts`, mounted under /api/admin/accounting). */
 export type JournalSourceKind =
-  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'tax' | 'tax_included'
+  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'donation' | 'tax' | 'tax_included'
   | 'tender' | 'invoice_payment' | 'refund' | 'refund_adjustment';
 
 export interface AccountMapping {
@@ -82,6 +82,8 @@ export const accountingApi = {
   qboConnect: () => apiClient.post<{ authorizeUrl: string }>(`${base}/qbo/connect`, {}),
   qboTest: () => apiClient.post<{ ok: boolean; message: string }>(`${base}/qbo/test`, {}),
   qboDisconnect: () => apiClient.delete<null>(`${base}/qbo`),
-  journalCsv: (range: JournalRange) => apiClient.getBlob(`${base}/journal.csv${qs(range)}`),
-  journalFile: (format: JournalFormat, range: JournalRange) => apiClient.getBlob(`${base}/journal.${format}${qs(range)}`),
+  journalCsv: (range: JournalRange, campaigns = false) =>
+    apiClient.getBlob(`${base}/journal.csv${qs({ ...range, campaigns: campaigns ? '1' : undefined })}`),
+  journalFile: (format: JournalFormat, range: JournalRange, campaigns = false) =>
+    apiClient.getBlob(`${base}/journal.${format}${qs({ ...range, campaigns: campaigns ? '1' : undefined })}`),
 };

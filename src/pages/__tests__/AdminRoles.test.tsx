@@ -20,7 +20,9 @@ const ROLES = [
 ];
 
 const roles = { list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() };
-vi.mock('@/lib/api', () => ({ adminApi: { roles } }));
+// UserManager on this page asks whether the install is hosted.
+const mail = { status: vi.fn(async () => ({ hosted: false, addons: { email: false, sms: false } })) };
+vi.mock('@/lib/api', () => ({ adminApi: { roles, mail } }));
 
 let session: AuthSession | null = null;
 vi.mock('@/lib/auth', async (importOriginal) => {

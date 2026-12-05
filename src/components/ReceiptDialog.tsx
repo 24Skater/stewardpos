@@ -48,6 +48,8 @@ interface ReceiptDialogProps {
   tip?: number;
   discount?: number;
   paymentMethod?: string;
+  /** Confirmation or check numbers recorded against the shop's own payment types. */
+  paymentReferences?: Array<{ name: string; reference: string }>;
   authCode?: string;
   items?: CartItem[];
 }
@@ -62,6 +64,7 @@ export default function ReceiptDialog({
   tip = 0,
   discount = 0,
   paymentMethod = 'cash',
+  paymentReferences = [],
   authCode,
   items = []
 }: ReceiptDialogProps) {
@@ -245,6 +248,9 @@ export default function ReceiptDialog({
             <p>{currentDate}</p>
             <p>Order #{orderId.slice(0, 8).toUpperCase()}</p>
             <p>Payment: {paymentMethod.toUpperCase()}</p>
+            {paymentReferences.map((p) => (
+              <p key={`${p.name}-${p.reference}`}>{p.name}: {p.reference}</p>
+            ))}
             {authCode && <p>Auth: {authCode}</p>}
           </div>
 

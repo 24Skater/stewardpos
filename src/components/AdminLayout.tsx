@@ -21,10 +21,11 @@ import {
   RotateCcw,
   Receipt,
   Tag,
+  Heart,
   Sun,
   Moon,
   Store,
-  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award, Truck, BookOpen } from 'lucide-react';
+  Clock, AlertTriangle, Mail, Percent, LayoutGrid, SlidersHorizontal, Gift, Award, Truck, BookOpen, Building2 } from 'lucide-react';
 import {
   Button,
   Sidebar,
@@ -37,6 +38,7 @@ import {
 } from '@steward-apps/ui';
 import { logout, getCurrentSession, type AuthSession } from '@/lib/auth';
 import { adminApi, authApi } from '@/lib/api';
+import OrgSwitcher from '@/components/OrgSwitcher';
 
 interface AdminLayoutProps {
   children: ReactNode;
@@ -45,6 +47,7 @@ interface AdminLayoutProps {
 /** `feature`: shown only while that switch is on. */
 const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?: string }> = [
   { path: '/admin', label: 'Dashboard', icon: LayoutDashboard },
+  { path: '/admin/portfolio', label: 'My Organizations', icon: Building2 },
   { path: '/admin/inventory', label: 'Inventory', icon: Package },
   { path: '/admin/purchase-orders', label: 'Purchase Orders', icon: Truck },
   { path: '/admin/vendors', label: 'Vendors', icon: Store },
@@ -57,6 +60,7 @@ const navItems: Array<{ path: string; label: string; icon: typeof Gift; feature?
   { path: '/admin/shifts', label: 'Shifts', icon: Clock },
   { path: '/admin/time-clock', label: 'Time Clock', icon: Clock, feature: 'timeClock' },
   { path: '/admin/overrides', label: 'Manager Overrides', icon: ShieldCheck },
+  { path: '/admin/campaigns', label: 'Campaigns', icon: Heart },
   { path: '/admin/reports', label: 'Reports', icon: BarChart3 },
   { path: '/admin/exports', label: 'Exports', icon: Download },
   { path: '/admin/customers', label: 'Customers', icon: Users },
@@ -146,6 +150,7 @@ export default function AdminLayout({ children }: AdminLayoutProps) {
             <p className="text-xs text-sidebar-foreground/60 mt-0.5">
               {session?.user?.name ?? 'User'}
             </p>
+            <OrgSwitcher />
           </div>
         </SidebarHeader>
 

@@ -90,6 +90,9 @@ afterAll(async () => {
   await db.reset();
 
   await Promise.allSettled([db2?.end()]);
+  // Setup links the first admin's identity through the system pool (T-62b); close it before the drop.
+  const { closeSystemPool } = await import('../../../../services/systemDb');
+  await closeSystemPool();
 
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];

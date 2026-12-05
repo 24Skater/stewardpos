@@ -8,7 +8,8 @@ import { ShieldAlert } from 'lucide-react';
 import Logo from '@/components/Logo';
 
 /**
- * The page behind the one-time link provisioning mails the first administrator: `/accept-invite#token=...`.
+ * The page behind the one-time link an invite mails (a first administrator, or a person an admin added): `/accept-invite#token=...`.
+ * One password field serves both cases: a new person chooses a password, and a person who already has a sign-in enters it, which links this organization to it and changes nothing.
  * The token rides in the fragment, which browsers never send to a server or in a Referer header.
  */
 export default function AcceptInvite() {
@@ -31,10 +32,10 @@ export default function AcceptInvite() {
     setFailure(null);
     try {
       await authApi.acceptInvite({ token, password });
-      toast({ title: 'Password set', description: 'Sign in with your new password.' });
+      toast({ title: 'Done', description: 'Sign in with your password.' });
       navigate('/login', { replace: true });
     } catch (error: unknown) {
-      setFailure(getErrorMessage(error, 'Could not set your password'));
+      setFailure(getErrorMessage(error, 'Could not accept the invitation'));
     } finally {
       setLoading(false);
     }
@@ -44,8 +45,11 @@ export default function AcceptInvite() {
     <AuthLayout>
       <div className="flex flex-col items-center mb-8">
         <Logo variant="lockup" className="mb-6" />
-        <h1 className="text-2xl font-bold text-foreground font-headline">Choose your password</h1>
+        <h1 className="text-2xl font-bold text-foreground font-headline">Join your organization</h1>
         <p className="text-sm text-muted-foreground mt-1">This link works once and expires after 72 hours.</p>
+        <p className="text-sm text-muted-foreground mt-1 text-center">
+          New here? Choose a password of at least 12 characters. Already have a StewardPOS sign-in? Enter your existing one; it stays as it is.
+        </p>
       </div>
       {token ? (
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -57,7 +61,6 @@ export default function AcceptInvite() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="new-password"
-              minLength={12}
               required
             />
           </div>

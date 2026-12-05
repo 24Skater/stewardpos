@@ -8,6 +8,7 @@ import {
   type PriceableProduct,
 } from '../pricing';
 import { GIFT_CARD_LINE_ID } from '../../adapters/db/giftCardLedger';
+import { DONATION_LINE_ID } from '../../adapters/db/donations';
 
 const TEA: PriceableProduct = {
   id: 'p-tea',
@@ -258,5 +259,67 @@ describe('gift cards sold in a sale', () => {
 
   it.each([0, -5, 1.5])('refuses an amount of %s cents', (cents) => {
     expect(() => repriceOrder([], catalog, { ...tax, giftCardCents: [cents] })).toThrow(/whole number of cents/);
+  });
+});
+
+describe('a donation in a sale', () => {
+  const tax = { taxRate: 0.1, requestedDiscount: 0 };
+  const tea = (quantity = 1) => [{ productId: 'p-tea', variantId: 'v-small', quantity }];
+  const donation = { cents: 500, label: 'Donation' };
+
+  it('adds no tax, takes no discount and is reported apart from the items', () => {
+    const priced = repriceOrder(tea(2), catalog, { ...tax, donation, requestedDiscount: 7 });
+    // Tea 2 x $3.50 = $7.00, discounted to nothing; the $5 donation is untouched and untaxed.
+    expect(priced.subtotal).toBe(12);
+    expect(priced.discountTotal).toBe(7);
+    expect(priced.taxTotal).toBe(0);
+    expect(priced.total).toBe(5);
+    expect(priced.donationCents).toBe(500);
+    expect(priced.giftCardSoldCents).toBe(0);
+    expect(priced.items[1]).toMatchObject({
+      productId: DONATION_LINE_ID, variantId: DONATION_LINE_ID, kind: 'donation', nameSnapshot: 'Donation',
+      quantity: 1, lineDiscount: 0, taxCents: 0, taxDetail: [], modifiers: [], lineTotal: 5,
+    });
+    expect(priced.items[0].kind).toBe('item');
+  });
+
+  it('leaves the tax on the items exactly as without a donation', () => {
+    const without = repriceOrder(tea(2), catalog, tax);
+    const withGift = repriceOrder(tea(2), catalog, { ...tax, donation });
+    expect(withGift.taxTotal).toBe(without.taxTotal);
+    expect(withGift.total).toBe(without.total + 5);
+    expect(withGift.taxLines).toEqual(without.taxLines);
+  });
+
+  it('stays untaxed beside a gift card, each reported on its own', () => {
+    const priced = repriceOrder(tea(1), catalog, { ...tax, giftCardCents: [1000], donation });
+    expect(priced.giftCardSoldCents).toBe(1000);
+    expect(priced.donationCents).toBe(500);
+    expect(priced.taxTotal).toBe(0.35);
+    expect(priced.items.map((i) => i.productId)).toEqual(['p-tea', GIFT_CARD_LINE_ID, DONATION_LINE_ID]);
+  });
+
+  it('is not taxed in an inclusive store either', () => {
+    const inclusive = {
+      mode: 'inclusive' as const, rounding: 'order' as const, defaultTaxable: true, classes: [], rates: [], legacyRateBps: 0,
+    };
+    const priced = repriceOrder(tea(1), catalog, { ...tax, tax: inclusive, donation });
+    expect(priced.total).toBe(3.5 + 5);
+    expect(priced.items[1].taxCents).toBe(0);
+  });
+
+  it('can stand alone: subtotal is the donation, no tax, a discount has nothing to apply to', () => {
+    const priced = repriceOrder([], catalog, { ...tax, donation, requestedDiscount: 3 });
+    expect(priced).toMatchObject({ subtotal: 5, discountTotal: 0, taxTotal: 0, total: 5, donationCents: 500 });
+    expect(priced.items).toHaveLength(1);
+    expect(priced.items[0].kind).toBe('donation');
+  });
+
+  it('still refuses a sale with neither an item nor a donation', () => {
+    expect(() => repriceOrder([], catalog, tax)).toThrow(/at least one item/);
+  });
+
+  it('reports no donation when none was given', () => {
+    expect(repriceOrder(tea(1), catalog, tax).donationCents).toBe(0);
   });
 });

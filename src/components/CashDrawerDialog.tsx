@@ -14,6 +14,10 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Wallet } from 'lucide-react';
 import { drawerApi } from '@/lib/api';
+import { ApiClientError } from '@/lib/api-client';
+import { listQueue } from '@/lib/offline/saleQueue';
+import { useSaleQueue } from '@/hooks/useSaleQueue';
+import SyncNowButton from '@/components/register/SyncNowButton';
 import { getErrorMessage } from '@/lib/errors';
 import { useToast } from '@/hooks/use-toast';
 
@@ -35,6 +39,8 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
   const [openingFloat, setOpeningFloat] = useState('');
   const [countedCash, setCountedCash] = useState('');
   const [notes, setNotes] = useState('');
+  const [serverBlock, setServerBlock] = useState<string | null>(null);
+  const { entries, flagged } = useSaleQueue();
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
@@ -72,8 +78,14 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
   });
 
   const closeDrawer = useMutation({
-    mutationFn: () => drawerApi.close(parseFloat(countedCash), notes || undefined),
+    mutationFn: async () => {
+      // Read at click time, not from render state, so the server is told the true count.
+      const queue = await listQueue();
+      const offline = { queued: queue.length, refused: queue.filter((e) => e.rejection).length };
+      return drawerApi.close(parseFloat(countedCash), notes || undefined, undefined, offline);
+    },
     onSuccess: (closed) => {
+      setServerBlock(null);
       queryClient.invalidateQueries({ queryKey: DRAWER_KEY });
       reset();
 
@@ -87,13 +99,23 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
         variant: variance < 0 ? 'destructive' : 'default',
       });
     },
-    onError: (mutationError: unknown) =>
+    onError: (mutationError: unknown) => {
+      if (mutationError instanceof ApiClientError && mutationError.body?.code === 'OFFLINE_SALES_PENDING') {
+        setServerBlock(mutationError.message);
+      }
       toast({
         title: 'Could not close the drawer',
         description: getErrorMessage(mutationError),
         variant: 'destructive',
-      }),
+      });
+    },
   });
+
+  const queued = entries.length;
+  const blockMessage =
+    queued > 0
+      ? `${queued} offline sale${queued === 1 ? ' is' : 's are'} not synced (${queued - flagged.length} waiting, ${flagged.length} refused). Sync before closing the drawer; a refused sale needs a manager first.`
+      : serverBlock;
 
   // Shown before committing, so a cashier sees the discrepancy while they can
   // still recount rather than after the session is sealed.
@@ -137,7 +159,20 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
                 <dt>Expected in drawer</dt>
                 <dd className="tabular-nums">${expected.toFixed(2)}</dd>
               </div>
+              {(session.donationsTotal ?? 0) > 0 && (
+                <div className="flex justify-between">
+                  <dt className="text-muted-foreground">Donations taken</dt>
+                  <dd className="tabular-nums">${(session.donationsTotal ?? 0).toFixed(2)}</dd>
+                </div>
+              )}
             </dl>
+
+            {blockMessage && (
+              <div role="alert" className="flex items-center justify-between gap-2 rounded-md border border-destructive bg-destructive/10 p-3 text-sm text-destructive">
+                <span>{blockMessage}</span>
+                <SyncNowButton />
+              </div>
+            )}
 
             <div className="space-y-2">
               <Label htmlFor="countedCash">Counted cash</Label>
@@ -206,7 +241,7 @@ export default function CashDrawerDialog({ open, onOpenChange }: CashDrawerDialo
           {session ? (
             <Button
               onClick={() => closeDrawer.mutate()}
-              disabled={countedCash === '' || closeDrawer.isPending}
+              disabled={countedCash === '' || closeDrawer.isPending || queued > 0}
             >
               {closeDrawer.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
               Close Drawer

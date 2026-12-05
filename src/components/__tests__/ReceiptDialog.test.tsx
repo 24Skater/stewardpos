@@ -101,6 +101,13 @@ describe('ReceiptDialog figures', () => {
     expect(within(dialog).getByText('Auth: AUTH42')).toBeInTheDocument();
   });
 
+  it('prints the reference recorded against a custom payment type', () => {
+    const { dialog } = renderReceipt({ paymentMethod: 'Check', paymentReferences: [{ name: 'Check', reference: '1042' }] });
+
+    expect(within(dialog).getByText('Payment: CHECK')).toBeInTheDocument();
+    expect(within(dialog).getByText('Check: 1042')).toBeInTheDocument();
+  });
+
   it('falls back to safe defaults with no items or optional figures', () => {
     render(<ReceiptDialog open onClose={vi.fn()} orderId="o1" total={0} />);
 

@@ -22,13 +22,14 @@ const recordInvoicePayment = vi.fn();
 const claimSubscriptionReminder = vi.fn();
 const createAuditLog = vi.fn();
 const getSettings = vi.fn();
+const getTenderType = vi.fn();
 
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getUserByEmail, listMembershipPlans, getMembershipPlan, createMembershipPlan, updateMembershipPlan,
       listSubscriptions, getSubscription, createSubscription, changeSubscriptionStatus, renewSubscription,
-      getCustomerById, getInvoice, recordInvoicePayment, claimSubscriptionReminder, createAuditLog, getSettings,
+      getCustomerById, getInvoice, recordInvoicePayment, claimSubscriptionReminder, createAuditLog, getSettings, getTenderType,
     }),
   },
 }));
@@ -154,6 +155,27 @@ describe('subscriptions', () => {
     expect(res.status).toBe(201);
     expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ invoiceId: 'i1', method: 'cash', amountCents: 5000 }));
     expect((await request(app).post(`${base}/subscriptions/${ID}/payments`).set(auth()).send({ method: 'gift_card' })).status).toBe(400);
+  });
+
+  it('takes a manual payment in a shop-defined payment type, with its reference rules', async () => {
+    const TYPE = '22222222-2222-4222-8222-222222222222';
+    const check = { id: TYPE, name: 'Check', enabled: true, sortOrder: 1, referenceMode: 'required', referenceLabel: 'Check #' };
+    getSubscription.mockResolvedValue({ ...SUB, latestInvoiceId: 'i1' });
+    getInvoice.mockResolvedValue({ id: 'i1', status: 'sent', totalCents: 5000, paidCents: 0, balanceCents: 5000 });
+    recordInvoicePayment.mockResolvedValue({ invoice: { id: 'i1' }, payment: { id: 'p1' }, paidInFull: true });
+    const pay = (body: object) => request(app).post(`${base}/subscriptions/${ID}/payments`).set(auth()).send(body);
+
+    getTenderType.mockResolvedValue(check);
+    expect((await pay({ method: 'custom', tenderTypeId: TYPE })).status).toBe(400);
+    expect(recordInvoicePayment).not.toHaveBeenCalled();
+
+    expect((await pay({ method: 'custom', tenderTypeId: TYPE, reference: '1042' })).status).toBe(201);
+    expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ method: 'custom', tenderTypeId: TYPE, tenderName: 'Check', reference: '1042', amountCents: 5000 }));
+
+    getTenderType.mockResolvedValue(null);
+    expect((await pay({ method: 'custom', tenderTypeId: TYPE, reference: '1' })).status).toBe(400);
+    getTenderType.mockResolvedValue({ ...check, enabled: false });
+    expect((await pay({ method: 'custom', tenderTypeId: TYPE, reference: '1' })).status).toBe(400);
   });
 
   it('says there is nothing to pay before the first renewal', async () => {

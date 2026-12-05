@@ -6,6 +6,7 @@ export const FEATURES = [
   { key: 'modifiers', label: 'Modifiers' },
   { key: 'openPrice', label: 'Open-price items' },
   { key: 'giftCards', label: 'Gift cards' },
+  { key: 'donations', label: 'Donations at checkout' },
   { key: 'invoices', label: 'Invoices' },
   { key: 'loyalty', label: 'Loyalty' },
   { key: 'timeClock', label: 'Time clock' },

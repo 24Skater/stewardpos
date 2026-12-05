@@ -122,6 +122,7 @@ export function buildPayments(
   gift?: AppliedGiftCard | null,
   giftApplied = 0,
   membershipApplied = 0,
+  custom?: CustomTender,
 ): PaymentRequest[] | undefined {
   const payments: PaymentRequest[] = [];
   if (credit && creditApplied > 0) {
@@ -135,17 +136,34 @@ export function buildPayments(
   if (membershipApplied > 0) {
     payments.push({ method: 'membership_credit', amount: membershipApplied });
   }
-  if (payments.length === 0) return undefined;
+  // A custom type is always spelled out: only the payments array can carry its id and reference.
+  if (payments.length === 0 && !custom) return undefined;
 
-  if (amountDue > 0) {
+  if (amountDue > 0 && custom) {
+    const reference = custom.reference?.trim();
+    payments.push({ method: 'custom', amount: amountDue, tenderTypeId: custom.tenderTypeId, ...(reference ? { reference } : {}) });
+  } else if (amountDue > 0) {
     const lowered = method.toLowerCase();
     payments.push({
-      method: lowered === 'card' ? 'card' : lowered === 'zelle' ? 'zelle' : 'cash',
+      method: lowered === 'card' ? 'card' : 'cash',
       amount: amountDue,
     });
   }
 
-  return payments;
+  return payments.length > 0 ? payments : undefined;
+}
+
+/** The references the cashier recorded against the shop's own payment types, named as the sale was rung. */
+export function customReferences(order: Pick<Order, 'payments'>): Array<{ name: string; reference: string }> {
+  return (order.payments ?? []).flatMap((p) =>
+    p.method === 'custom' && p.reference ? [{ name: p.tenderName || 'Payment', reference: p.reference }] : []
+  );
+}
+
+/** The shop's own payment type chosen for the rest of the sale, with the reference the cashier typed. */
+export interface CustomTender {
+  tenderTypeId: string;
+  reference?: string;
 }
 
 /** Cards being sold add to what is owed but are never taxed or discounted (the server does the same). */

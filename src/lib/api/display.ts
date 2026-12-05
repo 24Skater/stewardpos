@@ -66,6 +66,7 @@ export interface DisplayCartRequest {
     modifierOptionIds?: string[];
   }>;
   giftCards?: Array<{ amountCents: number }>;
+  donation?: { amountCents: number };
   appliedDiscounts?: object[];
   tip?: TipRequest;
   taxExemption?: { certificateNumber: string; reason?: string };

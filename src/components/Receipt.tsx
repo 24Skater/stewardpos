@@ -1,4 +1,5 @@
 import type { Order, OrderItem, Settings } from "@/lib/api";
+import { customReferences } from "@/lib/register-math";
 
 interface ReceiptProps {
   order: Order;
@@ -7,6 +8,10 @@ interface ReceiptProps {
 }
 
 export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
+  // A donation prints on a line of its own below the items and above tax, not among them.
+  const donation = orderItems.find((item) => item.kind === 'donation');
+  const goods = orderItems.filter((item) => item.kind !== 'donation');
+  const donationNote = settings.config?.donationReceiptNote;
   return (
     <div className="bg-white text-black p-6 max-w-sm mx-auto font-mono text-sm">
       {/* Header */}
@@ -26,6 +31,9 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
         {order.registerDisplayCode ? <p>Register: {order.registerDisplayCode}</p> : null}
         {order.cashierName ? <p>Served by: {order.cashierName}</p> : null}
         <p>Payment: {order.paymentMethod}</p>
+        {customReferences(order).map((p) => (
+          <p key={`${p.name}-${p.reference}`}>{p.name}: {p.reference}</p>
+        ))}
       </div>
 
       {/*
@@ -73,7 +81,7 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
 
       {/* Items */}
       <div className="border-t border-b border-black py-2 mb-2">
-        {orderItems.map((item) => (
+        {goods.map((item) => (
           <div key={item.id} className="mb-2">
             <div className="flex justify-between">
               <span className="font-semibold">{item.nameSnapshot}</span>
@@ -105,12 +113,18 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
       <div className="space-y-1 text-xs mb-4">
         <div className="flex justify-between">
           <span>Subtotal:</span>
-          <span>${order.subtotal.toFixed(2)}</span>
+          <span>${(order.subtotal - (donation?.lineTotal ?? 0)).toFixed(2)}</span>
         </div>
         {order.discountTotal > 0 && (
           <div className="flex justify-between">
             <span>Discount:</span>
             <span>−${order.discountTotal.toFixed(2)}</span>
+          </div>
+        )}
+        {donation && (
+          <div className="flex justify-between">
+            <span>{donation.nameSnapshot}:</span>
+            <span>${donation.lineTotal.toFixed(2)}</span>
           </div>
         )}
         {order.taxLines && order.taxLines.length > 0 ? (
@@ -142,6 +156,9 @@ export default function Receipt({ order, orderItems, settings }: ReceiptProps) {
           <span>${order.total.toFixed(2)}</span>
         </div>
       </div>
+
+      {/* The admin's own wording; the app adds none. */}
+      {donation && donationNote ? <p className="text-xs mb-4">{donationNote}</p> : null}
 
       {/* Footer */}
       <div className="text-center text-xs border-t border-black pt-4">

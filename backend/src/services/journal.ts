@@ -2,6 +2,7 @@ import db from './database';
 import { dateInZone } from './invoices';
 import { ValidationError } from '../utils/errors';
 import type { AccountMapping, JournalFact, JournalFactKind } from '../adapters/db/accounting';
+import { CUSTOM_REF_PREFIX } from '../adapters/db/tenderTypes';
 
 /**
  * The general journal (T-39): a day's takings as balanced debit and credit lines, one per source
@@ -18,7 +19,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const TENDERS = ['cash', 'card', 'gift_card', 'store_credit', 'membership_credit', 'zelle', 'other'];
 
 export type JournalSourceKind =
-  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'tax' | 'tax_included'
+  | 'revenue' | 'discount' | 'tip' | 'gift_card_sold' | 'donation' | 'tax' | 'tax_included'
   | 'tender' | 'invoice_payment' | 'refund' | 'refund_adjustment';
 
 export interface JournalLine {
@@ -30,6 +31,8 @@ export interface JournalLine {
   cents: number;
   /** The mapped account, or null while the source is unmapped. */
   accountRef: string | null;
+  /** The campaign the line's sales were tagged with; '' for none. Only present when asked for with `byCampaign`. */
+  campaign?: string;
 }
 
 export interface UnmappedSource {
@@ -53,6 +56,8 @@ const ROUTES: Record<JournalFactKind, { kind: JournalSourceKind; sign: 1 | -1 }>
   discount: { kind: 'discount', sign: 1 },
   tip: { kind: 'tip', sign: -1 },
   gift_card_sold: { kind: 'gift_card_sold', sign: -1 },
+  donation: { kind: 'donation', sign: -1 },
+  refund_donation: { kind: 'donation', sign: 1 },
   tax: { kind: 'tax', sign: -1 },
   tax_included: { kind: 'tax_included', sign: 1 },
   tender: { kind: 'tender', sign: 1 },
@@ -69,6 +74,7 @@ const KIND_LABELS: Record<JournalSourceKind, string> = {
   discount: 'Discounts',
   tip: 'Tips payable',
   gift_card_sold: 'Gift card liability (sold)',
+  donation: 'Donations',
   tax: 'Sales tax',
   tax_included: 'Tax included in prices',
   tender: 'Tender',
@@ -79,32 +85,46 @@ const KIND_LABELS: Record<JournalSourceKind, string> = {
 
 export const JOURNAL_SOURCE_KINDS = Object.keys(KIND_LABELS) as JournalSourceKind[];
 
-function labelFor(kind: JournalSourceKind, id: string | null): string {
+/** Custom tender type names by source id (`custom:<id>`), disabled types included: their sales are still in the books. */
+type TenderNames = ReadonlyMap<string, string>;
+
+function labelFor(kind: JournalSourceKind, id: string | null, tenderNames: TenderNames = new Map()): string {
   const base = KIND_LABELS[kind];
+  if (kind === 'tender' && id?.startsWith(CUSTOM_REF_PREFIX)) return `${base}: ${tenderNames.get(id) ?? 'custom payment type'}`;
+  if (kind === 'tender' && id === 'zelle') return `${base}: Zelle`;
   if (kind === 'tender' && id === 'gift_card') return 'Tender: gift card (liability redeemed)';
   if (kind === 'tender' && id === 'store_credit') return 'Tender: store credit (liability)';
   return id ? `${base}: ${id}` : base;
 }
 
-/** The mapping for a source: its own, else the kind's default, else none. */
+/** The mapping for a source: its own, else the kind's default, else none. A custom tender defaults to where `other` posts. */
 function accountFor(mappings: readonly AccountMapping[], kind: string, id: string | null): string | null {
-  const own = id === null ? undefined : mappings.find((m) => m.sourceKind === kind && m.sourceId === id);
-  const fallback = mappings.find((m) => m.sourceKind === kind && m.sourceId === null);
-  return (own ?? fallback)?.accountRef ?? null;
+  const find = (sourceId: string | null) => mappings.find((m) => m.sourceKind === kind && m.sourceId === sourceId);
+  const own = id === null ? undefined : find(id);
+  const otherDefault = id?.startsWith(CUSTOM_REF_PREFIX) ? find('other') : undefined;
+  return (own ?? otherDefault ?? find(null))?.accountRef ?? null;
 }
 
 function sourceIdOf(kind: JournalSourceKind, ref: string): string | null {
-  if (kind === 'tender') return TENDERS.includes(ref) ? ref : 'other';
+  if (kind === 'tender') return TENDERS.includes(ref) || ref.startsWith(CUSTOM_REF_PREFIX) ? ref : 'other';
   return ref === '' ? null : ref;
 }
 
-function summarize(date: string, facts: readonly JournalFact[], mappings: readonly AccountMapping[]): DailySummary {
-  const net = new Map<string, { kind: JournalSourceKind; id: string | null; cents: number }>();
+function summarize(
+  date: string,
+  facts: readonly JournalFact[],
+  mappings: readonly AccountMapping[],
+  tenderNames: TenderNames,
+  byCampaign: boolean
+): DailySummary {
+  const net = new Map<string, { kind: JournalSourceKind; id: string | null; campaign: string; cents: number }>();
   for (const f of facts) {
     const { kind, sign } = ROUTES[f.kind];
     const id = sourceIdOf(kind, f.ref);
-    const key = `${kind}\u0000${id ?? ''}`;
-    const row = net.get(key) ?? { kind, id, cents: 0 };
+    // Every fact of one sale carries its campaign, so each campaign's lines balance on their own.
+    const campaign = byCampaign ? (f.campaign ?? '') : '';
+    const key = `${kind}\u0000${id ?? ''}\u0000${campaign}`;
+    const row = net.get(key) ?? { kind, id, campaign, cents: 0 };
     net.set(key, { ...row, cents: row.cents + sign * f.cents });
   }
 
@@ -113,12 +133,18 @@ function summarize(date: string, facts: readonly JournalFact[], mappings: readon
     .map((r) => ({
       sourceKind: r.kind,
       sourceId: r.id,
-      label: labelFor(r.kind, r.id),
+      label: labelFor(r.kind, r.id, tenderNames),
       side: r.cents > 0 ? ('debit' as const) : ('credit' as const),
       cents: Math.abs(r.cents),
       accountRef: accountFor(mappings, r.kind, r.id),
+      ...(byCampaign ? { campaign: r.campaign } : {}),
     }))
-    .sort((a, b) => a.sourceKind.localeCompare(b.sourceKind) || (a.sourceId ?? '').localeCompare(b.sourceId ?? ''));
+    .sort(
+      (a, b) =>
+        a.sourceKind.localeCompare(b.sourceKind) ||
+        (a.sourceId ?? '').localeCompare(b.sourceId ?? '') ||
+        (a.campaign ?? '').localeCompare(b.campaign ?? '')
+    );
 
   const total = (side: JournalLine['side']) => lines.filter((l) => l.side === side).reduce((s, l) => s + l.cents, 0);
   const debitCents = total('debit');
@@ -139,8 +165,8 @@ function assertDate(value: string): number {
   return ms;
 }
 
-/** Local days from `from` to `to` inclusive that had any activity, each balanced. */
-export async function buildJournal(from: string, to: string): Promise<DailySummary[]> {
+/** Local days from `from` to `to` inclusive that had any activity, each balanced; `byCampaign` splits lines per campaign. */
+export async function buildJournal(from: string, to: string, byCampaign = false): Promise<DailySummary[]> {
   const fromMs = assertDate(from);
   const toMs = assertDate(to);
   if (toMs < fromMs) throw new ValidationError('The end date cannot be before the start date');
@@ -149,10 +175,12 @@ export async function buildJournal(from: string, to: string): Promise<DailySumma
   const adapter = db.getAdapter();
   const settings = (await adapter.getSettings()) as { timezone?: string } | null;
   // Zones sit within 14 hours of UTC, so a day of slack either side holds every local day in the range.
-  const [facts, mappings] = await Promise.all([
+  const [facts, mappings, tenderTypes] = await Promise.all([
     adapter.getJournalFacts(fromMs - DAY_MS, toMs + 2 * DAY_MS),
     adapter.listAccountMappings(),
+    adapter.listTenderTypes(),
   ]);
+  const tenderNames = new Map(tenderTypes.map((t) => [`${CUSTOM_REF_PREFIX}${t.id}`, t.name]));
 
   const byDay = new Map<string, JournalFact[]>();
   for (const fact of facts) {
@@ -160,7 +188,7 @@ export async function buildJournal(from: string, to: string): Promise<DailySumma
     if (day < from || day > to) continue;
     byDay.set(day, [...(byDay.get(day) ?? []), fact]);
   }
-  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings));
+  return [...byDay.keys()].sort().map((day) => summarize(day, byDay.get(day) as JournalFact[], mappings, tenderNames, byCampaign));
 }
 
 /** One local day; the timezone comes from the current org's settings, never from the caller. */
@@ -194,14 +222,15 @@ export function cell(value: string): string {
 
 export const money = (cents: number): string => (cents / 100).toFixed(2);
 
-/** The general journal as CSV, one row per line. Other formats sit beside it in journalFormats.ts. */
-export function journalToCsv(days: readonly DailySummary[]): string {
+/** The general journal as CSV, one row per line, with a Campaign column when `withCampaign`. Other formats sit beside it in journalFormats.ts. */
+export function journalToCsv(days: readonly DailySummary[], withCampaign = false): string {
   const rows = days.flatMap((day) =>
     day.lines.map((l) =>
-      [day.date, l.accountRef ?? 'UNMAPPED', l.label, l.side === 'debit' ? money(l.cents) : '', l.side === 'credit' ? money(l.cents) : '']
+      [day.date, l.accountRef ?? 'UNMAPPED', l.label, l.side === 'debit' ? money(l.cents) : '', l.side === 'credit' ? money(l.cents) : '',
+        ...(withCampaign ? [l.campaign ?? ''] : [])]
         .map(cell)
         .join(',')
     )
   );
-  return ['Date,Account,Description,Debit,Credit', ...rows].join('\r\n') + '\r\n';
+  return [`Date,Account,Description,Debit,Credit${withCampaign ? ',Campaign' : ''}`, ...rows].join('\r\n') + '\r\n';
 }

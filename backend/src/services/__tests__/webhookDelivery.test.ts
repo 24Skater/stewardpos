@@ -250,7 +250,15 @@ describe('enqueueEvent', () => {
     expect(data).toMatchObject({
       orderId: 'o1', total: 20, source: 'shop', pickupCode: 'K7M2QX', paid: false, customer: { name: 'Ada' },
     });
-    expect(data.lines).toEqual([{ name: 'Tee', quantity: 1, modifiers: [{ name: 'Gift wrap' }], note: null, lineTotal: 20 }]);
+    expect(data.lines).toEqual([{ kind: 'item', name: 'Tee', quantity: 1, modifiers: [{ name: 'Gift wrap' }], note: null, lineTotal: 20 }]);
+  });
+
+  it('withOrderCreatedData keeps payments but never their references', () => {
+    const data = withOrderCreatedData({
+      id: 'o3',
+      payments: [{ method: 'custom', amount: 10, reference: 'CONF-123', tenderName: 'Venmo' }, { method: 'cash', amount: 5 }],
+    });
+    expect(data.payments).toEqual([{ method: 'custom', amount: 10, tenderName: 'Venmo' }, { method: 'cash', amount: 5 }]);
   });
 
   it('withOrderCreatedData defaults a register sale to source pos, paid, and no lines when items are absent', () => {

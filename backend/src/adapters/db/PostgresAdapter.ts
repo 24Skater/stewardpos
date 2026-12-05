@@ -53,6 +53,18 @@ import {
   type JournalFactKind,
 } from './accounting';
 import {
+  ORDER_GROUP_SQL,
+  TENDER_GROUP_SQL,
+  TENDER_TYPE_COLUMNS,
+  tenderTypeFromRow,
+  tenderTypePatchColumns,
+  type NewTenderType,
+  type TenderTotal,
+  type TenderType,
+  type TenderTypeDeletion,
+  type TenderTypePatch,
+} from './tenderTypes';
+import {
   assertAction,
   assertEditable,
   planReceive,
@@ -98,6 +110,16 @@ import {
   type LoyaltyProgram,
   type LoyaltyProgramInput,
 } from './loyaltyLedger';
+import { DONATION_LINE_ID, lineKind } from './donations';
+import {
+  campaignFromRow,
+  totalsFromRows,
+  CAMPAIGN_NAME_TAKEN,
+  UNKNOWN_CAMPAIGN,
+  type Campaign,
+  type CampaignTotals,
+  type NewCampaign,
+} from './campaigns';
 import { normalizeVariantOptions, type VariantOptionInput, type VariantOptionRow } from './variantOptions';
 import { AppError, ConflictError, DatabaseError, NotFoundError, ValidationError } from '../../utils/errors';
 import {
@@ -138,6 +160,7 @@ import {
   mapOrderItemModifierRow,
   mapInboundOrderFields,
   isDuplicateExternalOrder,
+  isDuplicateIdempotencyKey,
   statusChangedPayload,
   CANCELLABLE_STATUSES,
   CANCEL_CLAIM_STALE_MS,
@@ -145,6 +168,7 @@ import {
   type PickupSearch,
   type PickupPaymentInput,
   DUPLICATE_EXTERNAL_ORDER,
+  DUPLICATE_IDEMPOTENCY_KEY,
   centsToDollars,
   centsToDollarsOrNull,
   mapRefundTransactionRow,
@@ -232,6 +256,7 @@ export function mapOrderItemRow(item: DbRow): DbRow {
     id: item.id,
     orderId: item.order_id,
     productId: item.product_id,
+    kind: lineKind(item.product_id),
     variantId: item.variant_id,
     nameSnapshot: item.name_snapshot,
     size: item.size,
@@ -259,6 +284,8 @@ export function mapOrderRow(order: DbRow): DbRow {
     tip: centsToDollars(order.tip_cents ?? 0),
     tipCents: Number(order.tip_cents ?? 0),
     giftCardSoldCents: Number(order.gift_card_sold_cents ?? 0),
+    donationCents: Number(order.donation_cents ?? 0),
+    campaignId: order.campaign_id ?? null,
     paymentMethod: order.payment_method,
     customerEmail: order.customer_email,
     customerPhone: order.customer_phone,
@@ -347,6 +374,8 @@ export function mapPaymentRow(row: DbRow): DbRow {
     reference: row.reference ?? null,
     createdAt: new Date(row.created_at as string).getTime(),
     registerId: row.register_id ?? null,
+    tenderTypeId: row.tender_type_id ?? null,
+    tenderName: row.tender_name ?? null,
   };
 }
 
@@ -443,6 +472,7 @@ function mapRegister(row: DbRow): DbRow {
     acceptsCash: Boolean(row.accepts_cash),
     canRefund: Boolean(row.can_refund),
     allowOpenPrice: Boolean(row.allow_open_price),
+    defaultCampaignId: row.default_campaign_id ?? null,
     canOpenDrawerNoSale: Boolean(row.can_open_drawer_no_sale),
     requireSignIn: Boolean(row.require_sign_in),
     idleLockSeconds: Number(row.idle_lock_seconds),
@@ -538,6 +568,7 @@ function mapUserPin(row: DbRow): DbRow {
     name: row.name,
     status: row.status,
     orgId: row.org_id ?? null,
+    identityId: row.identity_id ?? null,
     pinHash: row.pin_hash ?? null,
     pinSetAt: row.pin_set_at == null ? null : new Date(row.pin_set_at as string).getTime(),
     pinFailedCount: Number(row.pin_failed_count ?? 0),
@@ -978,6 +1009,7 @@ export class PostgresAdapter {
         // could not be applied and the column is still nullable. `authenticate`
         // maps either answer to the same org.
         orgId: user.org_id ?? null,
+        identityId: user.identity_id ?? null,
         // Lockout state (migration 025). Read on every sign-in by
         // `services/passwordLockout.ts`; without these two the service would
         // silently see `undefined` and never lock anything.
@@ -1981,8 +2013,8 @@ export class PostgresAdapter {
         }
 
         const inserted = await client.query(
-          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id)
-           VALUES ($1, $2, $3, $4, $5)
+          `INSERT INTO payments (order_id, method, amount_cents, reference, register_id, tender_type_id, tender_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING *`,
           [
             orderId,
@@ -1990,6 +2022,8 @@ export class PostgresAdapter {
             toCents(Number(payment.amount)),
             payment.reference ?? null,
             ctx.registerId ?? null,
+            payment.tenderTypeId ?? null,
+            payment.tenderName ?? null,
           ]
         );
         payments.push(mapPaymentRow(inserted.rows[0]));
@@ -2004,10 +2038,13 @@ export class PostgresAdapter {
     try {
       await client.query('BEGIN');
 
+      // Row-level security hides another org's campaign here, where a foreign key would not.
+      const campaign = order.campaignId ? await this.campaignTag(client, String(order.campaignId)) : null;
+
       // Insert order
       const orderResult = await client.query(
-        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+        `INSERT INTO orders (subtotal_cents, discount_total_cents, tax_total_cents, total_cents, payment_method, customer_email, customer_phone, card_transaction_id, card_auth_code, card_receipt, amount_tendered_cents, change_given_cents, register_id, cashier_user_id, drawer_session_id, override_by_user_id, tip_cents, tax_exempt_certificate, tax_exempt_reason, gift_card_sold_cents, external_source, external_id, customer_name, fulfillment_status, pickup_code, paid, external_paid_cents, price_mismatch, idempotency_key, offline_created_at, offline_price_diff_cents, donation_cents, campaign_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33)
          RETURNING *`,
         [
           toCents(Number(order.subtotal)),
@@ -2040,6 +2077,11 @@ export class PostgresAdapter {
           order.paid !== false,
           order.externalPaidCents ?? null,
           order.priceMismatch === true,
+          order.idempotencyKey ?? null,
+          order.offlineCreatedAt ?? null,
+          order.offlinePriceDiffCents ?? null,
+          Number(order.donationCents || 0),
+          order.campaignId ?? null,
         ]
       );
 
@@ -2092,7 +2134,7 @@ export class PostgresAdapter {
           // The previous `GREATEST(0, stock - $1)` did the opposite - it clamped
           // at zero and reported success, so an oversold item silently sat at 0
           // stock while both sales were recorded.
-          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID) {
+          if (item.variantId && item.productId !== GIFT_CARD_LINE_ID && item.productId !== DONATION_LINE_ID) {
             const stockResult = await client.query(
               `UPDATE product_variants 
                SET stock = stock - $1
@@ -2163,6 +2205,7 @@ export class PostgresAdapter {
         payments,
         giftCardsRedeemed,
         giftCardsIssued,
+        campaign,
       };
       await insertOutboxEvent(client, 'order.created', withOrderCreatedData(created));
 
@@ -2178,12 +2221,29 @@ export class PostgresAdapter {
       if (isDuplicateExternalOrder(error)) {
         throw new ConflictError('That external order was already received', DUPLICATE_EXTERNAL_ORDER);
       }
+      if (isDuplicateIdempotencyKey(error)) {
+        throw new ConflictError('That sale was already received', DUPLICATE_IDEMPOTENCY_KEY);
+      }
       if (error instanceof AppError) throw error;
 
       logger.error('Error creating order:', error);
       throw new DatabaseError('Failed to create order');
     } finally {
       client.release();
+    }
+  }
+
+  /** The order a till already created under this idempotency key, or null (the unique index makes it at most one). */
+  async getOrderByIdempotencyKey(orgId: string, key: string): Promise<Record<string, unknown> | null> {
+    try {
+      const result = await this.pool.query(
+        'SELECT id FROM orders WHERE org_id = $1::uuid AND idempotency_key = $2::text',
+        [orgId, key]
+      );
+      return result.rows[0] ? await this.getOrderById(result.rows[0].id) : null;
+    } catch (error) {
+      logger.error('Error trying to get order by idempotency key:', error);
+      throw new DatabaseError('Failed to get order by idempotency key');
     }
   }
 
@@ -3291,9 +3351,9 @@ export class PostgresAdapter {
       if (!before) throw new NotFoundError('Invoice');
       assertPayable(before, input.amountCents);
       const inserted = await client.query(
-        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId]
+        `INSERT INTO invoice_payments (org_id, invoice_id, method, amount_cents, reference, register_id, drawer_session_id, recorded_by, tender_type_id, tender_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [currentOrgId(), input.invoiceId, input.method, input.amountCents, input.reference, input.registerId, input.drawerSessionId, input.actorId, input.tenderTypeId ?? null, input.tenderName ?? null]
       );
       const paidCents = before.paidCents + input.amountCents;
       const status = statusAfterPayment(before.totalCents, paidCents);
@@ -3373,7 +3433,7 @@ export class PostgresAdapter {
       });
       const r = await this.pool.query(sql, [fromMs, toMs]);
       return r.rows.map((row) => ({
-        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents),
+        ts: Number(row.ts), kind: row.kind as JournalFactKind, ref: String(row.ref), cents: Number(row.cents), campaign: String(row.campaign ?? ''),
       }));
     } catch (error) {
       logger.error('Error reading journal facts:', error);
@@ -3409,6 +3469,102 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error saving account mapping:', error);
       throw new DatabaseError('Failed to save account mapping');
+    }
+  }
+
+  // ===== Tender types (T-68) =====
+
+  async listTenderTypes(): Promise<TenderType[]> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types ORDER BY sort_order, lower(name)`);
+      return r.rows.map(tenderTypeFromRow);
+    } catch (error) {
+      logger.error('Error listing tender types:', error);
+      throw new DatabaseError('Failed to list tender types');
+    }
+  }
+
+  /** Row-level security hides another org's type, so it reads as missing here. */
+  async getTenderType(id: string): Promise<TenderType | null> {
+    try {
+      const r = await this.pool.query(`SELECT ${TENDER_TYPE_COLUMNS} FROM tender_types WHERE id = $1`, [id]);
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading tender type:', error);
+      throw new DatabaseError('Failed to read tender type');
+    }
+  }
+
+  async createTenderType(input: NewTenderType): Promise<TenderType> {
+    try {
+      const r = await this.pool.query(
+        `INSERT INTO tender_types (name, enabled, sort_order, reference_mode, reference_label, cashier_note)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tender_types), $3, $4, $5)
+         RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [input.name, input.enabled, input.referenceMode, input.referenceLabel, input.cashierNote ?? null]
+      );
+      return tenderTypeFromRow(r.rows[0]);
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error creating tender type:', error);
+      throw new DatabaseError('Failed to create tender type');
+    }
+  }
+
+  async updateTenderType(id: string, patch: TenderTypePatch): Promise<TenderType | null> {
+    const sets = tenderTypePatchColumns(patch);
+    if (sets.length === 0) return this.getTenderType(id);
+    try {
+      const r = await this.pool.query(
+        `UPDATE tender_types SET ${sets.map(([column], i) => `${column} = $${i + 2}`).join(', ')}
+         WHERE id = $1 RETURNING ${TENDER_TYPE_COLUMNS}`,
+        [id, ...sets.map(([, value]) => value)]
+      );
+      return r.rows[0] ? tenderTypeFromRow(r.rows[0]) : null;
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') throw new ConflictError('A payment type with that name already exists');
+      logger.error('Error updating tender type:', error);
+      throw new DatabaseError('Failed to update tender type');
+    }
+  }
+
+  async deleteTenderType(id: string): Promise<TenderTypeDeletion> {
+    try {
+      const r = await this.pool.query(
+        'DELETE FROM tender_types t WHERE t.id = $1 AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.tender_type_id = t.id) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.tender_type_id = t.id) RETURNING t.id',
+        [id]
+      );
+      if (r.rows.length > 0) return 'deleted';
+      return (await this.getTenderType(id)) ? 'in_use' : 'missing';
+    } catch (error) {
+      logger.error('Error deleting tender type:', error);
+      throw new DatabaseError('Failed to delete tender type');
+    }
+  }
+
+  /** What a drawer session took, by tender (register sales since it opened, plus invoice payments taken on it); a custom tender by the name it was rung under. */
+  async getDrawerTenderTotals(sessionId: string): Promise<TenderTotal[]> {
+    try {
+      const r = await this.pool.query(
+        `SELECT MAX(glabel) AS name, COUNT(*) AS count, SUM(cents) AS cents
+         FROM (
+           SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+           FROM cash_drawer_sessions s
+           JOIN payments p ON p.register_id = s.register_id AND p.created_at >= s.opened_at
+                          AND (s.closed_at IS NULL OR p.created_at <= s.closed_at)
+           WHERE s.id = $1
+           UNION ALL
+           SELECT ${TENDER_GROUP_SQL.key} AS gkey, ${TENDER_GROUP_SQL.label} AS glabel, p.amount_cents AS cents
+           FROM invoice_payments p
+           WHERE p.drawer_session_id = $1
+         ) t
+         GROUP BY gkey ORDER BY 3 DESC, 1`,
+        [sessionId]
+      );
+      return r.rows.map((row) => ({ name: String(row.name), count: Number(row.count), amountCents: Number(row.cents) }));
+    } catch (error) {
+      logger.error('Error reading drawer tender totals:', error);
+      throw new DatabaseError('Failed to read drawer tender totals');
     }
   }
 
@@ -3887,6 +4043,137 @@ export class PostgresAdapter {
     }
   }
 
+  // ===== Campaigns (T-70) =====
+  // Names are unique per org ignoring case. A campaign's sales are its orders; refunds follow the original order.
+
+  /** `{ id, name }` of a campaign in this org, or the unknown-campaign error. */
+  private async campaignTag(q: PgQuery, id: string): Promise<{ id: string; name: string }> {
+    const r = await q.query('SELECT id, name FROM campaigns WHERE id = $1', [id]);
+    if (!r.rows[0]) throw new ValidationError(UNKNOWN_CAMPAIGN);
+    return { id: String(r.rows[0].id), name: String(r.rows[0].name) };
+  }
+
+  async createCampaign(input: NewCampaign): Promise<Campaign> {
+    return this.inTransaction('create campaign', async (client) => {
+      try {
+        const r = await client.query(
+          `INSERT INTO campaigns (name, starts_on, ends_on, goal_cents, active, external_source, external_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+          [input.name, input.startsOn ?? null, input.endsOn ?? null, input.goalCents ?? null, input.active ?? true,
+           input.externalSource ?? null, input.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async updateCampaign(id: string, patch: Partial<NewCampaign>): Promise<Campaign | null> {
+    return this.inTransaction('update campaign', async (client) => {
+      const current = await client.query('SELECT * FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!current.rows[0]) return null;
+      const m = { ...campaignFromRow(current.rows[0]), ...patch };
+      try {
+        const r = await client.query(
+          `UPDATE campaigns SET name = $2, starts_on = $3, ends_on = $4, goal_cents = $5, active = $6,
+             external_source = $7, external_id = $8 WHERE id = $1 RETURNING *`,
+          [id, m.name, m.startsOn ?? null, m.endsOn ?? null, m.goalCents ?? null, m.active, m.externalSource ?? null, m.externalId ?? null]
+        );
+        return campaignFromRow(r.rows[0]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23505') throw new ConflictError('A campaign with that name already exists', CAMPAIGN_NAME_TAKEN);
+        throw error;
+      }
+    });
+  }
+
+  async getCampaign(id: string): Promise<Campaign | null> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns WHERE id = $1', [id]);
+      return r.rows[0] ? campaignFromRow(r.rows[0]) : null;
+    } catch (error) {
+      logger.error('Error reading campaign:', error);
+      throw new DatabaseError('Failed to read campaign');
+    }
+  }
+
+  async listCampaigns(): Promise<Campaign[]> {
+    try {
+      const r = await this.pool.query('SELECT * FROM campaigns ORDER BY active DESC, LOWER(name), id');
+      return r.rows.map(campaignFromRow);
+    } catch (error) {
+      logger.error('Error listing campaigns:', error);
+      throw new DatabaseError('Failed to list campaigns');
+    }
+  }
+
+  /** 'has_sales' when any order carries the campaign: such a campaign can only be deactivated. */
+  async deleteCampaign(id: string): Promise<'deleted' | 'not_found' | 'has_sales'> {
+    return this.inTransaction('delete campaign', async (client) => {
+      const locked = await client.query('SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE', [id]);
+      if (!locked.rows[0]) return 'not_found';
+      const used = await client.query('SELECT 1 FROM orders WHERE campaign_id = $1 LIMIT 1', [id]);
+      if (used.rows[0]) return 'has_sales';
+      await client.query('DELETE FROM campaigns WHERE id = $1', [id]);
+      return 'deleted';
+    });
+  }
+
+  /** Sets the campaign of an order after the sale; returns the old and new tag, or null when there is no such order. */
+  async setOrderCampaign(orderId: string, campaignId: string | null): Promise<{ before: string | null; after: string | null } | null> {
+    return this.inTransaction('retag order', async (client) => {
+      if (campaignId) await this.campaignTag(client, campaignId);
+      const r = await client.query(
+        `WITH old AS (SELECT id, campaign_id FROM orders WHERE id = $1 FOR UPDATE)
+         UPDATE orders o SET campaign_id = $2 FROM old WHERE o.id = old.id RETURNING old.campaign_id AS before`,
+        [orderId, campaignId]
+      );
+      return r.rows[0] ? { before: r.rows[0].before ?? null, after: campaignId } : null;
+    });
+  }
+
+  /** Per-campaign cents for orders placed in `range` and refunds raised in it; no range means all time. */
+  async getCampaignTotals(range: ReportRange | null, campaignId?: string): Promise<CampaignTotals[]> {
+    try {
+      const where = (col: string, idCol: string, params: unknown[]): string => {
+        const parts: string[] = [`${idCol} IS NOT NULL`];
+        if (range) {
+          params.push(range.from, range.to);
+          parts.push(`${col} >= to_timestamp($${params.length - 1} / 1000.0)`, `${col} <= to_timestamp($${params.length} / 1000.0)`);
+        }
+        if (campaignId) {
+          params.push(campaignId);
+          parts.push(`${idCol} = $${params.length}::uuid`);
+        }
+        return parts.join(' AND ');
+      };
+      const orderParams: unknown[] = [];
+      const orders = await this.pool.query(
+        `SELECT campaign_id, COUNT(*) AS order_count,
+                COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) AS gross,
+                COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) AS net,
+                COALESCE(SUM(donation_cents), 0) AS donations
+           FROM orders WHERE ${where('created_at', 'campaign_id', orderParams)} GROUP BY campaign_id`,
+        orderParams
+      );
+      const refundParams: unknown[] = [];
+      const refunds = await this.pool.query(
+        `SELECT o.campaign_id, COALESCE(SUM(r.total_cents), 0) AS refunded,
+                COALESCE(SUM((SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri
+                               WHERE ri.return_id = r.id AND ri.product_id = '${DONATION_LINE_ID}')), 0) AS donation_refunded
+           FROM returns r JOIN orders o ON o.id = r.original_order_id
+          WHERE r.status = 'completed' AND ${where('r.created_at', 'o.campaign_id', refundParams)} GROUP BY o.campaign_id`,
+        refundParams
+      );
+      return totalsFromRows(orders.rows, refunds.rows);
+    } catch (error) {
+      logger.error('Error getting campaign totals:', error);
+      throw new DatabaseError('Failed to get campaign totals');
+    }
+  }
+
   async createPurchaseOrder(input: NewPurchaseOrder): Promise<PurchaseOrderDetail> {
     return this.inTransaction('create purchase order', async (client) => {
       await requireVendor(client, input.vendorId);
@@ -4196,6 +4483,7 @@ export class PostgresAdapter {
         email: u.email,
         name: u.name,
         status: u.status,
+        identityId: u.identity_id ?? null,
         roleIds: u.role_ids || [],
         roles: u.roles || [],
         pinSetAt: u.pin_set_at ? new Date(u.pin_set_at).getTime() : null,
@@ -6028,6 +6316,11 @@ export class PostgresAdapter {
         params.push(filters.source);
       }
 
+      if (filters.campaignId) {
+        query += ` AND o.campaign_id = $${paramIndex++}`;
+        params.push(filters.campaignId);
+      }
+
       query += ' GROUP BY o.id ORDER BY o.created_at DESC';
 
       if (filters.limit) {
@@ -6684,7 +6977,8 @@ export class PostgresAdapter {
     filter: RegisterFilter | undefined,
     registerCol: string,
     cashierCol: string | undefined,
-    nextIndex: number
+    nextIndex: number,
+    orderIdCol?: string
   ): { clause: string; params: unknown[]; nextIndex: number } {
     const parts: string[] = [];
     const params: unknown[] = [];
@@ -6707,6 +7001,12 @@ export class PostgresAdapter {
       params.push(filter.cashierUserIds);
       idx += 1;
     }
+    // A refund follows the campaign of the sale it came from.
+    if (orderIdCol && filter?.campaignId) {
+      parts.push(`${orderIdCol} IN (SELECT id FROM orders WHERE campaign_id = $${idx}::uuid)`);
+      params.push(filter.campaignId);
+      idx += 1;
+    }
 
     return { clause: parts.length ? ` AND ${parts.join(' AND ')}` : '', params, nextIndex: idx };
   }
@@ -6717,16 +7017,18 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'id'
       );
       const result = await this.pool.query(
         `SELECT
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
            COALESCE(SUM(discount_total_cents), 0) as discounts,
            COALESCE(SUM(tax_total_cents), 0) as tax,
-           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net,
-           COALESCE(SUM(tip_cents), 0) as tips
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net,
+           COALESCE(SUM(tip_cents), 0) as tips,
+           COALESCE(SUM(donation_cents), 0) as donations
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
@@ -6740,6 +7042,7 @@ export class PostgresAdapter {
         discounts: centsToDollars(row.discounts),
         tax: centsToDollars(row.tax),
         tips: centsToDollars(row.tips),
+        donations: centsToDollars(row.donations),
         net: centsToDollars(row.net),
       };
     } catch (error) {
@@ -6760,8 +7063,8 @@ export class PostgresAdapter {
         `SELECT
            to_char(created_at, 'YYYY-MM-DD') as date,
            COUNT(*) as order_count,
-           COALESCE(SUM(subtotal_cents - gift_card_sold_cents), 0) as gross,
-           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents), 0) as net
+           COALESCE(SUM(subtotal_cents - gift_card_sold_cents - donation_cents), 0) as gross,
+           COALESCE(SUM(total_cents - tip_cents - gift_card_sold_cents - donation_cents), 0) as net
          FROM orders
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}
@@ -6846,7 +7149,7 @@ export class PostgresAdapter {
          JOIN orders o ON o.id = oi.order_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
            AND o.created_at <= to_timestamp($2 / 1000.0)
-           AND oi.product_id <> '${GIFT_CARD_LINE_ID}'${clause}
+           AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
          GROUP BY oi.product_id
          ORDER BY revenue DESC, quantity DESC
          LIMIT $${nextIndex}`,
@@ -6879,7 +7182,7 @@ export class PostgresAdapter {
          LEFT JOIN product_variants pv ON pv.id = oi.variant_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
            AND o.created_at <= to_timestamp($2 / 1000.0)
-           AND oi.product_id <> '${GIFT_CARD_LINE_ID}'
+           AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
          GROUP BY oi.product_id
          ORDER BY revenue_cents DESC`,
         [range.from, range.to]
@@ -6911,21 +7214,21 @@ export class PostgresAdapter {
         3
       );
       const result = await this.pool.query(
-        `SELECT method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
+        `SELECT MAX(method) as method, COUNT(*) as count, COALESCE(SUM(amount), 0) as amount
          FROM (
-           SELECT LOWER(p.method) as method, p.amount_cents as amount
+           SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
            FROM payments p
            JOIN orders o ON o.id = p.order_id
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
            UNION ALL
-           SELECT LOWER(o.payment_method) as method, o.total_cents as amount
+           SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
            FROM orders o
            WHERE o.created_at >= to_timestamp($1 / 1000.0)
              AND o.created_at <= to_timestamp($2 / 1000.0)${clause}
              AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
          ) mix
-         GROUP BY method
+         GROUP BY gkey
          ORDER BY amount DESC, method`,
         [range.from, range.to, ...filterParams]
       );
@@ -6947,14 +7250,16 @@ export class PostgresAdapter {
         filter,
         'register_id',
         'cashier_user_id',
-        3
+        3,
+        'original_order_id'
       );
       const result = await this.pool.query(
         `SELECT
            COUNT(*) FILTER (WHERE status = 'completed') as return_count,
            COALESCE(SUM(total_cents) FILTER (WHERE status = 'completed'), 0) as refunded_cents,
            COUNT(*) FILTER (WHERE status IN ('pending', 'approved')) as pending_count,
-           COALESCE(SUM(total_cents) FILTER (WHERE status IN ('pending', 'approved')), 0) as pending_amount_cents
+           COALESCE(SUM(total_cents) FILTER (WHERE status IN ('pending', 'approved')), 0) as pending_amount_cents,
+           COALESCE(SUM(CASE WHEN status = 'completed' THEN (SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri WHERE ri.return_id = returns.id AND ri.product_id = '${DONATION_LINE_ID}') ELSE 0 END), 0) as donation_refunded_cents
          FROM returns
          WHERE created_at >= to_timestamp($1 / 1000.0)
            AND created_at <= to_timestamp($2 / 1000.0)${clause}`,
@@ -6967,6 +7272,7 @@ export class PostgresAdapter {
         refunded: centsToDollars(row.refunded_cents),
         pendingCount: parseInt(row.pending_count, 10),
         pendingAmount: centsToDollars(row.pending_amount_cents),
+        donationRefunded: centsToDollars(row.donation_refunded_cents),
       };
     } catch (error) {
       logger.error('Error getting returns totals:', error);
@@ -7049,10 +7355,10 @@ export class PostgresAdapter {
            r.has_cash_drawer as has_cash_drawer,
            r.status as status,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
            COALESCE(SUM(o.discount_total_cents), 0) as discounts,
            COALESCE(SUM(o.tax_total_cents), 0) as tax,
-           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM registers r
          JOIN locations l ON l.id = r.location_id
          JOIN orders o ON o.register_id = r.id
@@ -7110,8 +7416,8 @@ export class PostgresAdapter {
            COALESCE(o.cashier_user_id::text, 'unknown') as cashier_user_id,
            COALESCE(u.name, 'Unknown') as cashier_name,
            COUNT(*) as order_count,
-           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents), 0) as gross,
-           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+           COALESCE(SUM(o.subtotal_cents - o.gift_card_sold_cents - o.donation_cents), 0) as gross,
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM orders o
          LEFT JOIN users u ON u.id = o.cashier_user_id
          WHERE o.created_at >= to_timestamp($1 / 1000.0)
@@ -7169,7 +7475,7 @@ export class PostgresAdapter {
            l.name as location_name,
            COUNT(DISTINCT o.register_id) as register_count,
            COUNT(o.id) as order_count,
-           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents), 0) as net
+           COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
          FROM locations l
          JOIN registers r ON r.location_id = l.id
          JOIN orders o ON o.register_id = r.id
@@ -7691,6 +7997,20 @@ export class PostgresAdapter {
     } catch (error) {
       logger.error('Error computing expected drawer cash:', error);
       throw new DatabaseError('Failed to compute expected cash');
+    }
+  }
+
+  /** Donations taken on this session's sales, in dollars: shown as their own total; they stay inside expected cash like any sale. */
+  async getDrawerDonations(sessionId: string): Promise<number> {
+    try {
+      const result = await this.pool.query(
+        'SELECT COALESCE(SUM(donation_cents), 0) AS cents FROM orders WHERE drawer_session_id = $1',
+        [sessionId]
+      );
+      return centsToDollars(result.rows[0].cents);
+    } catch (error) {
+      logger.error('Error computing drawer donations:', error);
+      throw new DatabaseError('Failed to compute donations');
     }
   }
 
@@ -8457,6 +8777,7 @@ export class PostgresAdapter {
 
       // Nullable columns: an explicit null clears them.
       if (has('placement')) assign('placement', payload.placement ?? null);
+      if (has('default_campaign_id')) assign('default_campaign_id', payload.default_campaign_id ?? null);
       if (has('terminal_provider')) assign('terminal_provider', payload.terminal_provider ?? null);
       if (has('terminal_device_id')) {
         assign('terminal_device_id', payload.terminal_device_id ?? null);

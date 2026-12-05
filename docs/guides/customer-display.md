@@ -37,4 +37,6 @@ The current sale of each register is kept in the database (`display_states`, one
 
 Each instance pushes only to the streams connected to it. To let several instances serve displays, every open stream also re-reads its register's stored version every 2 seconds (one primary-key read per open display) and pushes when it changed, so a display on another instance than the register's catches up within about 2 seconds, with no pub/sub. A revocation made on another instance still closes the stream on the next 25 second check. The register's own 2 second poll for the tip choice reads the stored choice, so it works from any instance.
 
+A paired display may hold at most two live streams on one instance. When a third opens (for example a display that reconnects after a network drop before the old connection times out), the oldest is closed, so the display is never locked out. The cap is per instance, not cluster-wide.
+
 Check your local rules for what a customer-facing screen must show.

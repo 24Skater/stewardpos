@@ -10,6 +10,8 @@ export { qs } from './qs';
 export * from './types';
 
 export { adminApi } from './admin';
+export { campaignsApi } from './campaigns';
+export type { Campaign, CampaignFigures, CampaignInput, CampaignReport, CampaignReportQuery, OpenCampaigns } from './campaigns';
 export { apiKeysApi } from './apiKeys';
 export { authApi } from './auth';
 export { componentsApi } from './components';
@@ -75,6 +77,8 @@ export type {
   FromQuoteRequest,
   InvoicePaymentRequest,
 } from './invoices';
+export { tenderTypesApi } from './tenderTypes';
+export type { ReferenceMode, TenderType, TenderTypeInput } from './tenderTypes';
 export { accountingApi } from './accounting';
 export type {
   AccountMapping,
@@ -143,7 +147,7 @@ export type {
   TemplatePreview,
   MailStatus,
 } from './admin';
-export type { AssumedTillSession, TillSession } from './auth';
+export type { AssumedTillSession, TillSession, PortfolioCard, PortfolioFigures } from './auth';
 export type {
   ApiAuthentication,
   ApiDocs,

@@ -97,6 +97,7 @@ vi.mock('@/hooks/queries', () => ({
   useProducts: () => productsQuery,
   useSettings: () => settingsQuery,
   useCreateOrder: () => ({ mutateAsync, isPending: false }),
+  useOpenCampaigns: () => ({ data: undefined }),
   useRegisters: () => ({ data: [], isLoading: false, isError: false }),
   useRegister: () => ({ data: undefined }),
   useCurrentShift: () => ({ data: undefined, isPending: false }),
@@ -134,6 +135,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 const { ApiClientError } = await import('@/lib/api-client');
+const { OfflineRefusedError } = await import('@/lib/offline/saleQueue');
 const POS = (await import('../POS')).default;
 
 const QUICK_DISCOUNTS = [
@@ -520,34 +522,117 @@ describe('completing a cash sale', () => {
 });
 
 describe('payment methods', () => {
-  it('falls back to the first method the store accepts when cash is off', async () => {
-    settingsQuery.data = {
-      ...DEFAULT_SETTINGS,
-      config: { paymentMethods: { cash: { enabled: false }, zelle: { enabled: true, destination: 'pay@corner.store' } } },
-    };
+  it('falls back to the first payment type the store accepts when cash is off', async () => {
+    const zelle = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #' };
+    settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [zelle], config: { paymentMethods: { cash: { enabled: false } } } };
     const dialog = await openCheckout();
 
     expect(within(dialog).queryByTestId('pay-cash')).not.toBeInTheDocument();
-    expect(within(dialog).getByTestId('pay-zelle')).toHaveTextContent('pay@corner.store');
+    expect(within(dialog).getByTestId('pay-custom-t-zelle')).toHaveTextContent('Zelle');
     expect(within(dialog).queryByPlaceholderText('Amount received')).not.toBeInTheDocument();
     completeSale(dialog);
 
     await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
-    expect(submittedOrder().body.paymentMethod).toBe('Zelle');
+    expect(submittedOrder().body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-zelle' }]);
     expect(submittedOrder().body).not.toHaveProperty('cashTendered');
   });
 
-  it('records Zelle when the cashier switches to it', async () => {
-    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { paymentMethods: { zelle: { enabled: true } } } };
+  it('has no separate Zelle button, even when an old settings row still has the switch on', async () => {
+    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { paymentMethods: { zelle: { enabled: true, destination: 'pay@corner.store' } } } as never };
     const dialog = await openCheckout();
 
-    fireEvent.click(within(dialog).getByTestId('pay-zelle'));
-    fireEvent.click(within(dialog).getByTestId('pay-cash'));
-    fireEvent.click(within(dialog).getByTestId('pay-zelle'));
-    completeSale(dialog);
+    expect(within(dialog).queryByTestId('pay-zelle')).not.toBeInTheDocument();
+    expect(within(dialog).queryByText('pay@corner.store')).not.toBeInTheDocument();
+    expect(within(dialog).getByTestId('pay-cash')).toBeInTheDocument();
+  });
 
-    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
-    expect(submittedOrder().body.paymentMethod).toBe('Zelle');
+  describe('the shops own payment types', () => {
+    const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 0, referenceMode: 'required', referenceLabel: 'Check #' };
+    const VENMO = { id: 't-venmo', name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: null };
+    const NONE = { id: 't-none', name: 'Cash', enabled: true, sortOrder: 2, referenceMode: 'none', referenceLabel: null };
+
+    it('shows a type cashier note under its button, and nothing for a type with none', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [{ ...CHECK, cashierNote: 'Send to 555-0100' }, { ...VENMO, cashierNote: null }] };
+      const dialog = await openCheckout();
+
+      expect(within(dialog).getByTestId('pay-custom-t-check')).toHaveTextContent('Send to 555-0100');
+      expect(within(dialog).getByTestId('pay-custom-t-venmo')).not.toHaveTextContent('555');
+    });
+
+    it('offers each enabled type as a button after the built-in ones', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK, VENMO] };
+      const dialog = await openCheckout();
+
+      const labels = within(dialog).getAllByRole('button').map((b) => b.textContent);
+      expect(labels.indexOf('Check')).toBeGreaterThan(labels.indexOf('Cash'));
+      expect(labels.indexOf('Venmo')).toBeGreaterThan(labels.indexOf('Check'));
+      expect(within(dialog).queryByLabelText(/check #/i)).not.toBeInTheDocument();
+    });
+
+    it('asks for the reference, blocks the sale until a required one is typed, and sends it', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+      const complete = within(dialog).getByRole('button', { name: /complete sale/i });
+      expect(complete).toBeDisabled();
+      fireEvent.change(within(dialog).getByLabelText('Check #'), { target: { value: ' 1042 ' } });
+      expect(complete).toBeEnabled();
+      fireEvent.click(complete);
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+      const { body } = submittedOrder();
+      expect(body.paymentMethod).toBe('Check');
+      expect(body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-check', reference: '1042' }]);
+      expect(body).not.toHaveProperty('cashTendered');
+    });
+
+    it('takes an optional reference or none, and a type named like a built-in stays a custom tender', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [VENMO, NONE] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-venmo'));
+      expect(within(dialog).getByLabelText('Reference (optional)')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-none'));
+      expect(within(dialog).queryByLabelText(/reference/i)).not.toBeInTheDocument();
+      expect(within(dialog).queryByPlaceholderText('Amount received')).not.toBeInTheDocument();
+      completeSale(dialog);
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+      expect(submittedOrder().body.payments).toEqual([{ method: 'custom', amount: 22, tenderTypeId: 't-none' }]);
+    });
+
+    it('clears the reference when another tender is picked', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const dialog = await openCheckout();
+
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+      fireEvent.change(within(dialog).getByLabelText('Check #'), { target: { value: '77' } });
+      fireEvent.click(within(dialog).getByTestId('pay-cash'));
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+
+      expect(within(dialog).getByLabelText('Check #')).toHaveValue('');
+    });
+
+    it('moves off a type the store has since switched off', async () => {
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [CHECK] };
+      const view = renderRegister();
+      await addShirt();
+      fireEvent.click(screen.getByRole('button', { name: /checkout/i }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+
+      settingsQuery.data = { ...DEFAULT_SETTINGS, tenderTypes: [] };
+      view.rerender(
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter>
+            <POS />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      await waitFor(() => expect(within(screen.getByRole('dialog')).queryByTestId('pay-custom-t-check')).not.toBeInTheDocument());
+    });
   });
 
   it('names the configured card provider', async () => {
@@ -1145,5 +1230,69 @@ describe('the header tools', () => {
     fireEvent.click(screen.getByRole('button', { name: /returns/i }));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+describe('selling offline', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('asks for queueing on a cash sale, with the offline gift card cap from settings', async () => {
+    settingsQuery.data = { ...DEFAULT_SETTINGS, config: { offlineGiftCardCapCents: 2500 } };
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    expect(mutateAsync.mock.calls[0][0]).toMatchObject({ queueable: true, offlineGiftCardCapCents: 2500 });
+  });
+
+  it('saves a queued sale, clears the cart and opens no receipt', async () => {
+    mutateAsync.mockResolvedValue({ queued: true, idempotencyKey: 'k1' });
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(toastTitled('Saved offline')));
+    expect(screen.queryByRole('dialog', { name: 'Complete Sale' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cart (0)' })).toBeInTheDocument();
+  });
+
+  it('takes a second sale after a queued one', async () => {
+    mutateAsync.mockResolvedValue({ queued: true, idempotencyKey: 'k1' });
+    completeSale(await openCheckout());
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(toastTitled('Saved offline')));
+
+    await addShirt();
+
+    expect(await screen.findByRole('button', { name: 'Cart (1)' })).toBeInTheDocument();
+  });
+
+  it('keeps the cart and says why when the tender cannot be taken offline', async () => {
+    mutateAsync.mockRejectedValue(new OfflineRefusedError('Gift cards cannot be used offline.'));
+    const dialog = await openCheckout();
+
+    completeSale(dialog);
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Cannot sell offline', description: 'Gift cards cannot be used offline.' })
+      )
+    );
+    expect(screen.getByRole('dialog', { name: 'Complete Sale' })).toBeInTheDocument();
+  });
+
+  it('refuses a card payment while offline without touching the terminal', async () => {
+    settingsQuery.data = {
+      ...DEFAULT_SETTINGS,
+      config: { paymentMethods: { card: { enabled: true, provider: 'square' } } },
+    };
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const dialog = await openCheckout();
+    fireEvent.click(within(dialog).getByTestId('pay-card'));
+
+    completeSale(dialog);
+
+    expect(await within(dialog).findByText(/Card payments need a connection/)).toBeInTheDocument();
+    expect(charge).not.toHaveBeenCalled();
   });
 });

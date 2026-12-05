@@ -50,9 +50,11 @@ const fromQuoteSchema = z.object({
 });
 
 const paymentSchema = z.object({
-  method: z.enum(['cash', 'card', 'zelle', 'store_credit', 'gift_card', 'other']),
+  method: z.enum(['cash', 'card', 'zelle', 'store_credit', 'gift_card', 'other', 'custom']),
   amountCents: z.number().int().min(1),
-  reference: z.string().min(1).max(255).optional(),
+  // Blank is allowed here: whether a reference is needed is the payment type's rule, checked in the service.
+  reference: z.string().trim().max(255).optional(),
+  tenderTypeId: z.string().uuid().optional(),
 });
 
 const listQuerySchema = z.object({

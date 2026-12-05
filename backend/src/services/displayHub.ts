@@ -15,6 +15,9 @@ import type { TipRequest } from './tips';
 /** How long the thank-you screen stays up after a sale before the display goes idle. */
 export const THANK_YOU_MS = 8000;
 
+/** Open streams one paired display may hold on this instance; a newer one closes the oldest. */
+export const MAX_STREAMS_PER_DISPLAY = 2;
+
 export type DisplayPaymentStatus = 'idle' | 'cart' | 'paying' | 'paid';
 
 /** One line as the customer sees it. No cost, no margin, no staff, no ids. */
@@ -184,6 +187,13 @@ export async function subscribe(
 ): Promise<{ unsubscribe: () => void; refresh: () => Promise<void> }> {
   const entry: Listener = { ...listener, lastVersion: -1, lastKey: '' };
   const set = listeners.get(registerId) ?? new Set<Listener>();
+  // shortcut: the cap is per instance, not cluster-wide; upgrade if displays are load balanced across instances.
+  // A Set iterates oldest first, so a reconnecting display evicts its own stalest stream and is never locked out.
+  const own = [...set].filter((existing) => existing.displayId === entry.displayId);
+  for (const stale of own.slice(0, Math.max(0, own.length - MAX_STREAMS_PER_DISPLAY + 1))) {
+    set.delete(stale);
+    stale.close();
+  }
   set.add(entry);
   listeners.set(registerId, set);
   const unsubscribe = (): void => {

@@ -11,7 +11,7 @@ import { audit } from '../../services/audit';
 import { isFeatureOn } from '../../services/features';
 import { getOpenShift, touchShift } from '../../services/registerShifts';
 import { calculateChange } from '../../services/pricing';
-import { cashPortion, validateTender } from '../../services/tender';
+import { cashPortion, resolveCustomTenders, validateTender } from '../../services/tender';
 import { bindGiftCardPayments, actorOf as giftCardActorOf } from '../../services/giftCards';
 import { lockoutKeys } from '../../services/giftCardLockout';
 import { renderTemplate } from '../../services/templates';
@@ -53,9 +53,11 @@ const paySchema = z
     payments: z
       .array(
         z.object({
-          method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other']),
+          method: z.enum(['cash', 'card', 'store_credit', 'gift_card', 'zelle', 'other', 'custom']),
           amount: z.number(),
-          reference: z.string().trim().min(1).max(128).optional(),
+          // Blank is allowed: whether a reference is needed is the payment type's rule, checked in resolveCustomTenders.
+          reference: z.string().trim().max(128).optional(),
+          tenderTypeId: z.string().uuid().optional(),
         })
       )
       .min(1)
@@ -259,7 +261,7 @@ router.post('/orders/:id/pay', requirePermission('orders', 'write'), async (req:
       throw new ConflictError(`Register ${register.displayCode} requires a cashier to sign in with a PIN before taking payment`, SHIFT_REQUIRED);
     }
 
-    const tender = validateTender(parsed.data.payments, Number(order.total));
+    const tender = validateTender(await resolveCustomTenders(adapter, parsed.data.payments, false), Number(order.total));
     const hasCard = tender.payments.some((p) => p.method === 'card');
     if (hasCard !== (parsed.data.attemptId !== undefined) || (hasCard && tender.payments.length > 1)) {
       throw new ValidationError('A card payment must be the only payment and carry its attemptId');

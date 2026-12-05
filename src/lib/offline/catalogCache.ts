@@ -3,14 +3,16 @@ import type { Product, Settings } from '@/lib/api/types';
 /**
  * Offline catalog store, raw IndexedDB.
  *
- * One database for everything the register keeps offline. T-42 adds its sale
- * queue as another object store: bump DB_VERSION and add a case to `upgrade`.
- * Records are keyed by `orgId:userId` (see identity.ts) so one org or user never
+ * One database for everything the register keeps offline: the catalog (this file)
+ * and the queued sales (saleQueue.ts, its own object store, added in version 2).
+ * Catalog records are keyed by `orgId:userId` (see identity.ts) so one org or user never
  * reads another's data on a shared till.
  */
 const DB_NAME = 'steward-offline';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const CATALOG_STORE = 'catalog';
+/** Unsynced sales. clearOfflineData never touches it: a logout must not lose a sale. */
+export const SALE_QUEUE_STORE = 'saleQueue';
 /** Bump when the shape of CatalogData changes; older records then read as absent. */
 const CATALOG_SCHEMA = 1;
 
@@ -19,6 +21,8 @@ export interface CatalogData {
   products?: Product[];
   /** Tax rate and the other settings the register prices with. */
   settings?: Settings;
+  /** One product's detail, with its option groups; stored under its own key (see cachedFetch scope). */
+  product?: Product;
 }
 
 export interface CatalogRecord extends CatalogData {
@@ -29,9 +33,10 @@ export interface CatalogRecord extends CatalogData {
 
 function upgrade(db: IDBDatabase, oldVersion: number): void {
   if (oldVersion < 1) db.createObjectStore(CATALOG_STORE, { keyPath: 'key' });
+  if (oldVersion < 2) db.createObjectStore(SALE_QUEUE_STORE, { keyPath: 'idempotencyKey' });
 }
 
-function openDb(): Promise<IDBDatabase> {
+export function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
       reject(new Error('IndexedDB is not available'));
@@ -45,7 +50,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 /** Run `run` in one transaction over `storeNames`, resolving with its request result. */
-async function inTx<T>(
+export async function inTx<T>(
   storeNames: string[],
   mode: IDBTransactionMode,
   run: (tx: IDBTransaction) => IDBRequest<T> | void,
@@ -84,10 +89,10 @@ export async function loadCatalog(key: string): Promise<CatalogRecord | null> {
   return rec && rec.schema === CATALOG_SCHEMA ? rec : null;
 }
 
-/** Empty every offline store. Called on logout and when the signed-in org changes. */
+/** Empty the catalog data. Called on logout and when the signed-in org changes; the sale queue stays. */
 export async function clearOfflineData(): Promise<void> {
   const db = await openDb();
-  const names = Array.from(db.objectStoreNames);
+  const names = Array.from(db.objectStoreNames).filter((n) => n !== SALE_QUEUE_STORE);
   db.close();
   if (names.length === 0) return;
   await inTx(names, 'readwrite', (tx) => {

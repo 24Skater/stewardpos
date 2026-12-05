@@ -6,9 +6,10 @@ import { authenticate, AuthRequest } from '../middleware/auth';
 import { ACCOUNT_LOCKED, SHIFT_ENDED, USE_PIN_AT_TILL } from '../middleware/registerErrorCodes';
 import { mintSession } from '../../services/tillSessions';
 import db from '../../services/database';
-import { burnPasswordComparison, verifyPasswordLogin } from '../../services/passwordLockout';
+import { verifyPasswordLogin } from '../../services/passwordLockout';
 import { currentOrgId, runWithOrg } from '../../services/orgContext';
-import { findInviteByTokenHash, findLoginUser } from '../../services/systemDb';
+import { findInviteByTokenHash, findLoginIdentity, getIdentityAuthState, setIdentityPassword } from '../../services/systemDb';
+import type { LoginIdentity } from '../../adapters/db/types';
 import { acceptInvite } from '../../services/inviteAccept';
 import { hashInviteToken, INVITE_TOKEN_PATTERN } from '../../services/inviteToken';
 import { assertHostMatchesOrg } from '../../services/platform/access';
@@ -17,6 +18,8 @@ import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { audit } from '../../services/audit';
 import { findPasswordProblems, passwordSchema } from '../../services/passwordPolicy';
 import tillRouter from './till';
+import orgSwitchRouter from './orgSwitch';
+import { isTillOnly } from '../../services/orgSwitch';
 import { getGraceUntil } from '../../services/platform/entitlements';
 
 const router = Router();
@@ -27,12 +30,29 @@ const router = Router();
 // also throttle `POST /till/assume` — a route with no PIN to brute-force,
 // fenced instead by `registers:write`, an audit row, and a thirty-minute cap.
 router.use('/till', tillRouter);
+router.use(orgSwitchRouter);
 
 // Validation schemas
+/** Said only after the password was right, so it reveals nothing an outsider could use. */
+const ACCOUNT_NOT_ACTIVE_MESSAGE = 'This account is not active. Ask an administrator to reactivate it.';
+
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
 });
+
+/** The identity's row in the org this request's host names (standalone: its only one), or null. */
+async function membershipForHost(req: Request, memberships: LoginIdentity['memberships']) {
+  for (const membership of memberships) {
+    try {
+      await assertHostMatchesOrg(req, membership.orgId);
+      return membership;
+    } catch (error) {
+      if (!(error instanceof AuthenticationError)) throw error;
+    }
+  }
+  return null;
+}
 
 /**
  * POST /api/auth/login
@@ -43,61 +63,68 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
     // Validate input
     const { email, password } = loginSchema.parse(req.body);
 
-    // The system path finds the account's org; everything after it runs in that org. An unknown
-    // address costs what a wrong password does and answers the same.
-    const found = await findLoginUser(db.getAdapter(), email);
-    if (!found) {
-      await burnPasswordComparison(password);
+    const adapter = db.getAdapter();
+
+    // The system path finds the identity (password, lockout, linked orgs); everything after the
+    // credential check runs in the one org this host names. An unknown address costs what a wrong
+    // password does and answers the same.
+    const identity = await findLoginIdentity(adapter, email);
+
+    /**
+     * One call owns the whole credential question: whether the password is
+     * right, whether the identity is locked, the failure bookkeeping, and the
+     * decoy comparison that keeps a missing account costing what a real one
+     * does. See `services/passwordLockout.ts`.
+     */
+    const attempt = await verifyPasswordLogin(adapter, identity, password);
+
+    // Hosted: the host names the tenant, so a person with no active row in it is refused as a wrong
+    // password is, after the comparison, so this endpoint does not reveal membership.
+    const membership = identity ? await membershipForHost(req, identity.memberships) : null;
+    // The row for THIS host exists but is off: only a correct password hears so (a wrong one gets the generic 401).
+    const inactiveHere = identity && !membership ? await membershipForHost(req, identity.inactiveMemberships) : null;
+
+    if (identity && membership && attempt.outcome === 'invalid' && attempt.lockedUntil) {
+      await runWithOrg(membership.orgId, () =>
+        db.getAdapter().createAuditLog({
+          userId: null,
+          action: 'update',
+          entity: 'user',
+          entityId: membership.userId,
+          after: { passwordLockedUntil: attempt.lockedUntil, reason: 'password_lockout' },
+        })
+      );
+    }
+
+    if (attempt.outcome === 'locked' && membership) {
+      // Reached only when the password was CORRECT, so this leaks nothing an attacker does not already
+      // have. Telling the person how long is left beats leaving them to wonder.
+      const minutes = Math.max(1, Math.ceil((attempt.until - Date.now()) / 60_000));
+      logger.warn('Refused sign-in for a locked account');
+      throw new AuthenticationError(
+        `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+        ACCOUNT_LOCKED
+      );
+    }
+
+    if (attempt.outcome === 'ok' && inactiveHere) {
+      logger.warn('Refused sign-in for an inactive account');
+      throw new ForbiddenError(ACCOUNT_NOT_ACTIVE_MESSAGE);
+    }
+
+    if (attempt.outcome !== 'ok' || !identity || !membership) {
       throw new AuthenticationError('Invalid credentials');
     }
 
-    await runWithOrg(found.orgId, async () => {
-      // Get user from database
-      const adapter = db.getAdapter();
-      const user = await adapter.getUserByEmail(email);
-
-      /**
-       * One call owns the whole credential question: whether the password is
-       * right, whether the account is locked, the failure bookkeeping, and the
-       * decoy comparison that keeps a missing account costing what a real one
-       * does. See `services/passwordLockout.ts`.
-       *
-       * It replaces three checks that used to live here. Keeping them inline
-       * would have meant the lockout counter being incremented from the route,
-       * and a second sign-in surface would sooner or later have grown its own
-       * slightly different version - the exact drift `services/pins.ts` avoids by
-       * owning PIN lockout in one function.
-       */
-      const attempt = await verifyPasswordLogin(adapter, user, password);
-
-      if (attempt.outcome === 'locked') {
-        // Reached only when the password was CORRECT, so this leaks nothing an
-        // attacker does not already have. Telling the person how long is left
-        // beats leaving them to wonder whether they have forgotten it.
-        const minutes = Math.max(1, Math.ceil((attempt.until - Date.now()) / 60_000));
-        logger.warn(`Refused sign-in for locked account ${email}`);
-        throw new AuthenticationError(
-          `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
-          ACCOUNT_LOCKED
-        );
-      }
-
-      if (attempt.outcome !== 'ok') {
+    await runWithOrg(membership.orgId, async () => {
+      const account = await db.getAdapter().getUserByEmail(identity.email);
+      // The row the identity names, nothing else: a row the credential check never covered is refused.
+      if (!account || String(account.id) !== membership.userId || account.identityId !== identity.id) {
         throw new AuthenticationError('Invalid credentials');
       }
 
-      // From here on, the account is the one the check actually verified. Reading
-      // it off the result rather than off the outer `user` is not only narrowing
-      // for the type-checker: it means nothing below can accidentally operate on
-      // a row the credential check never looked at.
-      const account = attempt.user;
-
-      // Hosted: the host names the tenant, so a user of another org is refused as a wrong password is.
-      await assertHostMatchesOrg(req, found.orgId);
-
-      // Check if user is active
       if (account.status !== 'active') {
-        throw new AuthenticationError('Account is inactive');
+        throw new ForbiddenError(ACCOUNT_NOT_ACTIVE_MESSAGE);
       }
 
       /**
@@ -106,43 +133,37 @@ router.post('/login', async (req: Request, res: Response, next: NextFunction) =>
        * Deliberately after the password comparison: refusing earlier would turn
        * this endpoint into an oracle for which addresses belong to cashiers.
        *
-       * "Every role is `standard`" rather than "any role is `standard`" — a
+       * "Every role is `standard`" rather than "any role is `standard`" - a
        * cashier who is also a Reporter has back-office work to do, and a user
        * with no roles has no business here either way.
        */
-      const roles = (account.roles as { systemRole?: string }[]) ?? [];
-      const isTillOnly = roles.length === 0 || roles.every((role) => role.systemRole === 'standard');
-      if (isTillOnly) {
-        logger.info(`Refused password login for till-only user ${email}`);
+      if (isTillOnly(account.roles as { systemRole?: string }[])) {
+        logger.info('Refused password login for a till-only user');
         throw new ForbiddenError('Use your PIN at the till.', USE_PIN_AT_TILL);
       }
 
-      // Update last login
-      await adapter.updateUserLastLogin(String(account.id));
+      await db.getAdapter().updateUserLastLogin(String(account.id));
 
       const { token, expiresIn } = mintSession({
         user: {
           id: String(account.id),
           email: String(account.email),
           roleIds: (account.roleIds as string[]) ?? [],
-          orgId: found.orgId,
+          orgId: membership.orgId,
         },
+        sessionVersion: identity.sessionVersion,
       });
 
-      logger.info(`User logged in: ${email}`);
+      logger.info('User logged in');
 
       res.json({
         success: true,
         data: {
           token,
-          // The client cannot read the token's `exp` without decoding it, and it
-          // used to assume a 7-day lifetime regardless of what the server issued.
-          // Deployed without JWT_EXPIRES_IN the server signs for 24h, so that
-          // assumption left the client sitting on a dead token for six days,
-          // never refreshing, 401ing on every call. Say it explicitly instead.
+          // The client cannot read the token's `exp` without decoding it; say it explicitly.
           expiresIn,
           // Hosted provisioning: the client sends the user to change the password before anything else.
-          mustChangePassword: account.mustChangePassword === true,
+          mustChangePassword: identity.mustChangePassword,
           user: {
             id: account.id,
             email: account.email,
@@ -177,16 +198,27 @@ router.post('/password', authenticate, async (req: AuthRequest, res: Response, n
     const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
     const adapter = db.getAdapter();
     const found = req.user && (await adapter.getUserByEmail(req.user.email));
-    // The sign-in check, so a stolen token cannot guess the current password without the same lockout.
-    const check = await verifyPasswordLogin(adapter, found ?? null, currentPassword);
+    if (!found || typeof found.identityId !== 'string') throw new AuthenticationError('Current password is incorrect');
+    // The sign-in check, on the identity, so a stolen token cannot guess the current password without
+    // the same lockout.
+    const identity = await findLoginIdentity(adapter, String(found.email));
+    const check = await verifyPasswordLogin(adapter, identity?.id === found.identityId ? identity : null, currentPassword);
     if (check.outcome !== 'ok') throw new AuthenticationError('Current password is incorrect');
-    const user = check.user;
-    const problems = findPasswordProblems(newPassword, { email: String(user.email), name: String(user.name) });
+    const problems = findPasswordProblems(newPassword, { email: String(found.email), name: String(found.name) });
     if (problems.length > 0) throw new ValidationError(problems[0]);
 
-    await adapter.updateUser(String(user.id), { passwordHash: await bcrypt.hash(newPassword, BCRYPT_ROUNDS) });
-    await audit(req, { action: 'update', entity: 'user', entityId: String(user.id), after: { passwordChanged: true } });
-    res.json({ success: true, message: 'Password changed' });
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    // The legacy copy on users stays in step for one release (rollback); the identity is what sign-in reads.
+    await adapter.updateUser(String(found.id), { passwordHash });
+    await setIdentityPassword(adapter, found.identityId, passwordHash);
+    await audit(req, { action: 'update', entity: 'user', entityId: String(found.id), after: { passwordChanged: true } });
+    // Every older session just ended, this one included: hand back one that carries the new version.
+    const state = await getIdentityAuthState(adapter, found.identityId);
+    const session = mintSession({
+      user: { id: String(found.id), email: String(found.email), roleIds: (found.roleIds as string[]) ?? [], orgId: currentOrgId() },
+      sessionVersion: state?.sessionVersion,
+    });
+    res.json({ success: true, message: 'Password changed', data: session });
   } catch (error) {
     next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
   }
@@ -199,9 +231,11 @@ const acceptInviteSchema = z.object({
 
 /**
  * POST /api/auth/invite/accept
- * Sets the first admin's password from the one-time link provisioning mailed. No session: the token is
- * the credential. It names its org, and the request host must be that org's host (as at sign-in), so a
- * link for org A does nothing on org B's host. Each token works once and expires after 72 hours.
+ * Accepts the one-time link an invite mailed (a first admin, or a person an admin added). No session: the
+ * token is the credential. It names its org, and the request host must be that org's host (as at sign-in),
+ * so a link for org A does nothing on org B's host. Each token works once and expires after 72 hours.
+ * `password` is the new password for a person with no sign-in yet, or their existing password when the
+ * address already has one (which is then linked and never changed).
  */
 router.post('/invite/accept', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -212,7 +246,19 @@ router.post('/invite/accept', async (req: Request, res: Response, next: NextFunc
 
     const result = await acceptInvite(invite.orgId, invite.id, password);
     if (!result.ok) throw new ValidationError(result.message);
-    res.json({ success: true, message: 'Password set. You can sign in now.' });
+    await runWithOrg(invite.orgId, () =>
+      db.getAdapter().createAuditLog({
+        userId: null,
+        action: 'update',
+        entity: 'user',
+        entityId: result.userId,
+        after: { reason: 'invite_accepted', identity: result.identity === 'existing' ? 'linked existing identity' : 'new identity' },
+      })
+    );
+    res.json({
+      success: true,
+      message: result.identity === 'existing' ? 'You have joined. Sign in with your existing password.' : 'Password set. You can sign in now.',
+    });
   } catch (error) {
     next(error instanceof z.ZodError ? new ValidationError(error.issues[0].message) : error);
   }
@@ -308,6 +354,7 @@ router.post('/refresh', authenticate, async (req: AuthRequest, res: Response, ne
         roleIds: req.user.roleIds,
         orgId: currentOrgId(),
       },
+      sessionVersion: req.user.sessionVersion,
       shiftId: req.tillSession?.shiftId,
       registerId: req.tillSession?.registerId,
     });

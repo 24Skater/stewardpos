@@ -139,6 +139,30 @@ describeSqlite('cancelPickupOrder', () => {
     expect((await h.adapter.getOrderById(o.id)).fulfillmentStatus).toBe('READY');
   });
 
+  it('refunds a shop-defined payment type back to the same type, by name, with no processor call', async () => {
+    const venmo = await h.adapter.createTenderType({ name: 'Venmo', enabled: true, referenceMode: 'optional', referenceLabel: null });
+    const o = await inbound();
+    await h.adapter.payPickupOrder(o.id, {
+      payments: [{ method: 'custom', amount: 10, reference: '@shop', tenderTypeId: venmo.id, tenderName: 'Venmo' }],
+      paymentMethod: 'Venmo', registerId: MAIN_REGISTER, drawerSessionId: null, giftCardActorId: null,
+    });
+    await expect(cancelPickupOrder(h.adapter, o.id)).resolves.toMatchObject({ refund: 'store', refundedCents: 1000 });
+    expect(refundCharge).not.toHaveBeenCalled();
+    expect(h.db.prepare('SELECT payment_method, amount_cents FROM refund_transactions WHERE order_id = ?').all(o.id)).toEqual([{ payment_method: 'Venmo', amount_cents: 1000 }]);
+  });
+
+  it('records a refund to a payment type with no name snapshot as custom', async () => {
+    const venmo = await h.adapter.createTenderType({ name: 'Venmo', enabled: true, referenceMode: 'none', referenceLabel: null });
+    const o = await inbound();
+    await h.adapter.payPickupOrder(o.id, {
+      payments: [{ method: 'custom', amount: 10, tenderTypeId: venmo.id, tenderName: 'Venmo' }],
+      paymentMethod: 'Venmo', registerId: MAIN_REGISTER, drawerSessionId: null, giftCardActorId: null,
+    });
+    h.db.prepare('UPDATE payments SET tender_name = NULL WHERE order_id = ?').run(o.id);
+    await cancelPickupOrder(h.adapter, o.id);
+    expect(h.db.prepare('SELECT payment_method FROM refund_transactions WHERE order_id = ?').all(o.id)).toEqual([{ payment_method: 'custom' }]);
+  });
+
   it('refuses a tender it cannot return automatically before moving any money', async () => {
     const o = await inbound();
     await h.adapter.payPickupOrder(o.id, payInput('zelle'));

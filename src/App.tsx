@@ -11,6 +11,7 @@ import RequireAuth from "@/components/RequireAuth";
 import RequireTill from "@/components/RequireTill";
 import { Suspense, lazy } from "react";
 import { Loader2 } from "lucide-react";
+import { useSaleQueueSync } from "@/hooks/useSaleQueue";
 
 /**
  * The register is eager; everything else is split out.
@@ -23,6 +24,7 @@ import { Loader2 } from "lucide-react";
 import POS from "./pages/POS";
 import Login from "./pages/Login";
 import AcceptInvite from "./pages/AcceptInvite";
+import Handoff from "./pages/Handoff";
 
 const Setup = lazy(() => import("./pages/Setup"));
 const PairRegister = lazy(() => import("./pages/PairRegister"));
@@ -32,6 +34,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const ServicesPos = lazy(() => import("./pages/ServicesPos"));
 const Pickup = lazy(() => import("./pages/Pickup"));
 const Dashboard = lazy(() => import("./pages/admin/Dashboard"));
+const Portfolio = lazy(() => import("./pages/admin/Portfolio"));
 const AdminInventory = lazy(() => import("./pages/admin/AdminInventory"));
 const AdminReports = lazy(() => import("./pages/admin/AdminReports"));
 const AdminExports = lazy(() => import("./pages/admin/AdminExports"));
@@ -49,6 +52,7 @@ const AdminAccounting = lazy(() => import("./pages/admin/AdminAccounting"));
 const AdminMemberships = lazy(() => import("./pages/admin/AdminMemberships"));
 const AdminPurchaseOrders = lazy(() => import("./pages/admin/AdminPurchaseOrders"));
 const AdminVendors = lazy(() => import("./pages/admin/AdminVendors"));
+const AdminCampaigns = lazy(() => import("./pages/admin/AdminCampaigns"));
 const AdminApiKeys = lazy(() => import("./pages/admin/AdminApiKeys"));
 const AdminWebhooks = lazy(() => import("./pages/admin/AdminWebhooks"));
 const AdminTax = lazy(() => import("./pages/admin/AdminTax"));
@@ -76,6 +80,12 @@ const RouteFallback = () => (
   </div>
 );
 
+/** Sends sales queued while offline; renders nothing. */
+const SaleQueueSync = () => {
+  useSaleQueueSync();
+  return null;
+};
+
 const App = () => (
   <ErrorBoundary>
     <QueryClientProvider client={queryClient}>
@@ -83,6 +93,7 @@ const App = () => (
         <TooltipProvider>
           {/* Applies the store's brand colour and favicon to every screen. */}
           <StoreBranding />
+          <SaleQueueSync />
           <Toaster />
           <Sonner />
           <BrowserRouter>
@@ -92,6 +103,7 @@ const App = () => (
               <Route path="/setup" element={<Setup />} />
               <Route path="/login" element={<Login />} />
               <Route path="/accept-invite" element={<AcceptInvite />} />
+              <Route path="/handoff" element={<Handoff />} />
               {/* No RequireAuth: the device has no user session when it pairs — see PairRegister.tsx. */}
               <Route path="/pair" element={<PairRegister />} />
               {/* No RequireAuth: a display holds its own token and no user session — see CustomerDisplay.tsx. */}
@@ -103,6 +115,7 @@ const App = () => (
               <Route path="/settings" element={<RequireAuth permission={{ domain: "settings", action: "read" }}><Settings /></RequireAuth>} />
               <Route path="/services" element={<RequireAuth permission={{ domain: "services", action: "read" }}><ServicesPos /></RequireAuth>} />
               <Route path="/admin" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><Dashboard /></RequireAuth>} />
+              <Route path="/admin/portfolio" element={<RequireAuth><Portfolio /></RequireAuth>} />
               <Route path="/admin/inventory" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><AdminInventory /></RequireAuth>} />
               <Route path="/admin/reports" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><AdminReports /></RequireAuth>} />
               <Route path="/admin/exports" element={<RequireAuth permission={{ domain: "exports", action: "read" }}><AdminExports /></RequireAuth>} />
@@ -113,6 +126,7 @@ const App = () => (
               <Route path="/admin/memberships" element={<RequireAuth permission={{ domain: "services", action: "read" }}><AdminMemberships /></RequireAuth>} />
               <Route path="/admin/invoices" element={<RequireAuth permission={{ domain: "services", action: "read" }}><AdminInvoices /></RequireAuth>} />
               <Route path="/admin/purchase-orders" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><AdminPurchaseOrders /></RequireAuth>} />
+              <Route path="/admin/campaigns" element={<RequireAuth permission={{ domain: "reports", action: "read" }}><AdminCampaigns /></RequireAuth>} />
               <Route path="/admin/vendors" element={<RequireAuth permission={{ domain: "inventory", action: "read" }}><AdminVendors /></RequireAuth>} />
               <Route path="/admin/settings"element={<RequireAuth permission={{ domain: "settings", action: "read" }}><AdminSettings /></RequireAuth>} />
               <Route path="/admin/roles" element={<RequireAuth permission={{ domain: "users", action: "read" }}><AdminRoles /></RequireAuth>} />

@@ -22,6 +22,7 @@ const getRegisterById = vi.fn();
 const getOpenDrawerSession = vi.fn();
 const createAuditLog = vi.fn();
 const getSettings = vi.fn();
+const getTenderType = vi.fn();
 const listTaxClasses = vi.fn();
 const listTaxRates = vi.fn();
 
@@ -30,7 +31,7 @@ vi.mock('../../../services/database', () => ({
     getAdapter: () => ({
       getUserByEmail, getServiceById, getQuoteById, getCustomerById, createInvoice, getInvoice, listInvoices,
       recordInvoicePayment, voidInvoice, markInvoicesOverdue, getRegisterById, getOpenDrawerSession,
-      createAuditLog, getSettings, listTaxClasses, listTaxRates,
+      createAuditLog, getSettings, listTaxClasses, listTaxRates, getTenderType,
     }),
   },
 }));
@@ -71,6 +72,7 @@ beforeEach(() => {
     invoice: { ...INVOICE, paidCents: input.amountCents, balanceCents: 8800 - input.amountCents, status: 'partly_paid' },
     payment: {
       id: 'p1', invoiceId: ID, method: input.method, amountCents: input.amountCents, reference: input.reference,
+      tenderTypeId: input.tenderTypeId ?? null, tenderName: input.tenderName ?? null,
       orderId: null, registerId: input.registerId, drawerSessionId: input.drawerSessionId, recordedBy: null, createdAt: 2,
     },
     paidInFull: false,
@@ -228,10 +230,9 @@ describe('payments', () => {
     expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ registerId: 'r9', drawerSessionId: null }));
   });
 
-  it('keeps a card payment at a register off the drawer', async () => {
+  it('attaches a card payment at a register to its open drawer session, for the tender breakdown', async () => {
     await post({ method: 'card', amountCents: 100 }, { 'X-Register-Id': 'r9' });
-    expect(getOpenDrawerSession).not.toHaveBeenCalled();
-    expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ registerId: 'r9', drawerSessionId: null }));
+    expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ method: 'card', registerId: 'r9', drawerSessionId: 'ds1' }));
   });
 
   it('refuses cash at a register that does not take it, and never guesses a register', async () => {
@@ -240,6 +241,45 @@ describe('payments', () => {
     await post({ method: 'cash', amountCents: 100 });
     expect(getOpenDrawerSession).not.toHaveBeenCalled();
     expect(recordInvoicePayment).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a shop-defined payment type', () => {
+    const TYPE = '22222222-2222-4222-8222-222222222222';
+    const venmo = { id: TYPE, name: 'Venmo', enabled: true, sortOrder: 1, referenceMode: 'optional', referenceLabel: 'Handle' };
+    beforeEach(() => getTenderType.mockResolvedValue(venmo));
+
+    it('records the type id and a name snapshot with a trimmed reference', async () => {
+      const res = await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500, reference: '  @shop ' });
+      expect(res.status).toBe(201);
+      expect(recordInvoicePayment).toHaveBeenCalledWith(expect.objectContaining({ method: 'custom', tenderTypeId: TYPE, tenderName: 'Venmo', reference: '@shop' }));
+      expect(res.body.data.payment).toMatchObject({ method: 'custom', tenderTypeId: TYPE, tenderName: 'Venmo', reference: '@shop' });
+    });
+
+    it('stores no reference when the type takes none or the box is blank', async () => {
+      await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500, reference: '' });
+      expect(recordInvoicePayment).toHaveBeenLastCalledWith(expect.objectContaining({ reference: null }));
+      getTenderType.mockResolvedValue({ ...venmo, referenceMode: 'none' });
+      await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500, reference: 'ignored' });
+      expect(recordInvoicePayment).toHaveBeenLastCalledWith(expect.objectContaining({ reference: null }));
+    });
+
+    it('refuses a missing reference the type requires, and a reference over 64 characters', async () => {
+      getTenderType.mockResolvedValue({ ...venmo, referenceMode: 'required', referenceLabel: 'Check #' });
+      const blank = await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500 });
+      expect(blank.status).toBe(400);
+      expect(blank.body.error).toContain('Venmo needs Check #');
+      expect((await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500, reference: 'x'.repeat(65) })).status).toBe(400);
+      expect(recordInvoicePayment).not.toHaveBeenCalled();
+    });
+
+    it('refuses an unknown or other-org type (not found), a disabled one, and a custom payment with no type', async () => {
+      getTenderType.mockResolvedValueOnce(null);
+      expect((await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500 })).status).toBe(400);
+      getTenderType.mockResolvedValueOnce({ ...venmo, enabled: false });
+      expect((await post({ method: 'custom', tenderTypeId: TYPE, amountCents: 500 })).status).toBe(400);
+      expect((await post({ method: 'custom', amountCents: 500 })).status).toBe(400);
+      expect(recordInvoicePayment).not.toHaveBeenCalled();
+    });
   });
 
   it('audits the payment', async () => {

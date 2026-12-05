@@ -8,6 +8,7 @@ export {
 } from './useProducts';
 export { useEffectiveQuickKeys, useQuickKeyGrid, useSaveQuickKeys } from './useQuickKeys';
 export { useCreateOrder, useOrder, useOrders } from './useOrders';
+export { useCampaignReport, useCampaigns, useDeleteCampaign, useOpenCampaigns, useSaveCampaign } from './useCampaigns';
 export { useGiftCardHistory, useGiftCardList } from './useGiftCards';
 export { useLoyaltyLookup, useLoyaltyProgram, useSaveLoyaltyProgram } from './useLoyalty';
 export { useInvoice, useInvoiceList, useRecordInvoicePayment, useVoidInvoice, useInvoiceFromQuote } from './useInvoices';

@@ -38,7 +38,7 @@ An order the customer pays for at pickup shows **Unpaid** and has no Mark picked
 
 - The amount is the order's own total, set by the server when the order arrived. The screen cannot change a price, and the server refuses a tender that does not add up to its figure.
 - Cash asks for the amount handed over and works out change. Cash is counted in this register's open drawer, and the sale is attributed to this register and cashier.
-- Zelle, other, store credit and gift card need the confirmation or code. Store credit and gift card balances are spent in the same step.
+- Other, store credit and gift card need the confirmation or code. Your own payment types (Zelle, Venmo...) show as buttons under the method list and ask for the reference the type needs. Store credit and gift card balances are spent in the same step.
 - **Card** is offered only when this register has a card terminal (or the store has card payments on). Choose Card and press **Charge card**: the order total is sent to the register's reader and the screen waits. The order is marked paid only when the charge is approved; a decline, a timeout or a pending charge leaves it unpaid and you can try again. The charge is tied to the order, so one approved charge pays it once, and paying an already paid order is refused. Card must be the only payment on the order.
 - Once paid, the order shows Paid and can be handed over. Paying twice is refused.
 
@@ -49,7 +49,7 @@ An order flagged *sender charged a different amount* was paid outside with a dif
 `POST /api/pickup/orders/:id/cancel` cancels an order in any status before Picked up. It needs the same permission as returns (returns, write) and is audited. Stock goes back on the shelf and the order becomes `CANCELED`.
 
 - **Unpaid:** cancelled, nothing to refund. A card charge still waiting on the reader is cancelled with it; a charge the customer already approved but that was never applied to the order is refunded.
-- **Paid at the counter:** refunded to the original tender. Card goes back through the terminal for exactly the captured amount (the charge must match what was recorded, or the cancel is refused); cash, Zelle and other are recorded as refunded so the cash is handed back by the cashier. Orders paid with store credit, gift card or membership credit are refused: refund those from the returns desk.
+- **Paid at the counter:** refunded to the original tender. Card goes back through the terminal for exactly the captured amount (the charge must match what was recorded, or the cancel is refused); cash, other and your own payment types are recorded as refunded (against the same type) so the money is handed back by the cashier. Orders paid with store credit, gift card or membership credit are refused: refund those from the returns desk.
 - **Paid by the sender** (`external_paid_cents`): cancelled with no local refund. The event carries `refund: "external"` so the web shop refunds the customer.
 - Cancelling twice is safe. A repeat answers 200 with `alreadyCancelled: true`, and two requests at once refund once (the second gets a 409 `CANCEL_IN_PROGRESS`). If the card refund fails the order stays open and the cancel can simply be retried; the refund carries a fixed key, so it pays out once.
 - Partial refunds are not supported. After Picked up, use a return.

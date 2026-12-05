@@ -202,9 +202,53 @@ describe('AdminMemberships', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Record payment for Ada' }));
     const dialog = await screen.findByRole('dialog');
-    fireEvent.change(within(dialog).getByLabelText('Paid by'), { target: { value: 'zelle' } });
+    fireEvent.click(within(dialog).getByTestId('pay-method-other'));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
-    await waitFor(() => expect(membershipsApi.pay).toHaveBeenCalledWith('s1', { method: 'zelle' }));
+    await waitFor(() => expect(membershipsApi.pay).toHaveBeenCalledWith('s1', { method: 'other' }));
+  });
+
+  describe('a payment in one of the shops own types', () => {
+    const ZELLE = { id: 't-zelle', name: 'Zelle', enabled: true, sortOrder: 0, referenceMode: 'optional', referenceLabel: 'Confirmation #', cashierNote: 'Send to 555-0100' };
+    const CHECK = { id: 't-check', name: 'Check', enabled: true, sortOrder: 1, referenceMode: 'required', referenceLabel: 'Check #', cashierNote: null };
+    const openDialog = async () => {
+      adminApi.settings.get.mockResolvedValue({ tenderTypes: [ZELLE, CHECK] });
+      membershipsApi.pay.mockResolvedValue(sub({ latestInvoicePaid: true }));
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Record payment for Ada' }));
+      const dialog = await screen.findByRole('dialog');
+      await within(dialog).findByTestId('pay-custom-t-zelle');
+      return dialog;
+    };
+
+    it('offers the types as buttons, and sends the chosen one with its reference', async () => {
+      const dialog = await openDialog();
+      expect(within(dialog).queryByTestId('pay-method-zelle')).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole('combobox')).not.toBeInTheDocument();
+      expect(within(dialog).getByText('Send to 555-0100')).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-zelle'));
+      fireEvent.change(within(dialog).getByLabelText('Confirmation # (optional)'), { target: { value: 'ZL-1' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(membershipsApi.pay).toHaveBeenCalledWith('s1', { method: 'custom', tenderTypeId: 't-zelle', reference: 'ZL-1' }));
+    });
+
+    it('is one choice at a time, in both directions', async () => {
+      const dialog = await openDialog();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-zelle'));
+      fireEvent.click(within(dialog).getByTestId('pay-method-card'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(membershipsApi.pay).toHaveBeenLastCalledWith('s1', { method: 'card' }));
+    });
+
+    it('holds back a required reference until it is typed', async () => {
+      const dialog = await openDialog();
+      fireEvent.click(within(dialog).getByTestId('pay-custom-t-check'));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('Enter Check # for Check');
+      expect(membershipsApi.pay).not.toHaveBeenCalled();
+      fireEvent.change(within(dialog).getByLabelText('Check #'), { target: { value: '1042' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Record payment' }));
+      await waitFor(() => expect(membershipsApi.pay).toHaveBeenCalledWith('s1', { method: 'custom', tenderTypeId: 't-check', reference: '1042' }));
+    });
   });
 
   it('shows why a payment failed and hides payment for paid and cancelled members', async () => {

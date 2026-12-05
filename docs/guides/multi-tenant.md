@@ -138,17 +138,50 @@ refuses to run against it.
 
 ## Known limits
 
-**Global `users.email`.** Login is by email alone and the platform's SSO
-identity is global, so email stays unique across all orgs. A signup whose
-address already belongs to a user in another org is refused, which reveals that
-the address exists somewhere. Accepted until login is org-scoped. Every other
-natural key is per org (migration 056): `roles.name`, `categories.name`,
-`discount_types.code`, `promo_codes.code`, `returns.return_number`,
+**`users.email` is per org, the sign-in identity is global.** One person may hold a user row in
+several orgs (migration 072): `users.email` is unique per org, case-insensitively, on
+`(org_id, lower(email))`, and every `ON CONFLICT` insert names that index. Sign-in is by the
+identity (`identities`, unique by email, reachable only through `systemDb.ts`), and a user row
+is linked to it only when its holder proves the identity: an org admin cannot link an address
+by typing it. Every other natural key is per org (migration 056): `roles.name`,
+`categories.name`, `discount_types.code`, `promo_codes.code`, `returns.return_number`,
 `store_credits.code` and `gift_cards.code_hash`.
 
-The consequence for provisioning: one person cannot hold accounts in two orgs (admins,
-cashiers, time-clock volunteers). An owner email already used in another org stays a 409
-(`owner_email_taken`) until T-62 (one person, several organizations) lands.
+Adding a person on a hosted org is by invite only (`POST /api/admin/users` creates an unlinked
+row and mails a one-time link; the admin sets no password and never sees the link). The answer
+is the same whether or not the address already has an identity, so an org learns nothing about
+other orgs. On accept, a new address chooses a password; an address that already has an identity
+signs in with its existing password (checked against the identity's lockout, never replaced), and
+only then is the row linked. `POST /api/admin/users/:id/invite` sends a pending, active row a fresh
+invite (hosted only; it replaces the earlier unused one) and answers `inviteSent`; the web Users screen offers it as **Resend invite**. A provisioning `ownerEmail` that already has an identity gets the
+same invite instead of a 409. A session token minted before tokens named their org, for an address
+held in several orgs, names none of them and is refused.
+
+**Switching orgs (T-62d, migration 073).** A person in two or more hosted orgs gets an org switcher
+in the admin sidebar. `GET /api/auth/orgs` lists only the caller's own active memberships (the system
+path, keyed by the session's identity). `POST /api/auth/switch { orgId }` checks the identity has an
+active, non-till-only row in that org and that the org is entitled, stores a hand-off row there (RLS,
+`session_handoffs`: SHA-256 of the code only, 60 seconds, one `users` row and identity) and returns
+`https://{slug}-stewardpos.app.<root>/handoff#token=...`. The code rides in the fragment, never a
+query string. The page posts it to `POST /api/auth/handoff` on that host; the route finds the row
+by hash on the system path, runs the unchanged host check, spends it with one conditional `UPDATE`,
+re-checks the row is still active and linked to the same identity, and mints a normal session at
+the identity's current session version. The session on the first host is untouched. Any refusal
+(not a member, till-only, inactive, unentitled, used, expired, wrong host) is the same plain answer,
+and a refused host check does not spend the code. A till session cannot switch. Standalone: the
+three routes answer 404 and the switcher is hidden. Audit: the hand-off sign-in is recorded in the
+target org only, naming neither org; the operator log has identity, from and to org, outcome.
+Removing a membership drops the org from the list and refuses its sessions and any unspent code.
+**Portfolio (T-63).** `GET /api/portfolio` (page: `/admin/portfolio`, "My Organizations") lists every org the
+signed-in identity is an active linked member of, from `listMembershipsForIdentity` (the only cross-org
+query). Each org is then read alone, four at a time with a 3-second limit, inside `runWithOrg` under that
+org's RLS: the person's own `users` row there is re-read (active, same identity, not till-only) and the
+figures are returned only if that row's role holds `reports: read`; otherwise the card has `figures: null`.
+An org that is REVOKED or never subscribed shows its state and no figures. The figures are a fixed five:
+today's net sales and order count (UTC day, as the dashboard), open invoices count and balance (the AR
+aging set) and active memberships. An org that errors or times out is left out, not guessed at. Nothing
+is cached, so a removal or role change shows on the next request. Standalone shows one card for the
+current org. A till session is refused. The operator log records the identity and the count of orgs only.
 
 **Composite foreign keys.** A child's foreign key to its parent does not include
 `org_id`, and foreign key checks bypass RLS, so a row could point at another

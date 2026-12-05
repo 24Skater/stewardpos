@@ -11,6 +11,7 @@ import {
   calculateTotals,
   changeDueFor,
   creditAppliedTo,
+  customReferences,
   getTotalDiscount,
   quickCashOptionsFor,
   receiptLinesFrom,
@@ -172,14 +173,56 @@ describe('buildPayments', () => {
   it.each([
     ['Card', 'card'],
     ['card', 'card'],
-    ['Zelle', 'zelle'],
-    ['ZELLE', 'zelle'],
+    ['Zelle', 'cash'],
     ['Cash', 'cash'],
     ['Anything else', 'cash'],
   ])('maps the %s button to the %s tender', (label, method) => {
     const payments = buildPayments(label, credit(5), 5, 10);
 
     expect(payments?.[1]).toEqual({ method, amount: 10 });
+  });
+});
+
+describe('buildPayments with a custom payment type', () => {
+  const venmo = { tenderTypeId: 't-venmo', reference: '  @shop  ' };
+
+  it('spells out a single custom tender, with the reference trimmed', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 20, null, 0, 0, venmo)).toEqual([
+      { method: 'custom', amount: 20, tenderTypeId: 't-venmo', reference: '@shop' },
+    ]);
+  });
+
+  it('leaves the reference off when none was typed', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 20, null, 0, 0, { tenderTypeId: 't-venmo', reference: ' ' })).toEqual([
+      { method: 'custom', amount: 20, tenderTypeId: 't-venmo' },
+    ]);
+  });
+
+  it('puts it after a store credit in a split', () => {
+    expect(buildPayments('custom:t-venmo', credit(5), 5, 15, null, 0, 0, venmo)).toEqual([
+      { method: 'store_credit', amount: 5, reference: 'SC-1' },
+      { method: 'custom', amount: 15, tenderTypeId: 't-venmo', reference: '@shop' },
+    ]);
+  });
+
+  it('sends nothing when the sale is already covered', () => {
+    expect(buildPayments('custom:t-venmo', null, 0, 0, null, 0, 0, venmo)).toBeUndefined();
+  });
+});
+
+describe('customReferences', () => {
+  it('lists only references on custom payments, under the name they were rung under', () => {
+    const payments = [
+      { id: 'a', orderId: 'o', method: 'custom', amount: 5, reference: 'C-1', tenderName: 'Check', createdAt: 0 },
+      { id: 'b', orderId: 'o', method: 'custom', amount: 5, reference: null, tenderName: 'Venmo', createdAt: 0 },
+      { id: 'c', orderId: 'o', method: 'zelle', amount: 5, reference: 'Z-1', createdAt: 0 },
+      { id: 'd', orderId: 'o', method: 'custom', amount: 5, reference: 'X', tenderName: null, createdAt: 0 },
+    ] as Order['payments'];
+    expect(customReferences({ payments })).toEqual([
+      { name: 'Check', reference: 'C-1' },
+      { name: 'Payment', reference: 'X' },
+    ]);
+    expect(customReferences({})).toEqual([]);
   });
 });
 

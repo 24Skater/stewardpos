@@ -11,6 +11,7 @@ import { ValidationError, getErrorMessage } from '../../utils/errors';
 import { DEFAULT_ORG_ID, runWithOrg } from '../../services/orgContext';
 import { BCRYPT_ROUNDS } from '../../services/hashing';
 import { passwordSchema } from '../../services/passwordPolicy';
+import { ensureIdentityForUser } from '../../services/systemDb';
 import {
   createFirstAdmin,
   createFirstAdminSqlite,
@@ -229,6 +230,11 @@ async function completeSetup(req: Request, res: Response, next: NextFunction) {
       }
       if (created === 'duplicate-email') {
         return res.status(409).json({ success: false, error: 'A user with that email address already exists.' });
+      }
+      // Sign-in reads the identity (T-62b): the administrator is linked to one made from this password.
+      const admin = await db.getAdapter().getUserByEmail(input.email);
+      if (!admin || !(await ensureIdentityForUser(db.getAdapter(), String(admin.id)))) {
+        throw new Error('The administrator could not be linked to a sign-in identity');
       }    } catch (error: unknown) {
       logger.error('Failed to create admin user:', error);
       return res.status(500).json({

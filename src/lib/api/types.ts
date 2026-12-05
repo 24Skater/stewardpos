@@ -1,6 +1,7 @@
 import type { TipRequest } from "../tips";
 import type { GiftCardIssued } from "./giftCards";
 import type { LoyaltyRequest } from "./loyalty";
+import type { TenderType } from "./tenderTypes";
 
 /**
  * The card-network fields a receipt for a chip payment has to carry.
@@ -288,6 +289,8 @@ export interface OrderItem {
   lineTotal: number;
   notes?: string;
   modifiers?: OrderItemModifier[];
+  /** 'donation' on a donation line, which has no product; absent on lines from before donations. */
+  kind?: 'item' | 'donation';
 }
 
 export interface OrderTaxLine {
@@ -306,6 +309,10 @@ export interface TaxExemption {
 export interface Order {
   id: string;
   createdAt: number;
+  /** Includes any donation; `donationCents` is the part of it that is a gift. */
+  donationCents?: number;
+  /** The campaign (fundraiser) the sale is tagged with, if any. */
+  campaignId?: string | null;
   subtotal: number;
   discountTotal: number;
   taxTotal: number;
@@ -348,6 +355,9 @@ export interface Order {
   pickupCode?: string | null;
   /** False for an inbound order the customer pays for at pickup. */
   paid?: boolean;
+  /** Set on a sale rung up offline: repriced total minus the total the cashier saw, in cents. Null when equal. */
+  offlinePriceDiffCents?: number | null;
+  offlineCreatedAt?: number | null;
   priceMismatch?: boolean;
   /**
    * Cards sold in this sale. `code` is present only on the create response and only once: show it,
@@ -389,6 +399,8 @@ export interface QuoteCartRequest {
   tip?: TipRequest;
   /** Gift cards to sell: an amount, never a price. */
   giftCards?: GiftCardSale[];
+  /** A donation: an amount only. One per sale; the server checks it against the store's cap. */
+  donation?: DonationSale;
   /** The customer and the points to spend; the server says what they are worth. */
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */
@@ -396,6 +408,10 @@ export interface QuoteCartRequest {
 }
 
 /** A gift card sold in a sale. The server prices it; it is never taxed or discounted. */
+export interface DonationSale {
+  amountCents: number;
+}
+
 export interface GiftCardSale {
   amountCents: number;
 }
@@ -428,7 +444,7 @@ export interface QuotedCart {
   loyaltyRedemption?: { customerId: string; points: number; discountCents: number } | null;
 }
 
-export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit';
+export type TenderMethod = 'cash' | 'card' | 'store_credit' | 'gift_card' | 'zelle' | 'other' | 'membership_credit' | 'custom';
 
 /** Where an inbound pickup order is in its life; null on a register sale. */
 export type FulfillmentStatus =
@@ -448,6 +464,8 @@ export interface PaymentRequest {
   amount: number;
   /** A store credit code, a card transaction id, a Zelle confirmation. */
   reference?: string;
+  /** Which of the shop's own payment types a 'custom' payment is. */
+  tenderTypeId?: string;
 }
 
 export interface Payment {
@@ -456,6 +474,9 @@ export interface Payment {
   method: TenderMethod;
   amount: number;
   reference?: string | null;
+  /** For a 'custom' payment: its type and the name it was rung under. */
+  tenderTypeId?: string | null;
+  tenderName?: string | null;
   createdAt: number;
 }
 
@@ -489,6 +510,10 @@ export interface CreateOrderRequest {
   taxExemption?: TaxExemption;
   /** Cards sold in this sale, as amounts. Send these, never a price in `items`. */
   giftCards?: GiftCardSale[];
+  /** A donation: an amount only; never taxed or discounted, and the server checks it. */
+  donation?: DonationSale;
+  /** The campaign chosen at the register; null clears the register's default, absent takes it. */
+  campaignId?: string | null;
   loyalty?: LoyaltyRequest;
   /** The customer on the sale; an active membership discounts the cart. */
   customerId?: string;
@@ -514,6 +539,14 @@ export interface CreateOrderRequest {
    * the money taken.
    */
   attemptId?: string;
+  /** Queued offline sale: the till's client UUID. A replay returns the first order. */
+  idempotencyKey?: string;
+  /** When the cashier rang the sale offline (epoch ms). */
+  offlineCreatedAt?: number;
+  /** The total the cashier saw, in cents. The server reprices; this only lets it flag a difference. */
+  shownTotalCents?: number;
+  /** The org the till queued the sale under; the server refuses a mismatch with 409. */
+  orgId?: string;
 }
 
 // ===== Customers =====
@@ -643,6 +676,8 @@ export interface User {
   pinSetAt?: number | null;
   /** Epoch ms the PIN lockout lapses, or null. A past value means it already has. */
   pinLockedUntil?: number | null;
+  /** Hosted: this person has not accepted their invitation yet, so it can be sent again. */
+  invitePending?: boolean;
   /** Epoch ms while the account is locked out of password sign-in, else null. */
   passwordLockedUntil?: number | null;
   lastLoginAt?: number;
@@ -654,7 +689,6 @@ export interface User {
 /** Which tenders the register offers, and how the card one is wired. */
 export interface PaymentMethodsConfig {
   cash?: { enabled: boolean };
-  zelle?: { enabled: boolean; destination?: string };
   card?: { enabled: boolean; provider?: string };
 }
 
@@ -716,6 +750,13 @@ export interface StoreConfig {
   tipCustomCap?: { type: 'percent'; bps: number } | { type: 'fixed'; cents: number } | { type: 'none' };
   /** Gift card amounts offered as one-tap buttons, in cents; needs `features.giftCards`. */
   giftCardPresetsCents?: number[];
+  /** Donation: one-tap amounts and the most one may be, in cents; the receipt label and an optional note. Needs `features.donations`. */
+  donationPresetsCents?: number[];
+  donationMaxCents?: number;
+  donationLabel?: string;
+  donationReceiptNote?: string | null;
+  /** Most a gift card may cover on a sale rung up offline, in cents; 0 or absent means none. */
+  offlineGiftCardCapCents?: number;
   /** Store-wide bounds for open prices, in cents, when a product sets none. */
   openPriceMinCents?: number;
   openPriceMaxCents?: number;
@@ -744,6 +785,8 @@ export interface Settings {
   receiptShowBarcode?: boolean;
   features?: Record<string, boolean>;
   providers?: Record<string, unknown>;
+  /** The enabled payment types the register offers after the built-in ones, in sort order (read-only). */
+  tenderTypes?: TenderType[];
 }
 
 export type UpdateSettingsRequest = Partial<Settings>;
