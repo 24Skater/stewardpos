@@ -9,7 +9,7 @@ shown again; leave a field blank to keep the stored value.
 
 - **Off** sends nothing. A send attempt is recorded as `failed` with "Email is off".
 - **Not chosen yet**: installs that never touched this setting keep using the environment
-  variables (`EMAIL_ADAPTER`, `EMAIL_SMTP_*`, `RESEND_API_KEY`), so upgrading changes nothing.
+  variables (`EMAIL_ADAPTER`, `EMAIL_SMTP_*`, `EMAIL_RESEND_API_KEY`), so upgrading changes nothing.
 - **Test send**: save first, then enter an address and press Test send. The result is the real
   outcome from the provider.
 
