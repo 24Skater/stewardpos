@@ -44,7 +44,7 @@ import { audit } from '../../services/audit';
 import config from '../../config';
 import { sendEmail, isPublicSmtpHost, SMTP_HOST_REFUSED } from '../../services/email';
 import { redactProviderSecrets, keepStoredProviderSecrets } from '../../services/providerSecrets';
-import { TEMPLATE_KEYS, getTemplate, renderParts } from '../../services/templates';
+import { TEMPLATE_KEYS, defFor, getTemplate, renderParts } from '../../services/templates';
 import { phoneSchema } from '../../utils/phone';
 import { sendSms } from '../../services/sms';
 import { hasAddon } from '../../services/platform/addons';
@@ -1076,9 +1076,9 @@ function forwardError(error: unknown, next: NextFunction): void {
 router.get('/templates', requirePermission('settings', 'read'), async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const data = [];
-    for (const [key, def] of Object.entries(TEMPLATE_KEYS)) {
+    for (const key of Object.keys(TEMPLATE_KEYS)) {
       for (const channel of ['email', 'sms'] as const) {
-        data.push({ ...(await getTemplate(key, channel)), vars: def.vars });
+        data.push({ ...(await getTemplate(key, channel)), vars: defFor(key, channel).vars });
       }
     }
     res.json({ success: true, data });
@@ -1105,7 +1105,7 @@ router.post('/templates/:key/:channel/preview', requirePermission('settings', 'r
   try {
     const { key, channel } = templateParamsSchema.parse(req.params);
     const { subject, body } = templateBodySchema.pick({ subject: true, body: true }).parse(req.body);
-    res.json({ success: true, data: renderParts(channel, subject, body, TEMPLATE_KEYS[key].sample) });
+    res.json({ success: true, data: renderParts(channel, subject, body, defFor(key, channel).sample) });
   } catch (error) {
     forwardError(error, next);
   }

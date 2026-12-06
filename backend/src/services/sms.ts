@@ -104,7 +104,7 @@ async function recordAttempt(to: string, template: string, result: SmsResult, vi
 const STOP_NOTICE = ' Reply STOP to opt out.';
 
 /** Every text says how to stop, unless the template already mentions STOP. */
-function withStopNotice(body: string): string {
+export function withStopNotice(body: string): string {
   return /stop/i.test(body) ? body : `${body}${STOP_NOTICE}`;
 }
 

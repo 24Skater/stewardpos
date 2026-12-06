@@ -10,6 +10,14 @@ interface TemplateDef {
   /** Email HTML used while the shop has not customised the template; the text part still comes from `body`. */
   htmlBody?: string;
   sample: Record<string, string>;
+  /** A key whose text message differs from its email: the sms channel uses these in place of the fields above. */
+  sms?: { vars: readonly string[]; subject: string; body: string; sample: Record<string, string> };
+}
+
+/** The definition for one channel: the key's own, or its sms override. */
+export function defFor(key: string, channel: TemplateChannel): Pick<TemplateDef, 'vars' | 'subject' | 'body' | 'sample'> {
+  const def = TEMPLATE_KEYS[key];
+  return channel === 'sms' && def.sms ? def.sms : def;
 }
 
 export const TEMPLATE_KEYS: Record<string, TemplateDef> = {
@@ -19,6 +27,16 @@ export const TEMPLATE_KEYS: Record<string, TemplateDef> = {
     body: '{{receipt}}',
     // `receiptHtml` is the designed receipt, built by the caller from the order and store settings.
     htmlBody: '{{receiptHtml}}',
+    // One text segment: no item names, customer name, card details or references.
+    sms: {
+      vars: ['storeName', 'receiptNumber', 'dateTime', 'itemCount', 'total', 'payment'],
+      subject: '',
+      body: '{{storeName}} receipt #{{receiptNumber}}, {{dateTime}}: {{itemCount}}, total {{total}}, paid {{payment}}. Thank you!',
+      sample: {
+        storeName: 'Iglesia Cristo Viene Pronto', receiptNumber: '4B635206', dateTime: 'Dec 5 10:30 PM',
+        itemCount: '15 items', total: '$28.67', payment: 'Zelle',
+      },
+    },
     sample: { receipt: '1 x Tea  $5.00\nTotal  $5.00', orderId: 'ORD-1234' },
   },
   gift_card: {
@@ -101,7 +119,7 @@ export function renderParts(
 }
 
 export async function getTemplate(key: string, channel: TemplateChannel) {
-  const def = TEMPLATE_KEYS[key];
+  const def = defFor(key, channel);
   const rows = await db.getAdapter().getMessageTemplates();
   const row = rows.find((r) => r.key === key && r.channel === channel);
   return {

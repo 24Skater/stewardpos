@@ -31,10 +31,18 @@ const money = (value: unknown): string => `$${Number(value ?? 0).toFixed(2)}`;
 
 /** Date and time in the store's zone with its abbreviation ("Dec 4, 2026, 10:30 PM EST"); an unset or unknown zone is UTC. */
 export function formatReceiptDate(ms: number, timeZone?: string): string {
+  return formatInZone(ms, timeZone, { year: 'numeric', timeZoneName: 'short' });
+}
+
+/** The short form for a text message ("Dec 4 10:30 PM"), in the same zone with the same fallback. */
+export function formatReceiptDateShort(ms: number, timeZone?: string): string {
+  return formatInZone(ms, timeZone, {}).replace(',', '');
+}
+
+function formatInZone(ms: number, timeZone: string | undefined, extra: Intl.DateTimeFormatOptions): string {
   const format = (zone: string) =>
     new Intl.DateTimeFormat('en-US', {
-      timeZone: zone, year: 'numeric', month: 'short', day: 'numeric',
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+      timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...extra,
     }).format(new Date(ms));
   try {
     return format(timeZone || 'UTC');

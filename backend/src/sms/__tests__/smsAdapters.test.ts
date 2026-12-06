@@ -43,6 +43,14 @@ describe('TwilioSmsAdapter', () => {
     fetchMock.mockResolvedValue(new Response('x'.repeat(500), { status: 401 }));
     await expect(twilio.send('5551234567', 'Hi')).rejects.toThrow(/^Twilio refused it \(401\): x{200}$/);
   });
+
+  it('reads the message and code out of a JSON error body', async () => {
+    const body = JSON.stringify({ code: 21211, message: "The 'To' number is not a valid phone number.", status: 400 });
+    fetchMock.mockResolvedValue(new Response(body, { status: 400 }));
+    await expect(twilio.send('5551234567', 'Hi')).rejects.toThrow(
+      "Twilio: The 'To' number is not a valid phone number. (error 21211)"
+    );
+  });
 });
 
 describe('HttpGatewaySmsAdapter', () => {

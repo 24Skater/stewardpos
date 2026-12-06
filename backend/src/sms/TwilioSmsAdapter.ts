@@ -6,6 +6,19 @@ export interface TwilioConfig {
   from: string;
 }
 
+/** "Twilio: <message> (error <code>)" when Twilio sent its JSON error body; the raw text otherwise. */
+function twilioErrorMessage(status: number, text: string): string {
+  try {
+    const { message, code } = JSON.parse(text) as { message?: unknown; code?: unknown };
+    if (typeof message === 'string' && message) {
+      return `Twilio: ${message}${code !== undefined ? ` (error ${String(code)})` : ''}`;
+    }
+  } catch {
+    // not JSON: fall through
+  }
+  return `Twilio refused it (${status}): ${text.slice(0, 200)}`;
+}
+
 export class TwilioSmsAdapter implements SmsPort {
   constructor(private readonly config: TwilioConfig) {}
 
@@ -22,7 +35,7 @@ export class TwilioSmsAdapter implements SmsPort {
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`Twilio refused it (${response.status}): ${text.slice(0, 200)}`);
+      throw new Error(twilioErrorMessage(response.status, text));
     }
     const json = (await response.json().catch(() => null)) as { sid?: string } | null;
     return { messageId: json?.sid };
