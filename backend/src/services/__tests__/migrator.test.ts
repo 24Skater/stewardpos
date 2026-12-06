@@ -230,9 +230,10 @@ describeSqlite('015_registers', () => {
 
   it('backfills one location and one register so existing history is attributable', () => {
     const loc = db.prepare("SELECT * FROM locations WHERE slug = 'main'").get() as
-      { id: string; org_id: string; timezone: string } | undefined;
+      { id: string; org_id: string; timezone: string | null } | undefined;
     expect(loc).toBeDefined();
-    expect(loc!.timezone).toBe('UTC');
+    // 075 turned the old 'UTC' default into NULL, which inherits the store zone.
+    expect(loc!.timezone).toBeNull();
     // The default org, explicitly — org_id is the column most likely to go
     // silently NULL now that it's NOT NULL only by migration-time backfill,
     // not by a schema default.

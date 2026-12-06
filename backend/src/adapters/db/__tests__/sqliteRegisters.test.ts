@@ -41,7 +41,7 @@ describeSqlite('locations on SQLite', () => {
 
     const created = await h.adapter.createLocation({ org_id: DEFAULT_ORG, name: 'Annex', slug: 'annex', city: 'Leeds' });
 
-    expect(created).toMatchObject({ orgId: DEFAULT_ORG, timezone: 'UTC', status: 'active', city: 'Leeds', address: null });
+    expect(created).toMatchObject({ orgId: DEFAULT_ORG, timezone: null, status: 'active', city: 'Leeds', address: null });
     expect(await h.adapter.createLocation({ org_id: DEFAULT_ORG, name: 'Dup', slug: 'annex' })).toBe('duplicate_slug');
     expect(await h.adapter.createLocation({ org_id: ORG_B, name: 'Theirs', slug: 'annex' })).toMatchObject({ orgId: ORG_B });
   });

@@ -8,6 +8,7 @@ import db from '../../services/database';
 import logger from '../../utils/logger';
 import { audit } from '../../services/audit';
 import { slugify } from '../../services/registers';
+import { isKnownZone } from '../../adapters/db/timezoneBucketing';
 
 /**
  * Location API routes.
@@ -20,6 +21,15 @@ import { slugify } from '../../services/registers';
 const router = Router();
 router.use(authenticate);
 
+// An unknown zone would silently count the location's days in the store zone; blank or null means "same as the store".
+const locationZone = z
+  .string()
+  .max(100)
+  .nullable()
+  .optional()
+  .transform((value) => (value === '' ? null : value))
+  .refine((value) => value == null || isKnownZone(value), { message: 'Unknown time zone' });
+
 const statusEnum = z.enum(['active', 'retired']);
 
 const createSchema = z.object({
@@ -31,7 +41,7 @@ const createSchema = z.object({
   city: z.string().max(100).optional().nullable(),
   state: z.string().max(50).optional().nullable(),
   zip: z.string().max(20).optional().nullable(),
-  timezone: z.string().max(100).optional(),
+  timezone: locationZone,
   status: statusEnum.optional(),
 });
 
@@ -42,7 +52,7 @@ const updateSchema = z.object({
   city: z.string().max(100).optional().nullable(),
   state: z.string().max(50).optional().nullable(),
   zip: z.string().max(20).optional().nullable(),
-  timezone: z.string().max(100).optional(),
+  timezone: locationZone,
   status: statusEnum.optional(),
 });
 

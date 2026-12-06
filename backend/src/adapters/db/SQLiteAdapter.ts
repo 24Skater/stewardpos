@@ -273,7 +273,8 @@ import {
 } from './types';
 import { toCents } from '../../services/pricing';
 import { withOrderCreatedData } from '../../services/outbox';
-import { bucketOrdersByLocalDay, bucketOrdersByLocalHour } from './timezoneBucketing';
+import { boundsForZone, paddedBounds, zoneRangeSql, sqliteTs } from './localDayRange';
+import { bucketOrdersByLocalDay, bucketOrdersByLocalHour, effectiveZone } from './timezoneBucketing';
 import type {
   AuditLogQuery,
   DrawerVarianceByRegister,
@@ -482,7 +483,7 @@ function mapLocation(row: DbRow): DbRow {
     city: row.city ?? null,
     state: row.state ?? null,
     zip: row.zip ?? null,
-    timezone: row.timezone,
+    timezone: row.timezone ?? null,
     status: row.status,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -6834,9 +6835,9 @@ export class SQLiteAdapter {
              COALESCE(SUM(tip_cents), 0) as tips,
              COALESCE(SUM(donation_cents), 0) as donations
            FROM orders
-           WHERE created_at >= ? AND created_at <= ?${clause}`
+           WHERE created_at >= ? AND created_at <= ?${zoneRangeSql(range, 'created_at', 'register_id', sqliteTs)}${clause}`
         )
-        .get(range.from, range.to, ...filterParams) as DbRow;
+        .get(...paddedBounds(range), ...filterParams) as DbRow;
 
       return {
         orderCount: Number(row.order_count ?? 0),
@@ -6864,12 +6865,13 @@ export class SQLiteAdapter {
         .prepare(
           `SELECT
              created_at as created_at,
+             (SELECT l.timezone FROM registers r JOIN locations l ON l.id = r.location_id WHERE r.id = orders.register_id) as tz,
              subtotal_cents - gift_card_sold_cents - donation_cents as gross,
              total_cents - tip_cents - gift_card_sold_cents - donation_cents as net
            FROM orders
-           WHERE created_at >= ? AND created_at <= ?${clause}`
+           WHERE created_at >= ? AND created_at <= ?${zoneRangeSql(range, 'created_at', 'register_id', sqliteTs)}${clause}`
         )
-        .all(range.from, range.to, ...filterParams) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams) as DbRow[];
       const timezone = ((await this.getSettings()) as { timezone?: string } | null)?.timezone;
 
       return bucketOrdersByLocalDay(
@@ -6877,6 +6879,7 @@ export class SQLiteAdapter {
           createdAt: Number(row.created_at),
           grossCents: Number(row.gross ?? 0),
           netCents: Number(row.net ?? 0),
+          timezone: row.tz as string | null,
         })),
         timezone
       );
@@ -6903,11 +6906,11 @@ export class SQLiteAdapter {
              COALESCE(SUM(t.tax_cents), 0) AS tax
            FROM order_tax_lines t
            JOIN orders o ON o.id = t.order_id
-           WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${clause}
            GROUP BY t.name, t.rate_bps
            ORDER BY t.name, t.rate_bps`
         )
-        .all(range.from, range.to, ...filterParams) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams) as DbRow[];
 
       return rows.map((row) => ({
         name: String(row.name),
@@ -6942,12 +6945,12 @@ export class SQLiteAdapter {
              COALESCE(SUM(oi.line_total_cents), 0) as revenue
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)} AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')${clause}
            GROUP BY oi.product_id
            ORDER BY revenue DESC, quantity DESC
            LIMIT ?`
         )
-        .all(range.from, range.to, ...filterParams, limit) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams, limit) as DbRow[];
 
       return rows.map((row) => ({
         productId: String(row.product_id),
@@ -6974,11 +6977,11 @@ export class SQLiteAdapter {
            FROM order_items oi
            JOIN orders o ON o.id = oi.order_id
            LEFT JOIN product_variants pv ON pv.id = oi.variant_id
-           WHERE o.created_at >= ? AND o.created_at <= ? AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
+           WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)} AND oi.product_id NOT IN ('${GIFT_CARD_LINE_ID}', '${DONATION_LINE_ID}')
            GROUP BY oi.product_id
            ORDER BY revenue_cents DESC`
         )
-        .all(range.from, range.to) as DbRow[];
+        .all(...paddedBounds(range)) as DbRow[];
       return rows.map(marginRowFromRow);
     } catch (error) {
       logger.error('Error getting margin rows:', error);
@@ -7005,22 +7008,20 @@ export class SQLiteAdapter {
              SELECT ${TENDER_GROUP_SQL.key} as gkey, ${TENDER_GROUP_SQL.label} as method, p.amount_cents as amount
              FROM payments p
              JOIN orders o ON o.id = p.order_id
-             WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+             WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${clause}
              UNION ALL
              SELECT ${ORDER_GROUP_SQL.key} as gkey, ${ORDER_GROUP_SQL.label} as method, o.total_cents as amount
              FROM orders o
-             WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+             WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${clause}
                AND NOT EXISTS (SELECT 1 FROM payments p2 WHERE p2.order_id = o.id)
            )
            GROUP BY gkey
            ORDER BY amount DESC, method`
         )
         .all(
-          range.from,
-          range.to,
+          ...paddedBounds(range),
           ...filterParams,
-          range.from,
-          range.to,
+          ...paddedBounds(range),
           ...filterParams
         ) as DbRow[];
 
@@ -7052,9 +7053,9 @@ export class SQLiteAdapter {
              COALESCE(SUM(CASE WHEN status IN ('pending', 'approved') THEN total_cents ELSE 0 END), 0) as pending_amount_cents,
              COALESCE(SUM(CASE WHEN status = 'completed' THEN (SELECT COALESCE(SUM(ri.line_total_cents), 0) FROM return_items ri WHERE ri.return_id = returns.id AND ri.product_id = '${DONATION_LINE_ID}') ELSE 0 END), 0) as donation_refunded_cents
            FROM returns
-           WHERE created_at >= ? AND created_at <= ?${clause}`
+           WHERE created_at >= ? AND created_at <= ?${zoneRangeSql(range, 'created_at', 'register_id', sqliteTs)}${clause}`
         )
-        .get(range.from, range.to, ...filterParams) as DbRow;
+        .get(...paddedBounds(range), ...filterParams) as DbRow;
 
       return {
         returnCount: Number(row.return_count ?? 0),
@@ -7087,11 +7088,11 @@ export class SQLiteAdapter {
              COALESCE(SUM(total_cents), 0) as refunded_cents
            FROM returns
            WHERE status = 'completed'
-             AND created_at >= ? AND created_at <= ?${clause}
+             AND created_at >= ? AND created_at <= ?${zoneRangeSql(range, 'created_at', 'register_id', sqliteTs)}${clause}
            GROUP BY 1
            ORDER BY refunded_cents DESC, reason_code`
         )
-        .all(range.from, range.to, ...filterParams) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams) as DbRow[];
 
       return rows.map((row) => ({
         reasonCode: String(row.reason_code),
@@ -7149,12 +7150,12 @@ export class SQLiteAdapter {
            FROM registers r
            JOIN locations l ON l.id = r.location_id
            JOIN orders o ON o.register_id = r.id
-             AND o.created_at >= ? AND o.created_at <= ?${orderClause}
+             AND o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${orderClause}
            WHERE 1=1${registerClause}
            GROUP BY r.id, r.display_code, r.name, r.location_id, l.name, r.type, r.has_cash_drawer, r.status
            ORDER BY l.name ASC, r.register_number ASC`
         )
-        .all(range.from, range.to, ...orderParams, ...registerParams) as DbRow[];
+        .all(...paddedBounds(range), ...orderParams, ...registerParams) as DbRow[];
 
       return rows.map((row) => ({
         registerId: String(row.register_id),
@@ -7204,11 +7205,11 @@ export class SQLiteAdapter {
              COALESCE(SUM(o.total_cents - o.tip_cents - o.gift_card_sold_cents - o.donation_cents), 0) as net
            FROM orders o
            LEFT JOIN users u ON u.id = o.cashier_user_id
-           WHERE o.created_at >= ? AND o.created_at <= ?${clause}
+           WHERE o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${clause}
            GROUP BY COALESCE(o.cashier_user_id, 'unknown'), COALESCE(u.name, 'Unknown')
            ORDER BY net DESC`
         )
-        .all(range.from, range.to, ...filterParams) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams) as DbRow[];
 
       return rows.map((row) => ({
         cashierUserId: String(row.cashier_user_id),
@@ -7261,12 +7262,12 @@ export class SQLiteAdapter {
            FROM locations l
            JOIN registers r ON r.location_id = l.id
            JOIN orders o ON o.register_id = r.id
-             AND o.created_at >= ? AND o.created_at <= ?${orderClause}
+             AND o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${orderClause}
            WHERE 1=1${registerClause}
            GROUP BY l.id, l.name
            ORDER BY l.name ASC`
         )
-        .all(range.from, range.to, ...orderParams, ...registerParams) as DbRow[];
+        .all(...paddedBounds(range), ...orderParams, ...registerParams) as DbRow[];
 
       return rows.map((row) => ({
         locationId: String(row.location_id),
@@ -7311,12 +7312,12 @@ export class SQLiteAdapter {
              SUM(CASE WHEN s.variance_cents < 0 THEN 1 ELSE 0 END) as short_count
            FROM registers r
            JOIN cash_drawer_sessions s ON s.register_id = r.id
-             AND s.status = 'closed' AND s.closed_at >= ? AND s.closed_at <= ?
+             AND s.status = 'closed' AND s.closed_at >= ? AND s.closed_at <= ?${zoneRangeSql(range, 's.closed_at', 's.register_id', sqliteTs)}
            WHERE 1=1${clause}
            GROUP BY r.id, r.display_code, r.name
            ORDER BY total_variance_cents ASC`
         )
-        .all(range.from, range.to, ...filterParams) as DbRow[];
+        .all(...paddedBounds(range), ...filterParams) as DbRow[];
 
       return rows.map((row) => ({
         registerId: String(row.register_id),
@@ -7360,12 +7361,12 @@ export class SQLiteAdapter {
              COUNT(o.id) as no_sale_count
            FROM registers r
            JOIN register_overrides o ON o.register_id = r.id
-             AND o.action = 'no_sale' AND o.created_at >= ? AND o.created_at <= ?${overrideClause}
+             AND o.action = 'no_sale' AND o.created_at >= ? AND o.created_at <= ?${zoneRangeSql(range, 'o.created_at', 'o.register_id', sqliteTs)}${overrideClause}
            WHERE 1=1${registerClause}
            GROUP BY r.id, r.display_code, r.name
            ORDER BY no_sale_count DESC`
         )
-        .all(range.from, range.to, ...overrideParams, ...registerParams) as DbRow[];
+        .all(...paddedBounds(range), ...overrideParams, ...registerParams) as DbRow[];
 
       return rows.map((row) => ({
         registerId: String(row.register_id),
@@ -7397,17 +7398,22 @@ export class SQLiteAdapter {
         )
         .get(registerId) as DbRow | undefined;
 
+      // NULL location zone inherits the store zone; the range's days are counted in that zone.
+      const storeZone = ((await this.getSettings()) as { timezone?: string } | null)?.timezone;
+      const timezone = effectiveZone(location?.timezone as string | null | undefined, storeZone);
+      const bounds = boundsForZone(range, timezone);
+
       const orders = this.db
         .prepare(
           `SELECT created_at as created_at, total_cents
            FROM orders
            WHERE register_id = ? AND created_at >= ? AND created_at <= ?`
         )
-        .all(registerId, range.from, range.to) as DbRow[];
+        .all(registerId, bounds.from, bounds.to) as DbRow[];
 
       return bucketOrdersByLocalHour(
         orders.map((row) => ({ createdAt: Number(row.created_at), total: centsToDollars(row.total_cents) })),
-        location?.timezone ? String(location.timezone) : 'UTC'
+        timezone
       );
     } catch (error) {
       logger.error('Error getting register hourly report:', error);
@@ -8083,17 +8089,31 @@ export class SQLiteAdapter {
         .prepare(
           `SELECT l.*,
                   (SELECT COUNT(*) FROM registers r
-                   WHERE r.location_id = l.id AND r.status <> 'retired') AS register_count
+                   WHERE r.location_id = l.id AND r.status <> 'retired') AS register_count,
+                  EXISTS (SELECT 1 FROM orders o JOIN registers rr ON rr.id = o.register_id WHERE rr.location_id = l.id) AS has_sales
            FROM locations l
            WHERE l.org_id = ?
            ORDER BY CASE WHEN l.status = 'active' THEN 0 ELSE 1 END, l.name ASC`
         )
         .all(orgId) as DbRow[];
 
-      return rows.map((row) => ({ ...mapLocation(row), registerCount: Number(row.register_count) }));
+      return rows.map((row) => ({ ...mapLocation(row), registerCount: Number(row.register_count), hasSales: Boolean(row.has_sales) }));
     } catch (error) {
       logger.error('Error getting locations:', error);
       throw new DatabaseError('Failed to get locations');
+    }
+  }
+
+  /** The distinct zones locations have set themselves; a location with none inherits the store's. */
+  async listLocationTimezones(): Promise<string[]> {
+    try {
+      const rows = this.db
+        .prepare('SELECT DISTINCT timezone FROM locations WHERE timezone IS NOT NULL')
+        .all() as DbRow[];
+      return rows.map((row) => String(row.timezone));
+    } catch (error) {
+      logger.error('Error listing location time zones:', error);
+      throw new DatabaseError('Failed to list location time zones');
     }
   }
 
@@ -8133,7 +8153,7 @@ export class SQLiteAdapter {
           (payload.city as string | undefined) ?? null,
           (payload.state as string | undefined) ?? null,
           (payload.zip as string | undefined) ?? null,
-          (payload.timezone as string | undefined) ?? 'UTC',
+          (payload.timezone as string | null | undefined) ?? null,
           (payload.status as string | undefined) ?? 'active',
           now,
           now
@@ -8195,7 +8215,8 @@ export class SQLiteAdapter {
       // NOT NULL columns: skip rather than write an explicit null.
       if (has('name') && payload.name != null) assign('name', payload.name);
       if (has('slug') && payload.slug != null) assign('slug', payload.slug);
-      if (has('timezone') && payload.timezone != null) assign('timezone', payload.timezone);
+      // NULL timezone means "same as the store".
+      if (has('timezone')) assign('timezone', payload.timezone ?? null);
       if (has('status') && payload.status != null) assign('status', payload.status);
 
       // Nullable columns: an explicit null clears them.

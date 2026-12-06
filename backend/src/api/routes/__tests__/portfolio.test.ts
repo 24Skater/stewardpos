@@ -39,7 +39,7 @@ const getArAging = vi.fn(async (asOf: string) => {
 const listSubscriptions = vi.fn(async () => Array.from({ length: here().members }, (_, i) => ({ id: `s${i}` })));
 const getSettings = vi.fn(async () => ({ storeName: 'Standalone Store', timezone: 'UTC' }));
 vi.mock('../../../services/database', () => ({
-  default: { getAdapter: () => ({ getUserByEmail, getUserById, getRegisterById, getSalesTotals, getReturnsTotals, getArAging, listSubscriptions, getSettings }) },
+  default: { getAdapter: () => ({ getUserByEmail, getUserById, getRegisterById, getSalesTotals, getReturnsTotals, getArAging, listSubscriptions, getSettings, listLocationTimezones: async () => [] }) },
 }));
 
 const listMembershipsForIdentity = vi.fn();

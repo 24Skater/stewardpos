@@ -21,7 +21,7 @@ const sendEmail = vi.fn();
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
-      getUserByEmail, getPurchaseOrder, getVendor, getSettings, getMessageTemplates, getLowStockVariants,
+      listLocationTimezones: async () => [], getUserByEmail, getPurchaseOrder, getVendor, getSettings, getMessageTemplates, getLowStockVariants,
       getLastPoVendors, getMarginRows, createAuditLog,
     }),
   },

@@ -41,6 +41,7 @@ vi.mock('../database', () => ({
       getNoSaleCounts,
       getRegisterHourly,
       getSettings,
+      listLocationTimezones: async () => [],
     }),
   },
 }));

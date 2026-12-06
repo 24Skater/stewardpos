@@ -3,7 +3,8 @@ import { toCents, toDollars } from './pricing';
 import db from './database';
 import { liabilityToDollars } from './giftCards';
 import { MAX_RANGE_DAYS } from './journal';
-import { dayRangeMs, storeTimezone, storeToday } from './invoices';
+import { addDays, dayRangeMs, startOfDayInZone, storeTimezone, storeToday } from './invoices';
+import { effectiveZone, isKnownZone } from '../adapters/db/timezoneBucketing';
 import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
   DrawerVarianceByRegister,
@@ -48,8 +49,14 @@ const DEFAULT_RANGE_DAYS = 30;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
+/** A parsed `?from=`/`?to=` value: the store-zone instant, and the calendar day when it was a date. */
+interface Bound {
+  ms: number;
+  date?: string;
+}
+
 /**
- * Turn one `?from=`/`?to=` value into an instant.
+ * Turn one `?from=`/`?to=` value into a bound.
  *
  * Accepts a plain `YYYY-MM-DD` - what a date picker sends - or epoch
  * milliseconds, which is what the API hands out for every other timestamp and
@@ -57,32 +64,50 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
  *
  * A date-only value is a calendar day in the store's time zone (the same zone the books use):
  * `from` is that day's local midnight and `to` its last millisecond, so
- * `from=2026-08-01&to=2026-08-01` is a day's trading, and a 22:00 sale counts on its own local day.
+ * `from=2026-08-01&to=2026-08-01` is a day's trading. Locations that set their own zone count the same
+ * calendar days in it; see {@link parseRange}.
  */
-function parseBound(value: string, label: string, endOfDay: boolean, timeZone?: string): number {
+function parseBoundValue(value: string, label: string, endOfDay: boolean, timeZone?: string): Bound {
   if (DATE_ONLY.test(value)) {
     const utcMidnight = Date.parse(`${value}T00:00:00.000Z`);
     if (Number.isNaN(utcMidnight) || new Date(utcMidnight).toISOString().slice(0, 10) !== value) {
       throw new ValidationError(`"${label}" is not a valid date`);
     }
     const { from, to } = dayRangeMs(value, value, timeZone);
-    return endOfDay ? to : from;
+    return { ms: endOfDay ? to : from, date: value };
   }
 
   const epoch = Number(value);
   if (!Number.isFinite(epoch)) {
     throw new ValidationError(`"${label}" must be a YYYY-MM-DD date or epoch milliseconds`);
   }
-  return Math.trunc(epoch);
+  return { ms: Math.trunc(epoch) };
 }
 
-/** One optional `from`/`to` query value as an instant; every screen that filters by day goes through this. */
+/** One optional `from`/`to` query value as an instant (store zone); list filters use this. */
 export async function parseInstantParam(
   value: string | undefined,
   label: string,
   endOfDay: boolean
 ): Promise<number | undefined> {
-  return value === undefined || value === '' ? undefined : parseBound(value, label, endOfDay, await storeTimezone());
+  return value === undefined || value === ''
+    ? undefined
+    : parseBoundValue(value, label, endOfDay, await storeTimezone()).ms;
+}
+
+/**
+ * The zones to count the range's days in besides the store's: each location zone that differs, with
+ * that zone's own bounds for the same calendar days (a bound that was an instant stays that instant).
+ */
+async function zoneBounds(from: Bound, to: Bound, storeZone?: string): Promise<NonNullable<ReportRange['zones']>> {
+  if (!from.date && !to.date) return [];
+  const own = effectiveZone(undefined, storeZone);
+  const zones = new Set((await db.getAdapter().listLocationTimezones()).filter((z) => isKnownZone(z) && z !== own));
+  return [...zones].sort().map((timezone) => ({
+    timezone,
+    from: from.date ? startOfDayInZone(from.date, timezone) : from.ms,
+    to: to.date ? startOfDayInZone(addDays(to.date, 1), timezone) - 1 : to.ms,
+  }));
 }
 
 /**
@@ -90,29 +115,40 @@ export async function parseInstantParam(
  *
  * Defaults to the last {@link DEFAULT_RANGE_DAYS} days ending now, so an
  * unparameterised call returns something meaningful rather than everything ever
- * sold.
+ * sold. When the days are dates and some location sets its own time zone, the range also carries that
+ * zone's bounds so each sale counts on its own location's day (`ReportRange.zones`).
  */
 export async function parseRange(
   query: { from?: string; to?: string },
   now: number = Date.now()
 ): Promise<ReportRange> {
   const timeZone = await storeTimezone();
-  const to = query.to === undefined ? now : parseBound(query.to, 'to', true, timeZone);
-  const from =
+  const toB: Bound = query.to === undefined ? { ms: now } : parseBoundValue(query.to, 'to', true, timeZone);
+  const fromB: Bound =
     query.from === undefined
-      ? to - DEFAULT_RANGE_DAYS * MS_PER_DAY
-      : parseBound(query.from, 'from', false, timeZone);
+      ? { ms: toB.ms - DEFAULT_RANGE_DAYS * MS_PER_DAY }
+      : parseBoundValue(query.from, 'from', false, timeZone);
+  const from = fromB.ms;
+  const to = toB.ms;
 
   if (from > to) {
     throw new ValidationError('The start of the range must not be after its end');
   }
-  // Rounded so a 366-day span that crosses a 25-hour day is still 366 days.
-  if (Math.round((to - from + 1) / MS_PER_DAY) > MAX_RANGE_DAYS) {
+  // The cap counts local dates, so it holds in every zone; instants are rounded so a span across a 25-hour day is still 366.
+  const days =
+    fromB.date && toB.date
+      ? (Date.parse(toB.date) - Date.parse(fromB.date)) / MS_PER_DAY + 1
+      : Math.round((to - from + 1) / MS_PER_DAY);
+  if (days > MAX_RANGE_DAYS) {
     throw new ValidationError(`A report covers at most ${MAX_RANGE_DAYS} days`);
   }
 
-  return { from, to };
+  const zones = await zoneBounds(fromB, toB, timeZone);
+  return zones.length ? { from, to, zones } : { from, to };
 }
+
+/** The range as the API reports it: instants only, without the per-location zone bounds. */
+const plainRange = (range: ReportRange): ReportRange => ({ from: range.from, to: range.to });
 
 /** Clamp `?limit=` for top products. */
 export function parseTopProductsLimit(value: string | undefined): number {
@@ -208,7 +244,7 @@ export async function getSalesSummary(
   const refundCents = toCents(returns.refunded) - toCents(returns.donationRefunded);
 
   return {
-    ...range,
+    ...plainRange(range),
     orderCount: totals.orderCount,
     gross: totals.gross,
     discounts: totals.discounts,
@@ -268,7 +304,7 @@ export async function getReturnsSummary(
     adapter.getReturnsByReason(range, filter),
   ]);
 
-  return { ...range, ...totals, byReason };
+  return { ...plainRange(range), ...totals, byReason };
 }
 
 /**
