@@ -5,9 +5,11 @@ import { ShoppingCart } from "lucide-react";
 interface ProductCardProps {
   product: Product;
   onClick?: () => void;
+  /** Text-only tile (no image) so more items fit on screen. */
+  compact?: boolean;
 }
 
-export default function ProductCard({ product, onClick }: ProductCardProps) {
+export default function ProductCard({ product, onClick, compact = false }: ProductCardProps) {
   const defaultVariant = product.variants[0];
   const inStock = product.variants.some(v => v.stock > 0);
 
@@ -38,6 +40,16 @@ export default function ProductCard({ product, onClick }: ProductCardProps) {
         }
       }}
     >
+      {compact ? (
+        <div className="p-3 min-h-20 flex flex-col justify-between">
+          <h3 className="font-semibold text-foreground line-clamp-2 leading-tight">{product.name}</h3>
+          <p className="text-sm font-bold text-primary mt-1">
+            ${product.basePrice.toFixed(2)}
+            {product.variants.length > 1 && <span className="text-xs text-muted-foreground font-normal ml-1">+</span>}
+            {!inStock && <span className="block text-xs font-semibold text-destructive">Out of Stock</span>}
+          </p>
+        </div>
+      ) : (<>
       <div className="aspect-square bg-secondary/30 relative overflow-hidden">
         {product.image ? (
           <img 
@@ -68,6 +80,7 @@ export default function ProductCard({ product, onClick }: ProductCardProps) {
           )}
         </p>
       </div>
+      </>)}
     </Card>
   );
 }
