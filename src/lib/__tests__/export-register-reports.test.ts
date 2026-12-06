@@ -165,4 +165,16 @@ describe('exporting', () => {
     expect(text).toContain('Cashier,Transactions,Net,Avg Ticket');
     expect(text).toContain('Alex');
   });
+
+  it('names a blank-range export for the store day: 23:30 in Los Angeles is still that day', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 6, 7, 30) });
+    try {
+      exportRegisterReportToCSV(REGISTERS, { timeZone: 'America/Los_Angeles' });
+      exportRegisterReportToCSV(REGISTERS, { timeZone: 'Not/AZone' });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(downloads.map((d) => d.name)).toEqual(['sales-by-register-2026-12-05.csv', 'sales-by-register-2026-12-06.csv']);
+  });
 });

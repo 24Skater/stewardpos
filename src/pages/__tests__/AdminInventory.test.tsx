@@ -38,6 +38,8 @@ vi.mock('@/lib/auth', async (importOriginal) => ({
   getCurrentSession: vi.fn(async () => m.session.current),
 }));
 
+vi.mock('@/hooks/queries', () => ({ useStoreTimezone: () => 'UTC' }));
+
 vi.mock('@/lib/export-utils', () => ({ exportInventoryToCSV: m.exportCsv }));
 
 vi.mock('@/hooks/use-toast', () => {
@@ -137,7 +139,7 @@ describe('AdminInventory list', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /export csv/i }));
 
-    expect(m.exportCsv).toHaveBeenCalledWith([TEA, MUG]);
+    expect(m.exportCsv).toHaveBeenCalledWith([TEA, MUG], 'UTC');
     expect(screen.queryByRole('button', { name: /add product/i })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Edit Mug' })).toBeNull();
   });

@@ -7,6 +7,8 @@
  * coercions — with no knowledge of any particular report.
  */
 import type jsPDF from 'jspdf';
+import { isKnownTimeZone } from './report-range';
+import { formatInstant } from './timeClockFormat';
 
 /**
  * jspdf, jspdf-autotable and xlsx are loaded on demand, not at import.
@@ -64,6 +66,8 @@ export interface Settings {
   storeName?: string;
   storeEmail?: string;
   storePhone?: string;
+  /** The store's IANA zone (settings.timezone); blank or unknown means UTC. */
+  timeZone?: string;
 }
 
 // ========== UTILITY FUNCTIONS ==========
@@ -192,6 +196,12 @@ export async function exportToExcel(
   await writeXlsxFile(workbook).toFile(filename);
 
   return true;
+}
+
+/** The "Generated:" line of a PDF: the store-zone date and time with the zone name. */
+export function generatedStamp(timeZone?: string): string {
+  const zone = timeZone && isKnownTimeZone(timeZone) ? timeZone : 'UTC';
+  return `Generated: ${formatInstant(new Date().toISOString(), zone)} ${zone}`;
 }
 
 export function createPDFHeader(doc: jsPDF, title: string, subtitle?: string, settings?: Settings) {

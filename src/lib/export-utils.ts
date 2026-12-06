@@ -12,6 +12,7 @@ import {
   createPDFHeader,
   exportToCSV,
   exportToExcel,
+  generatedStamp,
   loadPdfKit,
 } from './export-core';
 
@@ -394,7 +395,7 @@ export async function exportOrdersToPDF(
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Orders Report', 
-    `${new Date(dateRange.start).toLocaleDateString()} - ${new Date(dateRange.end).toLocaleDateString()}`,
+    `${toDateInput(dateRange.start, settings.timeZone)} - ${toDateInput(dateRange.end, settings.timeZone)}`,
     settings
   );
 
@@ -411,7 +412,7 @@ export async function exportOrdersToPDF(
   // Orders table
   const tableData = orders.map(order => [
     order.id.slice(0, 8) + '...',
-    new Date(order.createdAt).toLocaleDateString(),
+    toDateInput(order.createdAt, settings.timeZone),
     `$${order.subtotal.toFixed(2)}`,
     `$${order.taxTotal.toFixed(2)}`,
     `$${order.total.toFixed(2)}`,
@@ -426,14 +427,14 @@ export async function exportOrdersToPDF(
     headStyles: { fillColor: [99, 102, 241] },
   });
 
-  doc.save(`orders-report-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`orders-report-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportSalesMoMToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Sales Month-over-Month Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   const totalRevenue = data.reduce((sum, row) => sum + cellNum(row['Total Revenue']), 0);
   const totalOrders = data.reduce((sum, row) => sum + cellNum(row['Order Count']), 0);
@@ -456,14 +457,14 @@ export async function exportSalesMoMToPDF(data: ExportRow[], settings?: Settings
     headStyles: { fillColor: [99, 102, 241] },
   });
   
-  doc.save(`sales-mom-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`sales-mom-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportSalesWoWToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Sales Week-over-Week Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   autoTable(doc, {
     startY,
@@ -479,14 +480,14 @@ export async function exportSalesWoWToPDF(data: ExportRow[], settings?: Settings
     headStyles: { fillColor: [99, 102, 241] },
   });
   
-  doc.save(`sales-wow-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`sales-wow-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportSalesByCustomerToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Sales by Customer Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   autoTable(doc, {
     startY,
@@ -502,14 +503,14 @@ export async function exportSalesByCustomerToPDF(data: ExportRow[], settings?: S
     headStyles: { fillColor: [99, 102, 241] },
   });
   
-  doc.save(`sales-by-customer-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`sales-by-customer-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportSalesByItemToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Sales by Item Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   autoTable(doc, {
     startY,
@@ -524,14 +525,14 @@ export async function exportSalesByItemToPDF(data: ExportRow[], settings?: Setti
     headStyles: { fillColor: [99, 102, 241] },
   });
   
-  doc.save(`sales-by-item-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`sales-by-item-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportTrendingToPDF(productTrends: ExportRow[], serviceTrends: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Trending Products & Services Report', 
-    `Last 30 Days | Generated: ${new Date().toLocaleDateString()}`, settings);
+    `Last 30 Days | ${generatedStamp(settings?.timeZone)}`, settings);
   
   doc.setFontSize(14);
   doc.setFont('helvetica', 'bold');
@@ -565,14 +566,14 @@ export async function exportTrendingToPDF(productTrends: ExportRow[], serviceTre
     headStyles: { fillColor: [139, 92, 246] },
   });
   
-  doc.save(`trending-report-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`trending-report-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportCustomerListToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor('landscape');
   const startY = createPDFHeader(doc, 'Customer List', 
-    `Total: ${data.length} customers | Generated: ${new Date().toLocaleDateString()}`, settings);
+    `Total: ${data.length} customers | ${generatedStamp(settings?.timeZone)}`, settings);
   
   autoTable(doc, {
     startY,
@@ -590,14 +591,14 @@ export async function exportCustomerListToPDF(data: ExportRow[], settings?: Sett
     styles: { fontSize: 9 },
   });
   
-  doc.save(`customers-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`customers-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportServicesToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Services Report', 
-    `Total: ${data.length} services | Generated: ${new Date().toLocaleDateString()}`, settings);
+    `Total: ${data.length} services | ${generatedStamp(settings?.timeZone)}`, settings);
   
   autoTable(doc, {
     startY,
@@ -613,7 +614,7 @@ export async function exportServicesToPDF(data: ExportRow[], settings?: Settings
     headStyles: { fillColor: [139, 92, 246] },
   });
   
-  doc.save(`services-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`services-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 // ========== RETURNS & REFUNDS REPORTS ==========
@@ -746,7 +747,7 @@ export async function exportReturnsToPDF(returns: Return[], settings?: Settings)
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Returns & Refunds Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   const totalReturns = returns.length;
   const completedReturns = returns.filter(r => r.status === 'completed').length;
@@ -762,7 +763,7 @@ export async function exportReturnsToPDF(returns: Return[], settings?: Settings)
     head: [['Return #', 'Date', 'Customer', 'Status', 'Refund Status', 'Total']],
     body: returns.slice(0, 50).map(ret => [
       ret.returnNumber,
-      new Date(ret.createdAt).toLocaleDateString(),
+      toDateInput(ret.createdAt, settings?.timeZone),
       (ret.customerName || ret.customerEmail || 'Guest').substring(0, 20),
       ret.status,
       ret.refundStatus,
@@ -772,14 +773,14 @@ export async function exportReturnsToPDF(returns: Return[], settings?: Settings)
     headStyles: { fillColor: [239, 68, 68] },
   });
   
-  doc.save(`returns-report-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`returns-report-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportReturnsByReasonToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Returns by Reason Report', 
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
   
   autoTable(doc, {
     startY,
@@ -794,14 +795,14 @@ export async function exportReturnsByReasonToPDF(data: ExportRow[], settings?: S
     headStyles: { fillColor: [239, 68, 68] },
   });
   
-  doc.save(`returns-by-reason-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`returns-by-reason-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 export async function exportReturnsByCustomerToPDF(data: ExportRow[], settings?: Settings) {
   const { jsPDFCtor, autoTable } = await loadPdfKit();
   const doc = new jsPDFCtor();
   const startY = createPDFHeader(doc, 'Returns by Customer Report',
-    `Generated: ${new Date().toLocaleDateString()}`, settings);
+    generatedStamp(settings?.timeZone), settings);
 
   autoTable(doc, {
     startY,
@@ -816,12 +817,12 @@ export async function exportReturnsByCustomerToPDF(data: ExportRow[], settings?:
     headStyles: { fillColor: [239, 68, 68] },
   });
 
-  doc.save(`returns-by-customer-${new Date().toISOString().split('T')[0]}.pdf`);
+  doc.save(`returns-by-customer-${toDateInput(Date.now(), settings?.timeZone)}.pdf`);
 }
 
 // ========== LEGACY EXPORTS ==========
 
-export function exportInventoryToCSV(products: Product[]): boolean {
+export function exportInventoryToCSV(products: Product[], timeZone?: string): boolean {
   const data = products.flatMap(product =>
     product.variants.map(variant => ({
       'Product ID': product.id,
@@ -840,5 +841,5 @@ export function exportInventoryToCSV(products: Product[]): boolean {
     }))
   );
 
-  return exportToCSV(data, `inventory-${new Date().toISOString().split('T')[0]}.csv`);
+  return exportToCSV(data, `inventory-${toDateInput(Date.now(), timeZone)}.csv`);
 }

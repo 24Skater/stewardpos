@@ -246,7 +246,7 @@ describe('AdminReceipts export', () => {
     expect(doc.texts).toContain('Total Orders: 2');
     expect(doc.texts).toContain('Total Revenue: $118.00');
     expect(doc.texts).toContain(
-      `${new Date(CREATED).toLocaleDateString()} - ${new Date(SECOND.createdAt).toLocaleDateString()}`
+      `${toDateInput(CREATED, 'UTC')} - ${toDateInput(SECOND.createdAt, 'UTC')}`
     );
   }, TIMEOUT);
 
