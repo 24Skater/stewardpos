@@ -208,7 +208,7 @@ export const adminApi = {
   },
 
   sms: {
-    /** The number must have opted in; `suppressed` is a normal outcome, not an error. */
+    /** The number must not have opted out; `suppressed` is a normal outcome, not an error. */
     test: (to: string) => apiClient.post<SmsTestResult>('/api/admin/sms/test', { to }),
   },
 

@@ -9,6 +9,10 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- SMS is now opt-out for the app's informational texts (pickup ready, membership reminder, test): a number is texted unless it is recorded as opted out. The customer form box is now "Don't send this customer text messages" and is only saved when changed (API field `smsOptedOut` replaces `smsConsent`). Migrations 079 Postgres and 076 SQLite clear the opt-outs the old form made by saving with the box unticked (`sms_consent` rows with source `customer_form`); STOP replies (`twilio_stop`) are kept. A reply of NO now opts a number out like STOP, and every text gets " Reply STOP to opt out." appended unless it already says STOP.
+
 ### Added
 
 - Per-location days (T-78, migrations 078 Postgres and 075 SQLite): a sale now counts on the calendar day of its register's location time zone, falling back to the store zone; sales with no register or location (invoices, online, membership payments) use the store zone, and every report, export and the dashboard use the same rule, so per-location reports add up to the org-wide total. `locations.timezone` is now optional and NULL means "same as store"; the location screen offers "Same as store" as the default, can edit a location, and asks before changing the zone of a location with sales (its past days are re-counted in reports). The accounting journal and QuickBooks stay on the store zone, and the Reports and Accounting screens say that days can differ near midnight when locations are in different zones. **Release note:** every location left on the old UTC default (the migration sets those to "same as store") now follows the store zone, which changes its hourly and daily figures to the correct local ones; a location that really is on UTC can set it again. See `docs/guides/accounting.md`.
@@ -122,6 +126,10 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs from its cached image. The old `minio_data` volume is left in place
   until you remove it.
 
+### Changed
+
+- SMS is now opt-out for the app's informational texts (pickup ready, membership reminder, test): a number is texted unless it is recorded as opted out. The customer form box is now "Don't send this customer text messages" and is only saved when changed (API field `smsOptedOut` replaces `smsConsent`). Migrations 079 Postgres and 076 SQLite clear the opt-outs the old form made by saving with the box unticked (`sms_consent` rows with source `customer_form`); STOP replies (`twilio_stop`) are kept.
+
 ### Added
 
 - Both inventory screens can now edit a product's variants — size, colour, price
@@ -175,6 +183,10 @@ Everything else on that checklist passes and is covered by tests. Treat this as
 a first stable release of the parts a shop uses every day — the money path,
 inventory, returns, registers, reporting — with card payments and the install
 path still wanting a real-world run.
+
+### Changed
+
+- SMS is now opt-out for the app's informational texts (pickup ready, membership reminder, test): a number is texted unless it is recorded as opted out. The customer form box is now "Don't send this customer text messages" and is only saved when changed (API field `smsOptedOut` replaces `smsConsent`). Migrations 079 Postgres and 076 SQLite clear the opt-outs the old form made by saving with the box unticked (`sms_consent` rows with source `customer_form`); STOP replies (`twilio_stop`) are kept.
 
 ### Added
 

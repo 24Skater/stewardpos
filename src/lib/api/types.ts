@@ -566,7 +566,8 @@ export interface Customer {
   /** Default certificate offered when this customer's sale is rung tax exempt. */
   taxExemptCertificate?: string | null;
   tags?: string[];
-  smsConsent?: boolean;
+  /** True when texts are blocked for this phone (STOP reply or the do-not-text box). Absent on save means unchanged. */
+  smsOptedOut?: boolean;
   lastOrderAt?: number;
   lifetimeValue?: number;
   createdAt: number;

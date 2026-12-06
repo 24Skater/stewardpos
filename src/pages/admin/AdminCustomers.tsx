@@ -34,7 +34,7 @@ interface Customer {
   notes?: string;
   taxExemptCertificate?: string | null;
   tags: string[];
-  smsConsent?: boolean;
+  smsOptedOut?: boolean;
   lifetimeValue: number;
   lastOrderAt?: number;
   createdAt: number;
@@ -88,6 +88,7 @@ export default function AdminCustomers() {
   const [editingCustomer, setEditingCustomer] = useState<Partial<Customer> | null>(null);
   const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null);
   const [isNewCustomer, setIsNewCustomer] = useState(false);
+  const [initialOptedOut, setInitialOptedOut] = useState(false);
   
   // Order history
   const [customerOrders, setCustomerOrders] = useState<Order[]>([]);
@@ -178,12 +179,14 @@ export default function AdminCustomers() {
 
   const handleAddCustomer = () => {
     setEditingCustomer({ ...emptyCustomer });
+    setInitialOptedOut(false);
     setIsNewCustomer(true);
     setEditDialogOpen(true);
   };
 
   const handleEditCustomer = (customer: Customer) => {
     setEditingCustomer({ ...customer });
+    setInitialOptedOut(customer.smsOptedOut ?? false);
     setIsNewCustomer(false);
     setEditDialogOpen(true);
   };
@@ -217,7 +220,8 @@ export default function AdminCustomers() {
         country: editingCustomer.country || undefined,
         notes: editingCustomer.notes || undefined,
         taxExemptCertificate: editingCustomer.taxExemptCertificate || undefined,
-        smsConsent: editingCustomer.smsConsent ?? false,
+        // Sent only when the box changed, so saving an untouched form never writes consent.
+        ...((editingCustomer.smsOptedOut ?? false) !== initialOptedOut ? { smsOptedOut: editingCustomer.smsOptedOut ?? false } : {}),
       };
 
       if (isNewCustomer) {
@@ -504,11 +508,11 @@ export default function AdminCustomers() {
                       <input
                         id="sms-consent"
                         type="checkbox"
-                        checked={editingCustomer.smsConsent ?? false}
-                        onChange={(e) => setEditingCustomer({ ...editingCustomer, smsConsent: e.target.checked })}
+                        checked={editingCustomer.smsOptedOut ?? false}
+                        onChange={(e) => setEditingCustomer({ ...editingCustomer, smsOptedOut: e.target.checked })}
                       />
                       <Label htmlFor="sms-consent" className="font-normal">
-                        Customer agreed to receive text messages
+                        Don't send this customer text messages
                       </Label>
                     </div>
                   </div>

@@ -101,6 +101,13 @@ async function recordAttempt(to: string, template: string, result: SmsResult, vi
   }
 }
 
+const STOP_NOTICE = ' Reply STOP to opt out.';
+
+/** Every text says how to stop, unless the template already mentions STOP. */
+function withStopNotice(body: string): string {
+  return /stop/i.test(body) ? body : `${body}${STOP_NOTICE}`;
+}
+
 async function attempt(to: string, body: string, purpose?: MailPurpose): Promise<{ result: SmsResult; via?: 'platform' }> {
   const adapter = db.getAdapter();
   const settings = (await adapter.getSettings()) as (FeatureSettings & { timezone?: string }) | null;
@@ -108,8 +115,10 @@ async function attempt(to: string, body: string, purpose?: MailPurpose): Promise
   if (target.unavailable) return { result: { status: 'failed', detail: target.unavailable } };
   const port = createSmsAdapter({ provider: target.provider, credentials: target.credentials });
 
-  if ((await adapter.getSmsConsent(to)) !== 'opted_in') {
-    return { result: { status: 'suppressed', detail: 'No SMS consent for this number' } };
+  // Informational texts only (pickup ready, membership reminder, test): only an explicit opt-out blocks them.
+  // Any future marketing SMS must require 'opted_in' instead.
+  if ((await adapter.getSmsConsent(to)) === 'opted_out') {
+    return { result: { status: 'suppressed', detail: 'This number opted out of texts' } };
   }
   const quiet = settings?.providers?.smsQuietHours as QuietHours | undefined;
   if (inQuietHours(quiet, settings?.timezone || 'UTC')) {
@@ -119,7 +128,7 @@ async function attempt(to: string, body: string, purpose?: MailPurpose): Promise
     return { result: { status: 'failed', detail: capMessage('sms') } };
   }
 
-  const { messageId } = await port.send(to, body);
+  const { messageId } = await port.send(to, withStopNotice(body));
   return {
     result: { status: 'sent', detail: 'Accepted by the SMS provider', ...(messageId ? { messageId } : {}) },
     via: target.via,
@@ -128,7 +137,8 @@ async function attempt(to: string, body: string, purpose?: MailPurpose): Promise
 
 /**
  * Send a text, reporting honestly what happened. Never throws; every attempt is logged.
- * No opted-in consent row means nothing is sent: consent is checked here, not by callers.
+ * Opt-out model: a number with no consent row is texted; one recorded as opted out (STOP reply or the customer form)
+ * is suppressed. The check is here, not in callers.
  */
 export async function sendSms(to: string, body: string, template: string, purpose?: MailPurpose): Promise<SmsResult> {
   const phone = String(normalizePhone(to));

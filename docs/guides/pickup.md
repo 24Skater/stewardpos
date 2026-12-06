@@ -30,7 +30,7 @@ The server checks every move: a move not in the table is refused with 409, and s
 
 ## Customers are told when it is ready
 
-Moving an order to Ready sends the `pickup_ready` template (edit it under Admin, Templates) by email when the order has an email address, and by text when SMS is switched on, the order has a phone number and the customer has opted in. A failed message is logged and never blocks the move.
+Moving an order to Ready sends the `pickup_ready` template (edit it under Admin, Templates) by email when the order has an email address, and by text when SMS is switched on, the order has a phone number and the customer has not opted out. A failed message is logged and never blocks the move.
 
 ## Unpaid orders
 

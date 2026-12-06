@@ -192,7 +192,6 @@ describe('AdminCustomers create / edit', () => {
         phone: '555',
         address: '2 Cobol Rd',
         city: 'Arlington',
-        smsConsent: false,
         state: 'VA',
         zip: '22201',
         country: 'USA',
@@ -219,6 +218,26 @@ describe('AdminCustomers create / edit', () => {
       expect(api.customers.update).toHaveBeenCalledWith('c1', expect.objectContaining({ name: 'Ada King' }))
     );
     expect(lastToast()?.title).toBe('Customer updated successfully');
+  });
+
+  it('sends the do-not-text flag only when the box was changed', async () => {
+    renderPage();
+    await screen.findByText('Ada Lovelace');
+    const row = screen.getByText('Ada Lovelace').closest('tr') as HTMLElement;
+    const [, edit] = within(row).getAllByRole('button');
+    fireEvent.click(edit);
+
+    const box = (await screen.findByLabelText("Don't send this customer text messages")) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(api.customers.update).toHaveBeenCalledTimes(1));
+    expect(api.customers.update.mock.calls[0][1]).not.toHaveProperty('smsOptedOut');
+
+    fireEvent.click(within(screen.getByText('Ada Lovelace').closest('tr') as HTMLElement).getAllByRole('button')[1]);
+    fireEvent.click(await screen.findByLabelText("Don't send this customer text messages"));
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(() => expect(api.customers.update).toHaveBeenCalledTimes(2));
+    expect(api.customers.update.mock.calls[1][1]).toMatchObject({ smsOptedOut: true });
   });
 
   it('reports a failed save', async () => {

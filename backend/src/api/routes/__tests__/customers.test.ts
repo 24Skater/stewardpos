@@ -21,6 +21,7 @@ const permanentDeleteCustomer = vi.fn();
 const createAuditLog = vi.fn();
 const listSmsConsent = vi.fn();
 const setSmsConsent = vi.fn();
+const getSmsConsent = vi.fn();
 const listSubscriptions = vi.fn();
 const listBenefitUsage = vi.fn();
 const getMembershipCreditCents = vi.fn();
@@ -39,6 +40,7 @@ vi.mock('../../../services/database', () => ({
       createAuditLog,
       listSmsConsent,
       setSmsConsent,
+      getSmsConsent,
       listSubscriptions,
       listBenefitUsage,
       getMembershipCreditCents,
@@ -83,6 +85,7 @@ beforeEach(() => {
   createAuditLog.mockResolvedValue({});
   listSmsConsent.mockResolvedValue([]);
   setSmsConsent.mockResolvedValue(undefined);
+  getSmsConsent.mockResolvedValue(null);
   listSubscriptions.mockResolvedValue([]);
   listBenefitUsage.mockResolvedValue([]);
   getMembershipCreditCents.mockResolvedValue(0);
@@ -240,10 +243,10 @@ describe('POST /api/customers/:id/archive', () => {
   });
 });
 
-describe('SMS consent on the customer form', () => {
+describe('SMS opt-out on the customer form', () => {
   const WITH_PHONE = { ...BUYER, phone: '5551234567' };
 
-  it('marks only opted-in phones on the list', async () => {
+  it('marks only opted-out phones on the list', async () => {
     getAllCustomers.mockResolvedValue([WITH_PHONE, { ...BUYER, id: 'c2', phone: '5559999999' }]);
     listSmsConsent.mockResolvedValue([
       { phone: '5551234567', status: 'opted_in' },
@@ -251,23 +254,34 @@ describe('SMS consent on the customer form', () => {
     ]);
     const res = await request(app).get('/api/customers').set(auth());
     expect(res.status).toBe(200);
-    expect(res.body.data.map((c: { smsConsent: boolean }) => c.smsConsent)).toEqual([true, false]);
+    expect(res.body.data.map((c: { smsOptedOut: boolean }) => c.smsOptedOut)).toEqual([false, true]);
   });
 
-  it('records consent on create and opt-out on update', async () => {
+  it('records an opt-out when ticked, on create and update', async () => {
     createCustomer.mockResolvedValue(WITH_PHONE);
     updateCustomer.mockResolvedValue(WITH_PHONE);
-    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '555-123-4567', smsConsent: true });
-    await request(app).put('/api/customers/c1').set(auth()).send({ smsConsent: false });
+    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '555-123-4567', smsOptedOut: true });
+    await request(app).put('/api/customers/c1').set(auth()).send({ smsOptedOut: true });
     expect(setSmsConsent.mock.calls).toEqual([
-      ['5551234567', 'opted_in', 'customer_form'],
+      ['5551234567', 'opted_out', 'customer_form'],
       ['5551234567', 'opted_out', 'customer_form'],
     ]);
-    expect(createCustomer.mock.calls[0][0]).not.toHaveProperty('smsConsent');
+    expect(createCustomer.mock.calls[0][0]).not.toHaveProperty('smsOptedOut');
   });
 
-  it('records nothing without a phone or without the checkbox', async () => {
-    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', smsConsent: true });
+  it('unticking clears an existing opt-out but writes nothing for a number never opted out', async () => {
+    updateCustomer.mockResolvedValue(WITH_PHONE);
+    getSmsConsent.mockResolvedValueOnce('opted_out');
+    await request(app).put('/api/customers/c1').set(auth()).send({ smsOptedOut: false });
+    expect(setSmsConsent.mock.calls).toEqual([['5551234567', 'opted_in', 'customer_form']]);
+
+    setSmsConsent.mockClear();
+    await request(app).put('/api/customers/c1').set(auth()).send({ smsOptedOut: false });
+    expect(setSmsConsent).not.toHaveBeenCalled();
+  });
+
+  it('records nothing without a phone or when the field is absent', async () => {
+    await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', smsOptedOut: true });
     createCustomer.mockResolvedValue(WITH_PHONE);
     await request(app).post('/api/customers').set(auth()).send({ name: 'Ada', phone: '5551234567' });
     expect(setSmsConsent).not.toHaveBeenCalled();
