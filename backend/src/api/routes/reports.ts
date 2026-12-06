@@ -49,6 +49,8 @@ const idListParam = z.union([z.string(), z.array(z.string())]).optional();
 const rangeSchema = z.object({
   from: z.string().optional(),
   to: z.string().optional(),
+  // The server resolves "today" itself, so each location counts its own today.
+  period: z.literal('today').optional(),
   registerIds: idListParam,
   locationIds: idListParam,
   cashierUserIds: idListParam,

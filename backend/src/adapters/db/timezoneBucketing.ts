@@ -61,30 +61,51 @@ export function bucketOrdersByLocalHour(
     }));
 }
 
+/** Whether the runtime knows this IANA zone. */
+export function isKnownZone(timeZone: string | null | undefined): timeZone is string {
+  if (!timeZone) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Buckets orders into the calendar day they fell on in the store's IANA zone (`YYYY-MM-DD`).
+ * The zone a sale's day is counted in: its register's location zone, else the store zone, else UTC.
+ * A NULL or unknown location zone inherits the store's. This is the one place that rule lives.
+ */
+export function effectiveZone(locationZone: string | null | undefined, storeZone?: string | null): string {
+  if (isKnownZone(locationZone)) return locationZone;
+  return isKnownZone(storeZone) ? storeZone : 'UTC';
+}
+
+/**
+ * Buckets orders into the calendar day they fell on (`YYYY-MM-DD`), each in its own zone: the order's
+ * location zone when it has one, else the store's. Same-date days from different zones are added, so
+ * per-location results sum to the org-wide figure.
  *
  * Done here for the same reason as the hourly report: SQLite has no zone database, so both adapters
- * fetch raw `(createdAt, grossCents, netCents)` rows and share this one function, and a sale at
- * 22:00 in Los Angeles counts on its own local day in either database. A missing or unknown zone is UTC,
- * as `dateInZone` treats it, so reports and the books agree.
+ * fetch raw `(createdAt, grossCents, netCents, timezone)` rows and share this one function.
  */
 export function bucketOrdersByLocalDay(
-  orders: { createdAt: number; grossCents: number; netCents: number }[],
-  timezone?: string
+  orders: { createdAt: number; grossCents: number; netCents: number; timezone?: string | null }[],
+  storeZone?: string
 ): SalesByDay[] {
-  const formatter = (zone: string) =>
-    new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
-  let dayOf: Intl.DateTimeFormat;
-  try {
-    dayOf = formatter(timezone || 'UTC');
-  } catch {
-    dayOf = formatter('UTC');
-  }
+  const formatters = new Map<string, Intl.DateTimeFormat>();
+  const dayOf = (zone: string): Intl.DateTimeFormat => {
+    let f = formatters.get(zone);
+    if (!f) {
+      f = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+      formatters.set(zone, f);
+    }
+    return f;
+  };
 
   const byDay = new Map<string, { orderCount: number; grossCents: number; netCents: number }>();
   for (const order of orders) {
-    const day = dayOf.format(new Date(order.createdAt));
+    const day = dayOf(effectiveZone(order.timezone, storeZone)).format(new Date(order.createdAt));
     const bucket = byDay.get(day) ?? { orderCount: 0, grossCents: 0, netCents: 0 };
     bucket.orderCount += 1;
     bucket.grossCents += order.grossCents;

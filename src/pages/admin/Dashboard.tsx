@@ -62,7 +62,7 @@ export default function Dashboard() {
         lowStockResponse,
         registersResponse,
       ] = await Promise.all([
-        reportsApi.salesSummary(today),
+        reportsApi.salesSummary({ period: 'today' }),
         reportsApi.salesByDay(week),
         productsApi.list(),
         quotesApi.list(),

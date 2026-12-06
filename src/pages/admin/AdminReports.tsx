@@ -215,6 +215,7 @@ function AdminReportsBody() {
           <div>
             <h1 className="text-3xl font-bold text-foreground">Reports</h1>
             <p className="text-muted-foreground">{describeRange(range)}</p>
+            <p className="text-xs text-muted-foreground">If your locations are in different time zones, a sale near midnight can fall on a different day here than in the accounting journal, which uses the store time zone.</p>
           </div>
           <ReportRangePicker
             period={period}

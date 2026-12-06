@@ -399,3 +399,82 @@ describe('AdminRegisters — access and load states', () => {
     expect(await screen.findByText('MAIN-01')).toBeInTheDocument();
   });
 });
+
+describe('location time zone', () => {
+  const WITH_SALES = [
+    { ...LOCATIONS[0], timezone: null, hasSales: true },
+    { ...LOCATIONS[1], timezone: 'America/Chicago', hasSales: false },
+  ];
+
+  it('offers "Same as store" as the default choice when adding a location', async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Location' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add Location' });
+
+    expect(within(dialog).getByLabelText('Timezone')).toHaveValue('');
+    expect(within(dialog).getByRole('option', { name: /^Same as store \(/ })).toBeInTheDocument();
+  });
+
+  it('asks before changing the zone of a location with sales', async () => {
+    routes['GET /api/locations'] = () => ok(WITH_SALES);
+    routes['PATCH /api/locations/loc1'] = () => ok(WITH_SALES[0]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Main Location' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Location' });
+    fireEvent.change(within(dialog).getByLabelText('Timezone'), { target: { value: 'America/New_York' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Location' }));
+
+    const confirm = await screen.findByRole('alertdialog');
+    expect(within(confirm).getByText(/re-counts its past days in reports/)).toBeInTheDocument();
+    expect(writes()).toHaveLength(0);
+
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Change time zone' }));
+    await waitFor(() => toastTitled('Location updated'));
+    expect(writes()[0]).toMatchObject({ method: 'PATCH', url: '/api/locations/loc1', body: { timezone: 'America/New_York' } });
+  });
+
+  it('does not ask for a location without sales, and clears the zone with null', async () => {
+    routes['GET /api/locations'] = () => ok(WITH_SALES);
+    routes['PATCH /api/locations/loc2'] = () => ok(WITH_SALES[1]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Warehouse' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Location' });
+    fireEvent.change(within(dialog).getByLabelText('Timezone'), { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Location' }));
+
+    await waitFor(() => toastTitled('Location updated'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(writes()[0]).toMatchObject({ method: 'PATCH', url: '/api/locations/loc2', body: { timezone: null } });
+  });
+
+  it('saves other changes to a location with sales without asking when the zone is unchanged', async () => {
+    routes['GET /api/locations'] = () => ok(WITH_SALES);
+    routes['PATCH /api/locations/loc1'] = () => ok(WITH_SALES[0]);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Main Location' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Location' });
+    fireEvent.change(within(dialog).getByLabelText('City'), { target: { value: 'Peoria' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Location' }));
+
+    await waitFor(() => toastTitled('Location updated'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('reports a failed location update', async () => {
+    routes['GET /api/locations'] = () => ok(WITH_SALES);
+    routes['PATCH /api/locations/loc2'] = () => fail(400, 'Unknown time zone');
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Warehouse' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Edit Location' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Location' }));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'Failed to update location', description: 'Unknown time zone' }))
+    );
+  });
+});

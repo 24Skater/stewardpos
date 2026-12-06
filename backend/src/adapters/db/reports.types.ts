@@ -22,6 +22,12 @@
 export interface ReportRange {
   from: number;
   to: number;
+  /**
+   * Set when the range is whole calendar days and some location counts them in a zone other than the
+   * store's: that zone's own bounds for the same days. `from`/`to` are the store zone's. A sale counts
+   * in the bounds of its register's location zone; see `localDayRange.ts`.
+   */
+  zones?: { timezone: string; from: number; to: number }[];
 }
 
 /** Order totals over a range. `gross - discounts + tax` equals `net`. */

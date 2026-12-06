@@ -31,6 +31,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '@/hooks/use-toast';
 import { useSession } from '@/hooks/queries/useSession';
+import { useStoreTimezone } from '@/hooks/queries/useSettings';
+import { timeZoneOptions } from '@/lib/time-zones';
 import {
   useCreateLocation,
   useCreateRegister,
@@ -40,6 +42,7 @@ import {
   useLocations,
   useRegisters,
   useRetireRegister,
+  useUpdateLocation,
   useRevokeRegister,
   useUpdateRegister,
 } from '@/hooks/queries/useRegisters';
@@ -165,7 +168,7 @@ const emptyLocationForm: LocationFormState = {
   city: '',
   state: '',
   zip: '',
-  timezone: 'UTC',
+  timezone: '',
 };
 
 function addressLine(location: Location): string {
@@ -228,6 +231,8 @@ export default function AdminRegisters() {
   const registersQuery = useRegisters(statusFilter === 'all' ? undefined : { status: statusFilter });
 
   const createLocation = useCreateLocation();
+  const updateLocation = useUpdateLocation();
+  const storeTimeZone = useStoreTimezone();
   const createRegister = useCreateRegister();
   const updateRegister = useUpdateRegister();
   const retireRegister = useRetireRegister();
@@ -238,6 +243,9 @@ export default function AdminRegisters() {
 
   const [locationDialogOpen, setLocationDialogOpen] = useState(false);
   const [locationForm, setLocationForm] = useState<LocationFormState>(emptyLocationForm);
+  const [editingLocation, setEditingLocation] = useState<Location | null>(null);
+  // A zone change on a location with sales re-counts its past days in reports; ask first.
+  const [zoneChangeConfirm, setZoneChangeConfirm] = useState(false);
 
   const [registerDialogOpen, setRegisterDialogOpen] = useState(false);
   const [editingRegister, setEditingRegister] = useState<Register | null>(null);
@@ -305,27 +313,58 @@ export default function AdminRegisters() {
     setRegisterDialogOpen(true);
   };
 
-  const handleSaveLocation = async () => {
+  const closeLocationDialog = () => {
+    setLocationDialogOpen(false);
+    setLocationForm(emptyLocationForm);
+    setEditingLocation(null);
+    setZoneChangeConfirm(false);
+  };
+
+  const openEditLocation = (location: Location) => {
+    setEditingLocation(location);
+    setLocationForm({
+      name: location.name,
+      address: location.address ?? '',
+      city: location.city ?? '',
+      state: location.state ?? '',
+      zip: location.zip ?? '',
+      timezone: location.timezone ?? '',
+    });
+    setLocationDialogOpen(true);
+  };
+
+  const handleSaveLocation = async (confirmedZoneChange = false) => {
     if (!locationForm.name.trim()) {
       toast({ title: 'Name is required', variant: 'destructive' });
       return;
     }
 
+    const zoneChanged = editingLocation !== null && locationForm.timezone !== (editingLocation.timezone ?? '');
+    if (zoneChanged && editingLocation.hasSales && !confirmedZoneChange) {
+      setZoneChangeConfirm(true);
+      return;
+    }
+    setZoneChangeConfirm(false);
+
+    const details = {
+      name: locationForm.name.trim(),
+      address: locationForm.address.trim() || null,
+      city: locationForm.city.trim() || null,
+      state: locationForm.state.trim() || null,
+      zip: locationForm.zip.trim() || null,
+    };
+
     try {
-      await createLocation.mutateAsync({
-        name: locationForm.name.trim(),
-        address: locationForm.address.trim() || null,
-        city: locationForm.city.trim() || null,
-        state: locationForm.state.trim() || null,
-        zip: locationForm.zip.trim() || null,
-        timezone: locationForm.timezone.trim() || undefined,
-      });
-      toast({ title: 'Location created' });
-      setLocationDialogOpen(false);
-      setLocationForm(emptyLocationForm);
+      if (editingLocation) {
+        await updateLocation.mutateAsync({ id: editingLocation.id, body: { ...details, timezone: locationForm.timezone || null } });
+      } else {
+        await createLocation.mutateAsync({ ...details, timezone: locationForm.timezone.trim() || undefined });
+      }
+      toast({ title: editingLocation ? 'Location updated' : 'Location created' });
+      closeLocationDialog();
     } catch (error: unknown) {
       toast({
-        title: 'Failed to create location',
+        title: editingLocation ? 'Failed to update location' : 'Failed to create location',
         description: getErrorMessage(error),
         variant: 'destructive',
       });
@@ -609,6 +648,17 @@ export default function AdminRegisters() {
                         <Badge variant="outline">
                           {location.registerCount ?? 0} register{(location.registerCount ?? 0) === 1 ? '' : 's'}
                         </Badge>
+                        {canWrite && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`Edit ${location.name}`}
+                            onClick={() => openEditLocation(location)}
+                          >
+                            <Pencil className="w-4 h-4 mr-1" aria-hidden="true" />
+                            Edit
+                          </Button>
+                        )}
                         {canWrite && location.status === 'active' && (
                           <Button
                             size="sm"
@@ -778,14 +828,16 @@ export default function AdminRegisters() {
         <Dialog
           open={locationDialogOpen}
           onOpenChange={(open) => {
-            setLocationDialogOpen(open);
-            if (!open) setLocationForm(emptyLocationForm);
+            if (open) setLocationDialogOpen(true);
+            else closeLocationDialog();
           }}
         >
           <DialogContent className="max-w-lg">
             <DialogHeader>
-              <DialogTitle>Add Location</DialogTitle>
-              <DialogDescription>Create a new site to enroll registers at.</DialogDescription>
+              <DialogTitle>{editingLocation ? 'Edit Location' : 'Add Location'}</DialogTitle>
+              <DialogDescription>
+                {editingLocation ? 'Change this site.' : 'Create a new site to enroll registers at.'}
+              </DialogDescription>
             </DialogHeader>
             <div className="space-y-4">
               <div className="space-y-2">
@@ -833,24 +885,51 @@ export default function AdminRegisters() {
               </div>
               <div className="space-y-2">
                 <Label htmlFor="registers-location-timezone">Timezone</Label>
-                <Input
+                <select
                   id="registers-location-timezone"
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
                   value={locationForm.timezone}
                   onChange={(e) => setLocationForm({ ...locationForm, timezone: e.target.value })}
-                  placeholder="UTC"
-                />
+                >
+                  <option value="">Same as store ({storeTimeZone})</option>
+                  {timeZoneOptions(locationForm.timezone).map((zone) => (
+                    <option key={zone} value={zone}>{zone}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  Sales at this location count on its own calendar days in reports.
+                </p>
               </div>
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setLocationDialogOpen(false)}>
+              <Button variant="outline" onClick={closeLocationDialog}>
                 Cancel
               </Button>
-              <Button onClick={handleSaveLocation} disabled={createLocation.isPending}>
-                {createLocation.isPending ? 'Creating…' : 'Create Location'}
+              <Button onClick={() => handleSaveLocation()} disabled={createLocation.isPending || updateLocation.isPending}>
+                {editingLocation
+                  ? updateLocation.isPending ? 'Saving…' : 'Save Location'
+                  : createLocation.isPending ? 'Creating…' : 'Create Location'}
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <AlertDialog open={zoneChangeConfirm} onOpenChange={setZoneChangeConfirm}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Change this location&apos;s time zone?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {editingLocation?.name} has sales. Changing its time zone re-counts its past days in
+                reports, so a sale near midnight can move to another day. The accounting journal is not
+                changed.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep current zone</AlertDialogCancel>
+              <AlertDialogAction onClick={() => handleSaveLocation(true)}>Change time zone</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
         {/* Add/Edit Register Dialog */}
         <Dialog

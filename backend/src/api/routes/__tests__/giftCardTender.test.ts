@@ -44,6 +44,7 @@ vi.mock('../../../services/database', () => ({
       getUserByEmail,
       getProductById,
       getSettings,
+      listLocationTimezones: async () => [],
       listTaxClasses: async () => [],
       listTaxRates: async () => [],
       createOrder,

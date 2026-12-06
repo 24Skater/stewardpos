@@ -34,7 +34,7 @@ const listTenderTypes = vi.fn(async () => []);
 vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
-      getUserByEmail, getProductById, getSettings, createOrder, createAuditLog, getRegisterById, getRegisters, updateRegister,
+      listLocationTimezones: async () => [], getUserByEmail, getProductById, getSettings, createOrder, createAuditLog, getRegisterById, getRegisters, updateRegister,
       getOpenDrawerSession, getOpenShiftForRegister, getCampaign, listCampaigns, createCampaign, updateCampaign, deleteCampaign,
       setOrderCampaign, getCampaignTotals, getSalesTotals, getReturnsTotals, searchOrders, getJournalFacts, listAccountMappings, listTenderTypes,
       listTaxClasses: async () => [],

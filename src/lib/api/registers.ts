@@ -74,12 +74,14 @@ export interface Location {
   city: string | null;
   state: string | null;
   zip: string | null;
-  timezone: string;
+  timezone: string | null;
   status: LocationStatus;
   createdAt: number;
   updatedAt: number;
   /** Present on list reads only: how many non-retired registers this location has. */
   registerCount?: number;
+  /** Present on list reads only: whether any sale was rung at this location (changing its zone re-counts them). */
+  hasSales?: boolean;
 }
 
 export interface RegisterListQuery {
@@ -123,7 +125,7 @@ export interface CreateLocationRequest {
   city?: string | null;
   state?: string | null;
   zip?: string | null;
-  timezone?: string;
+  timezone?: string | null;
   status?: LocationStatus;
 }
 

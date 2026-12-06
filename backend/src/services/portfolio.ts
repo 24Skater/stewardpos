@@ -37,7 +37,7 @@ async function readFigures(): Promise<PortfolioFigures> {
   const adapter = db.getAdapter();
   const today = await storeToday();
   const [sales, aging, members] = await Promise.all([
-    getSalesSummary(await parseRange({ from: today, to: today })),
+    getSalesSummary(await parseRange({ period: 'today' })),
     adapter.getArAging(today),
     adapter.listSubscriptions({ status: 'active' }),
   ]);

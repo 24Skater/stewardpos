@@ -31,6 +31,7 @@ vi.mock('../../../services/database', () => ({
   default: {
     getAdapter: () => ({
       getSettings: async () => null,
+      listLocationTimezones: async () => [],
       getUserByEmail,
       getSalesTotals,
       getReturnsTotals,
