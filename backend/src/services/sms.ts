@@ -103,9 +103,12 @@ async function recordAttempt(to: string, template: string, result: SmsResult, vi
 
 const STOP_NOTICE = ' Reply STOP to opt out.';
 
-/** Every text says how to stop, unless the template already mentions STOP. */
+/**
+ * Every text says how to stop, unless it already tells the reader to reply or text STOP. A bare "stop"
+ * (a store called Bus Stop Cafe) is not an instruction, so it still gets the notice.
+ */
 export function withStopNotice(body: string): string {
-  return /stop/i.test(body) ? body : `${body}${STOP_NOTICE}`;
+  return /\b(reply|text|send)\s+stop\b/i.test(body) ? body : `${body}${STOP_NOTICE}`;
 }
 
 async function attempt(to: string, body: string, purpose?: MailPurpose): Promise<{ result: SmsResult; via?: 'platform' }> {
