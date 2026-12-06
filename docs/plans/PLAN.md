@@ -25,6 +25,7 @@ Foundations first, as hinted. Changes: T-08 (ReceiptDialog fakes "sent") goes fi
 16. Checkout for nonprofits (owner choice 2026-12-04): {T-68, T-69} -> T-70. T-68 and T-69 touch different parts of checkout and can run together; T-70 tags donations, so it follows T-69.
 16b. Owner follow-ups to phase 16 (2026-12-04, merged): {T-71, T-72} -> T-73.
 17. Store days and a clean audit (owner choice 2026-12-05): {T-74, T-75}. Different files, run together. T-76 (backend ESLint 10 and multer 2) follows T-75.
+18. Store-day leftovers and per-location days (owner choice 2026-12-05): {T-77, T-78}. T-77 is frontend exports only; T-78 merges after it if both touch the same export files.
 
 ## Tasks
 
@@ -102,6 +103,8 @@ Diff: S under 150 lines, M 150-400, L 400-600. Only two haiku tasks: nearly ever
 | T-74 | Reports and "today" by the store's time zone | sonnet | L | - | Y |
 | T-75 | Dependency audit green | sonnet | S | - | Y |
 | T-76 | Backend upgrades: ESLint 10 and multer 2 | sonnet | S | T-75 | Y |
+| T-77 | Store-day leftovers: generated dates and file names | sonnet | S | T-74 | N |
+| T-78 | Per-location days | sonnet | L | T-74 | Y |
 
 ## Multi-tenancy impact on v1.1
 
