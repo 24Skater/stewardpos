@@ -112,7 +112,6 @@ describe('POST /api/receipts/:id/resend', () => {
     getSettings.mockResolvedValue({ config: { donationReceiptNote: 'Thank you' } });
     await resend();
     expect(sendEmail.mock.calls[0][0].text).not.toContain('Thank you');
-    expect(getSettings).not.toHaveBeenCalled();
 
     getOrderById.mockResolvedValue({ ...ORDER, items: [{ kind: 'donation', quantity: 1, nameSnapshot: 'Gift', lineTotal: 5 }] });
     getSettings.mockResolvedValue({ config: {} });
@@ -288,5 +287,31 @@ describe('EMV fields on an emailed receipt', () => {
     const { text } = sendEmail.mock.calls[0][0];
     expect(text).not.toContain('AID');
     expect(text).not.toContain('App  ');
+  });
+});
+
+describe('receipt email parts', () => {
+  it('sends the designed HTML and the text part, with the store-zone time', async () => {
+    getSettings.mockResolvedValue({ storeName: 'Corner Cafe', timezone: 'America/New_York' });
+    getOrderById.mockResolvedValue({ ...ORDER, createdAt: Date.UTC(2026, 11, 5, 3, 30) });
+    await resend();
+    const sent = sendEmail.mock.calls[0][0];
+    expect(sent.html).toContain('Corner Cafe');
+    expect(sent.html).toContain('10:30 PM EST');
+    expect(sent.text).toContain('10:30 PM EST');
+    expect(sent.text).toContain('Total');
+  });
+
+  it('still renders a shop-customised template inside the shell', async () => {
+    getSettings.mockResolvedValue({ storeName: 'Corner Cafe' });
+    getMessageTemplates.mockResolvedValue([
+      { key: 'receipt', channel: 'email', subject: 'Thanks #{{orderId}}', body: 'Custom thanks\n{{receipt}}', enabled: true },
+    ]);
+    await resend();
+    const sent = sendEmail.mock.calls[0][0];
+    expect(sent.subject).toBe('Thanks #ORD-1234');
+    expect(sent.html).toContain('Custom thanks');
+    expect(sent.html).toContain('Corner Cafe');
+    expect(sent.text).toContain('Custom thanks');
   });
 });

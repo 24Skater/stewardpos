@@ -6,6 +6,7 @@ import { requirePermission } from '../middleware/authorize';
 import { ValidationError, NotFoundError, ServiceUnavailableError } from '../../utils/errors';
 import { sendEmail } from '../../services/email';
 import { renderTemplate } from '../../services/templates';
+import { renderReceiptHtml, formatReceiptDate } from '../../services/receiptHtml';
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { requireCampaign } from '../../services/campaigns';
@@ -27,20 +28,19 @@ router.use(authenticate);
 
 // Validation schemas
 /**
- * The plain-text receipt a customer receives.
- *
- * Text rather than HTML: a receipt is a list of lines and a total, it has to
- * survive every mail client, and an HTML one is a second thing to keep in step
- * with the printed version for no gain.
+ * The plain-text receipt a customer receives (the text part; the designed HTML
+ * part is `renderReceiptHtml`, which follows the same content rules). The date
+ * is in the store's time zone, not the server's.
  */
-function renderReceiptText(
+export function renderReceiptText(
   order: Record<string, unknown>,
   subject: string,
   includeItems: boolean,
-  donationNote: string | null = null
+  donationNote: string | null = null,
+  timeZone?: string
 ): string {
   const money = (value: unknown) => `$${Number(value ?? 0).toFixed(2)}`;
-  const lines = [subject, new Date(Number(order.createdAt)).toLocaleString(), ''];
+  const lines = [subject, formatReceiptDate(Number(order.createdAt), timeZone), ''];
   const allItems = (order.items as Array<Record<string, unknown>>) ?? [];
   // A donation sits on its own line below the items and above tax, not among them.
   const donation = allItems.find((item) => item.kind === 'donation');
@@ -308,10 +308,20 @@ router.post('/:id/resend', requirePermission('orders', 'write'), async (req: Aut
     };
 
     const orderRef = id.slice(0, 8).toUpperCase();
+    const settings = (await adapter.getSettings()) as Record<string, unknown> | null;
+    const timeZone = typeof settings?.timezone === 'string' ? settings.timezone : undefined;
+    const donationNote = await donationNoteOf(adapter, order);
+    const receiptText = renderReceiptText(order, `Receipt #${orderRef}`, data.includeItems, donationNote, timeZone);
+    const htmlOptions = { includeItems: data.includeItems, donationNote };
     const rendered = await renderTemplate('receipt', 'email', {
       orderId: orderRef,
-      receipt: renderReceiptText(order, `Receipt #${orderRef}`, data.includeItems, await donationNoteOf(adapter, order)),
+      receipt: receiptText,
+      receiptHtml: renderReceiptHtml(order, settings, htmlOptions),
     });
+    // A shop's own template keeps its wording, inside the same header and footer.
+    if (rendered.enabled && !rendered.designed) {
+      rendered.html = renderReceiptHtml(order, settings, { ...htmlOptions, customBodyHtml: rendered.html });
+    }
 
     // A switched-off template sends nothing, and the log says so.
     if (!rendered.enabled) {
