@@ -64,7 +64,7 @@ import {
   toDiscountRequests as discountRequestsOf,
   withGiftSales,
 } from "@/lib/register-math";
-import { LayoutGrid, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
+import { LayoutGrid, List, Package, Search, Barcode, Settings as SettingsIcon, ShieldCheck, Briefcase, Tag, X, Percent, DollarSign, Gift, CheckCircle2, UserCheck, Shield, GraduationCap, Heart, Cake, AlertTriangle, RotateCcw, Banknote, CreditCard, Loader2, Wallet, LogOut, UserRound, MonitorSmartphone } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import QuickReturnDialog from "@/components/QuickReturnDialog";
 import DonationDialog from "@/components/DonationDialog";
@@ -92,6 +92,7 @@ import { hasPermission } from '@/lib/auth';
 
 /** Stands in for a category name: shows the favorites grid instead of the catalog. */
 const QUICK_KEYS_TAB = "__quick_keys__";
+const COMPACT_TILES_KEY = "stewardpos.compactTiles";
 
 const CUSTOM_TENDER_PREFIX = 'custom:';
 
@@ -294,6 +295,14 @@ export default function POS() {
 
   const [cart, setCart] = useState<CartItem[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  // Per-terminal preference; localStorage can throw (private browsing), then it just doesn't persist.
+  const [compactTiles, setCompactTiles] = useState(() => {
+    try { return localStorage.getItem(COMPACT_TILES_KEY) === "1"; } catch { return false; }
+  });
+  const toggleCompactTiles = () => setCompactTiles((on) => {
+    try { localStorage.setItem(COMPACT_TILES_KEY, on ? "0" : "1"); } catch { /* not persisted */ }
+    return !on;
+  });
   const [barcodeInput, setBarcodeInput] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("All");
   // The product awaiting a keyed price in the amount pad.
@@ -1703,6 +1712,10 @@ export default function POS() {
               <Button variant="outline" size="icon" className="border-border" aria-label="Scan barcode">
                 <Barcode className="w-4 h-4" aria-hidden="true" />
               </Button>
+              <Button variant="outline" size="icon" className="border-border" onClick={toggleCompactTiles}
+                aria-label="Text-only tiles" aria-pressed={compactTiles} title={compactTiles ? "Show pictures" : "Text only (fit more items)"}>
+                {compactTiles ? <LayoutGrid className="w-4 h-4" aria-hidden="true" /> : <List className="w-4 h-4" aria-hidden="true" />}
+              </Button>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
               {openPriceActive && genericItem && (
@@ -1775,10 +1788,13 @@ export default function POS() {
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
+              <div className={compactTiles
+                ? "grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-2"
+                : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4"}>
                 {filteredProducts.map(product => (
                   <ProductCard
                     key={product.id}
+                    compact={compactTiles}
                     product={product}
                     onClick={() => handleProductClick(product)}
                   />
