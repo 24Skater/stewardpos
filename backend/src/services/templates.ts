@@ -7,6 +7,8 @@ interface TemplateDef {
   vars: readonly string[];
   subject: string;
   body: string;
+  /** Email HTML used while the shop has not customised the template; the text part still comes from `body`. */
+  htmlBody?: string;
   sample: Record<string, string>;
 }
 
@@ -15,6 +17,8 @@ export const TEMPLATE_KEYS: Record<string, TemplateDef> = {
     vars: ['receipt', 'orderId'],
     subject: 'Receipt #{{orderId}}',
     body: '{{receipt}}',
+    // `receiptHtml` is the designed receipt, built by the caller from the order and store settings.
+    htmlBody: '{{receiptHtml}}',
     sample: { receipt: '1 x Tea  $5.00\nTotal  $5.00', orderId: 'ORD-1234' },
   },
   gift_card: {
@@ -61,7 +65,12 @@ export interface RenderedTemplate {
   text: string;
   /** Email only. Variable values are escaped; the template text is the admin's own. */
   html?: string;
+  /** True when `html` is the built-in designed layout rather than a shop's own template text. */
+  designed?: boolean;
 }
+
+/** Variables holding HTML the app built itself; every other variable is escaped. */
+const RAW_VARS = new Set(['receiptHtml']);
 
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escapeHtml = (v: string): string => v.replace(/[&<>"']/g, (c) => ESCAPES[c]);
@@ -69,7 +78,7 @@ const escapeHtml = (v: string): string => v.replace(/[&<>"']/g, (c) => ESCAPES[c
 function substitute(template: string, vars: Record<string, string>, escape: boolean): string {
   return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, name: string) => {
     const value = Object.hasOwn(vars, name) ? vars[name] : '';
-    return escape ? escapeHtml(value) : value;
+    return escape && !RAW_VARS.has(name) ? escapeHtml(value) : value;
   });
 }
 
@@ -78,12 +87,16 @@ export function renderParts(
   channel: TemplateChannel,
   subject: string,
   body: string,
-  vars: Record<string, string>
+  vars: Record<string, string>,
+  htmlBody?: string
 ): Omit<RenderedTemplate, 'enabled'> {
+  const html = htmlBody === undefined
+    ? substitute(body, vars, true).replace(/\n/g, '<br>')
+    : substitute(htmlBody, vars, true);
   return {
     subject: substitute(subject, vars, false),
     text: substitute(body, vars, false),
-    ...(channel === 'email' ? { html: substitute(body, vars, true).replace(/\n/g, '<br>') } : {}),
+    ...(channel === 'email' ? { html, designed: htmlBody !== undefined } : {}),
   };
 }
 
@@ -108,5 +121,7 @@ export async function renderTemplate(
   vars: Record<string, string>
 ): Promise<RenderedTemplate> {
   const t = await getTemplate(key, channel);
-  return { enabled: t.enabled, ...renderParts(channel, t.subject, t.body, vars) };
+  const def = TEMPLATE_KEYS[key];
+  const designed = channel === 'email' && def.htmlBody !== undefined && t.body === def.body;
+  return { enabled: t.enabled, ...renderParts(channel, t.subject, t.body, vars, designed ? def.htmlBody : undefined) };
 }
