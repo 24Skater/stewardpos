@@ -104,7 +104,7 @@ describe('locations', () => {
     expect(await h.adapter.getLocationById(activeLocId)).toMatchObject({
       id: activeLocId,
       slug: `${mark}-z-open`,
-      timezone: 'UTC',
+      timezone: null, // no zone given: inherits the store zone (T-78)
     });
     expect(await h.adapter.getLocationById(NIL)).toBeNull();
   });
