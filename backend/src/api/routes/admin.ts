@@ -1115,7 +1115,7 @@ router.post('/templates/:key/:channel/preview', requirePermission('settings', 'r
 
 const smsTestSchema = z.object({ to: phoneSchema });
 
-/** POST /api/admin/sms/test - the number must have opted in; the result is the real outcome. */
+/** POST /api/admin/sms/test - the number must not have opted out; the result is the real outcome. */
 router.post('/sms/test', requirePermission('settings', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const { to } = smsTestSchema.parse(req.body);

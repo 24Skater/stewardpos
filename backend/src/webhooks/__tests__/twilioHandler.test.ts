@@ -76,6 +76,11 @@ describe('twilio inbound', () => {
     expect(setSmsConsent).toHaveBeenCalledWith('5551234567', 'opted_out', 'twilio_stop');
   });
 
+  it('NO opts the number out', async () => {
+    await run('%20no%20');
+    expect(setSmsConsent).toHaveBeenCalledWith('5551234567', 'opted_out', 'twilio_stop');
+  });
+
   it('START opts the number back in', async () => {
     await run('start');
     expect(setSmsConsent).toHaveBeenCalledWith('5551234567', 'opted_in', 'twilio_start');

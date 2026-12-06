@@ -79,14 +79,20 @@ see the hosted section above. Platform SMS needs `PLATFORM_TWILIO_ACCOUNT_SID`, 
 Choose the provider under **Admin > Settings > SMS**: Off, Twilio, or an HTTP gateway (any service
 that accepts `{"to", "body"}` as JSON with a bearer token). Credentials are stored encrypted, like email.
 
-- **Consent first.** A text is sent only to a number marked opted in. Tick "Customer agreed to receive
-  text messages" on the customer form. Anything else is recorded as `suppressed` in Admin > Messages.
+- **Opt-out, not opt-in.** The texts the app sends (pickup ready, membership reminders, the test) are informational,
+  so they go to any number that has not opted out. A number is suppressed only when it is recorded as opted out,
+  by a STOP reply or by ticking "Don't send this customer text messages" on the customer form; suppressed texts
+  show as `suppressed` in Admin > Messages. Unticking the box on a customer who was opted out records an opt-in
+  again. Saving the form without touching the box changes nothing. If marketing texts are ever added they will
+  need explicit opt-in. A phone typed at checkout is texted for that sale only; it creates no consent record and no customer.
+- **Every text says how to stop.** The app appends " Reply STOP to opt out." to each text unless the body already
+  contains "STOP".
 - **STOP and START.** Point your Twilio number's incoming-message webhook at
-  `https://<your-host>/api/webhooks/twilio` (or the per-store URL shown in Admin > Webhooks). STOP, UNSUBSCRIBE and similar replies opt the number out;
+  `https://<your-host>/api/webhooks/twilio` (or the per-store URL shown in Admin > Webhooks). STOP, UNSUBSCRIBE, NO and similar replies opt the number out;
   START opts it back in. Requests are checked against `X-Twilio-Signature` using the auth token.
 - **Quiet hours.** Set a start and end time; texts inside the window (in the store time zone, and it may
   cross midnight) are `suppressed`, not delayed.
 - **Off** means unavailable: attempts are logged as `failed` with "SMS is off".
-- **Test send** goes through the same rules, so the number must already have opted in.
+- **Test send** goes through the same rules, so it works for any number that has not opted out.
 
 Consent rules vary by state and country; check yours.

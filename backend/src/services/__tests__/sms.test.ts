@@ -3,10 +3,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const getSettings = vi.fn();
 const getSmsConsent = vi.fn();
 const createMessageLog = vi.fn();
+const setSmsConsent = vi.fn();
+const createCustomer = vi.fn();
 const send = vi.fn();
 
 vi.mock('../database', () => ({
-  default: { getAdapter: () => ({ getSettings, getSmsConsent, createMessageLog }) },
+  default: { getAdapter: () => ({ getSettings, getSmsConsent, createMessageLog, setSmsConsent, createCustomer }) },
 }));
 vi.mock('../../sms/SmsAdapterFactory', async () => {
   const actual = await vi.importActual<typeof import('../../sms/SmsAdapterFactory')>('../../sms/SmsAdapterFactory');
@@ -50,24 +52,57 @@ describe('sendSms', () => {
     expect((await sendSms('5551234567', 'Hi', 'test')).status).toBe('sent');
   });
 
-  it('does not send without consent and logs it suppressed', async () => {
+  it('sends to a number with no consent row (opt-out model)', async () => {
     getSettings.mockResolvedValue(on());
     getSmsConsent.mockResolvedValue(null);
 
     const result = await sendSms('(555) 123-4567', 'hi', 'test');
 
-    expect(result.status).toBe('suppressed');
+    expect(result.status).toBe('sent');
+    expect(send).toHaveBeenCalledWith('5551234567', 'hi Reply STOP to opt out.');
+  });
+
+  it('texts a checkout number once without recording consent or creating a customer', async () => {
+    getSettings.mockResolvedValue(on());
+    getSmsConsent.mockResolvedValue(null);
+
+    const result = await sendSms('555-123-4567', 'Your order is ready', 'pickup_ready');
+
+    expect(result.status).toBe('sent');
+    expect(setSmsConsent).not.toHaveBeenCalled();
+    expect(createCustomer).not.toHaveBeenCalled();
+  });
+
+  it('adds the STOP notice unless the body already mentions STOP', async () => {
+    getSettings.mockResolvedValue(on());
+    getSmsConsent.mockResolvedValue(null);
+
+    await sendSms('5551234567', 'Ready for pickup.', 'pickup_ready');
+    await sendSms('5551234567', 'Ready. Text stop to end.', 'pickup_ready');
+
+    expect(send.mock.calls).toEqual([
+      ['5551234567', 'Ready for pickup. Reply STOP to opt out.'],
+      ['5551234567', 'Ready. Text stop to end.'],
+    ]);
+  });
+
+  it('sends to an opted-in number', async () => {
+    getSettings.mockResolvedValue(on());
+    getSmsConsent.mockResolvedValue('opted_in');
+    expect((await sendSms('5551234567', 'hi', 'test')).status).toBe('sent');
+  });
+
+  it('does not send to an opted-out number and logs it suppressed', async () => {
+    getSettings.mockResolvedValue(on());
+    getSmsConsent.mockResolvedValue('opted_out');
+
+    const result = await sendSms('5551234567', 'hi', 'test');
+
+    expect(result).toEqual({ status: 'suppressed', detail: 'This number opted out of texts' });
     expect(send).not.toHaveBeenCalled();
     expect(createMessageLog).toHaveBeenCalledWith(
       expect.objectContaining({ channel: 'sms', recipient: '5551234567', status: 'suppressed' })
     );
-  });
-
-  it('does not send to an opted-out number', async () => {
-    getSettings.mockResolvedValue(on());
-    getSmsConsent.mockResolvedValue('opted_out');
-    expect((await sendSms('5551234567', 'hi', 'test')).status).toBe('suppressed');
-    expect(send).not.toHaveBeenCalled();
   });
 
   it('suppresses inside quiet hours', async () => {

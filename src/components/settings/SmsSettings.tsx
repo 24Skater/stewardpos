@@ -98,8 +98,8 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
           SMS
         </CardTitle>
         <CardDescription>
-          Texts go only to customers who agreed to receive them, and never during quiet hours. Consent rules
-          vary by state and country; check yours. Save before testing.
+          Texts (pickup ready, membership reminders) go to any customer who has not opted out, and never during quiet hours.
+          Consent rules vary by state and country; check yours. Save before testing.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -158,7 +158,7 @@ export default function SmsSettings({ settings, onChange }: SmsSettingsProps) {
 
         <div className="flex items-end gap-2">
           <div className="space-y-2">
-            <Label htmlFor="sms-test-to">Send a test to (must have opted in)</Label>
+            <Label htmlFor="sms-test-to">Send a test to (must not have opted out)</Label>
             <Input id="sms-test-to" type="tel" className="w-72" value={testTo} onChange={(e) => setTestTo(e.target.value)} />
           </div>
           <Button type="button" variant="outline" onClick={() => void sendTest()} disabled={testing || !testTo}>

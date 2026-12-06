@@ -7,7 +7,7 @@ import logger from '../utils/logger';
 import { normalizePhone } from '../utils/phone';
 import type { InboundEvent, InboundHandler, InboundSettings } from './registry';
 
-const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT']);
+const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT', 'NO']);
 const START_WORDS = new Set(['START', 'YES', 'UNSTOP']);
 
 function authToken(settings: InboundSettings): string | null {

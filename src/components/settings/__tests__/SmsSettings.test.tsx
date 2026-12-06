@@ -79,7 +79,7 @@ describe('SmsSettings', () => {
     const button = screen.getByRole('button', { name: 'Test send' });
     expect(button).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText('Send a test to (must have opted in)'), { target: { value: '5551234567' } });
+    fireEvent.change(screen.getByLabelText('Send a test to (must not have opted out)'), { target: { value: '5551234567' } });
     fireEvent.click(button);
 
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Test text sent' })));
@@ -89,7 +89,7 @@ describe('SmsSettings', () => {
   it('reports a refused or failed test as an error', async () => {
     smsTest.mockResolvedValueOnce({ status: 'failed', detail: 'No consent' }).mockRejectedValueOnce(new Error('offline'));
     render(<SmsSettings settings={withSms('twilio')} onChange={vi.fn()} />);
-    fireEvent.change(screen.getByLabelText('Send a test to (must have opted in)'), { target: { value: '5551234567' } });
+    fireEvent.change(screen.getByLabelText('Send a test to (must not have opted out)'), { target: { value: '5551234567' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Test send' }));
     await waitFor(() =>
