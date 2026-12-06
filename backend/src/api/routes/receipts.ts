@@ -10,6 +10,9 @@ import { renderReceiptHtml, formatReceiptDate } from '../../services/receiptHtml
 import db from '../../services/database';
 import logger from '../../utils/logger';
 import { requireCampaign } from '../../services/campaigns';
+import { sendSms } from '../../services/sms';
+import { phoneSchema } from '../../utils/phone';
+import { buildReceiptSms, hasLargeDonation, DONATION_EMAIL_ONLY_MESSAGE } from '../../services/receiptSms';
 
 const router = Router();
 
@@ -23,6 +26,7 @@ router.use(authenticate);
  * GET    /api/receipts/:id          - Get receipt by order ID
  * GET    /api/receipts/search       - Search receipts
  * POST   /api/receipts/:id/resend   - Resend receipt email
+ * POST   /api/receipts/:id/text     - Text a short receipt
  * GET    /api/receipts/:id/history  - Get resend history
  */
 
@@ -391,6 +395,35 @@ router.post('/:id/resend', requirePermission('orders', 'write'), async (req: Aut
         receiptContent,
       },
     });
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      next(new ValidationError(error.issues[0].message));
+    } else {
+      next(error);
+    }
+  }
+});
+
+const textReceiptSchema = z.object({ phone: phoneSchema });
+
+/**
+ * POST /api/receipts/:id/text
+ * Text a short receipt to a phone typed at the register. The number is one-time: no consent row and
+ * no customer record are written. Same permission and rate limit as /resend.
+ */
+router.post('/:id/text', requirePermission('orders', 'write'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { phone } = textReceiptSchema.parse(req.body);
+    const adapter = db.getAdapter();
+    const order = await adapter.getOrderById(req.params.id);
+    if (!order) throw new NotFoundError('Receipt not found');
+    if (hasLargeDonation(order)) throw new ValidationError(DONATION_EMAIL_ONLY_MESSAGE);
+
+    const settings = (await adapter.getSettings()) as Record<string, unknown> | null;
+    const timeZone = typeof settings?.timezone === 'string' ? settings.timezone : undefined;
+    const body = await buildReceiptSms(order, settings, timeZone);
+    const { status, detail } = await sendSms(phone, body, 'receipt');
+    res.json({ success: true, data: { status, detail } });
   } catch (error) {
     if (error instanceof z.ZodError) {
       next(new ValidationError(error.issues[0].message));

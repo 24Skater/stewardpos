@@ -61,7 +61,7 @@ sends nothing and is recorded in the delivery log as `suppressed`. Variables are
 
 | Key | Variables |
 |-----|-----------|
-| `receipt` | `receipt`, `orderId` |
+| `receipt` | `receipt`, `orderId` (email); `storeName`, `receiptNumber`, `dateTime`, `itemCount`, `total`, `payment` (sms) |
 | `gift_card` | `code`, `amount`, `recipientName` |
 | `invoice` | `number`, `customerName`, `total`, `dueDate` |
 | `quote` | `number`, `customerName`, `total`, `validUntil` |
@@ -100,5 +100,15 @@ that accepts `{"to", "body"}` as JSON with a bearer token). Credentials are stor
   cross midnight) are `suppressed`, not delayed.
 - **Off** means unavailable: attempts are logged as `failed` with "SMS is off".
 - **Test send** goes through the same rules, so it works for any number that has not opted out.
+
+### Text receipts
+
+After a sale, the receipt screen has a **Text receipt** box when SMS is set up (a provider other than Off). It is prefilled with the customer's phone when the sale has one.
+
+- **What is sent.** Only: the store name (first 30 characters), the sale date and time in the store time zone, the receipt number, the item count (a donation line is not counted), the total and the payment type. Never item names, the customer name, card digits, references or the donation note. Example: `Iglesia Cristo Viene Pronto receipt #4B635206, Dec 5 10:30 PM: 15 items, total $28.67, paid Zelle. Thank you!`
+- **Editable.** The sms version of the `receipt` template (Admin > Templates) uses `storeName`, `receiptNumber`, `dateTime`, `itemCount`, `total` and `payment`.
+- **Always one segment.** The text is converted to the GSM-7 alphabet (curly quotes and dashes become plain ones, accents GSM lacks lose the accent, emoji are dropped) and, with " Reply STOP to opt out.", is kept to 160 characters (`{ } [ ] ~ \ | ^` and the euro sign count as two). If it is too long the store name is shortened first, then "Thank you!" is dropped.
+- **Donations of $250 or more** cannot be texted: the screen says "Send this receipt by email: donations of $250 or more need a full acknowledgment".
+- **One-time numbers.** A number typed here is used for that text only: no consent record and no customer are created. Opted-out numbers and quiet hours still apply and are reported on screen. Twilio refusals read as `Twilio: <message> (error <code>)`.
 
 Consent rules vary by state and country; check yours.

@@ -79,10 +79,12 @@ describe('sendSms', () => {
 
     await sendSms('5551234567', 'Ready for pickup.', 'pickup_ready');
     await sendSms('5551234567', 'Ready. Text stop to end.', 'pickup_ready');
+    await sendSms('5551234567', 'Bus Stop Cafe: your order is ready.', 'pickup_ready');
 
     expect(send.mock.calls).toEqual([
       ['5551234567', 'Ready for pickup. Reply STOP to opt out.'],
       ['5551234567', 'Ready. Text stop to end.'],
+      ['5551234567', 'Bus Stop Cafe: your order is ready. Reply STOP to opt out.'],
     ]);
   });
 
