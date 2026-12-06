@@ -103,7 +103,8 @@ describe('renderReceiptHtml', () => {
     expect(count('tr')).toBeGreaterThanOrEqual(12);
   });
 
-  it('writes the sample for the owner to open in a browser', () => {
+  // Regenerate docs/guides/receipt-email-sample.html with WRITE_RECEIPT_SAMPLE=1; normal runs leave the repo untouched.
+  it.runIf(process.env.WRITE_RECEIPT_SAMPLE === '1')('writes the sample for the owner to open in a browser', () => {
     writeFileSync(resolve(__dirname, '../../../../docs/guides/receipt-email-sample.html'), html);
   });
 });
