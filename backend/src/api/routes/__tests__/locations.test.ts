@@ -190,6 +190,26 @@ describe('PATCH /api/locations/:id', () => {
     expect(updateLocation).toHaveBeenCalledWith('loc-1', { address: null });
   });
 
+  it('sets a time zone, and clears it with null or a blank so the location follows the store', async () => {
+    await request(app).patch('/api/locations/loc-1').set(auth()).send({ timezone: 'America/New_York' });
+    expect(updateLocation).toHaveBeenLastCalledWith('loc-1', { timezone: 'America/New_York' });
+
+    await request(app).patch('/api/locations/loc-1').set(auth()).send({ timezone: null });
+    expect(updateLocation).toHaveBeenLastCalledWith('loc-1', { timezone: null });
+
+    await request(app).patch('/api/locations/loc-1').set(auth()).send({ timezone: '' });
+    expect(updateLocation).toHaveBeenLastCalledWith('loc-1', { timezone: null });
+  });
+
+  it('400s on an unknown time zone, on update and on create', async () => {
+    const patched = await request(app).patch('/api/locations/loc-1').set(auth()).send({ timezone: 'Not/AZone' });
+    const created = await request(app).post('/api/locations').set(auth()).send({ name: 'Main', timezone: 'Not/AZone' });
+
+    expect([patched.status, created.status]).toEqual([400, 400]);
+    expect(updateLocation).not.toHaveBeenCalled();
+    expect(createLocation).not.toHaveBeenCalled();
+  });
+
   it('404s when it does not exist', async () => {
     getLocationById.mockResolvedValue(null);
 

@@ -153,6 +153,7 @@ export default function AdminAccounting() {
         <div>
           <h1 className="text-2xl font-bold">Accounting</h1>
           <p className="text-muted-foreground">Map each source of money to an account, then download the daily general journal.</p>
+          <p className="text-xs text-muted-foreground">The journal counts days in the store time zone. If your locations are in different time zones, a sale near midnight can fall on a different day in Reports.</p>
         </div>
 
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
