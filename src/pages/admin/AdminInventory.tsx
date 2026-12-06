@@ -21,6 +21,7 @@ import { Search, Plus, Edit, Trash2, Upload, RefreshCw, ImagePlus, X } from 'luc
 import AdminLayout from '@/components/AdminLayout';
 import { getCurrentSession, hasPermission, type AuthSession } from '@/lib/auth';
 import { exportInventoryToCSV } from '@/lib/export-utils';
+import { useStoreTimezone } from '@/hooks/queries';
 import ImportInventoryDialog from '@/components/ImportInventoryDialog';
 import ProductModifierSettings from '@/components/admin/ProductModifierSettings';
 import { useToast } from '@/hooks/use-toast';
@@ -48,6 +49,7 @@ function openPriceFields(product: Pick<Product, 'openPrice' | 'openPriceMinCents
 }
 
 export default function AdminInventory() {
+  const timeZone = useStoreTimezone();
   const [products, setProducts] = useState<Product[]>([]);
   /** Products the server considers low, by its threshold rather than this screen's. */
   const [lowStockProductIds, setLowStockProductIds] = useState<Set<string>>(new Set());
@@ -135,7 +137,7 @@ export default function AdminInventory() {
   const canDelete = hasPermission(session, 'inventory', 'delete');
 
   const handleExport = () => {
-    exportInventoryToCSV(products);
+    exportInventoryToCSV(products, timeZone);
   };
 
   const handleReset = async () => {

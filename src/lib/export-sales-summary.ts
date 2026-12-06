@@ -8,7 +8,7 @@
  * not. Here there is one set of figures and several renderings of it.
  */
 import type { ExportRow, Settings, AutoTableDoc } from './export-core';
-import { cellNum, cellStr, createPDFHeader, exportToCSV, exportToExcel, loadPdfKit } from './export-core';
+import { cellNum, cellStr, createPDFHeader, exportToCSV, exportToExcel, generatedStamp, loadPdfKit } from './export-core';
 import { toDateInput } from './report-range';
 
 /**
@@ -174,7 +174,7 @@ export async function exportSalesSummaryToPDF(data: SalesSummaryExport, settings
     'Sales Summary',
     // The period, not the print date: what makes this document reconcilable is
     // knowing which days it covers.
-    `${describeExportRange(data.summary, data.timeZone)}  ·  generated ${toDateInput(Date.now(), data.timeZone)}`,
+    `${describeExportRange(data.summary, data.timeZone)}  ·  ${generatedStamp(data.timeZone)}`,
     settings
   );
 

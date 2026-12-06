@@ -336,6 +336,7 @@ export default function AdminExports() {
               storeName: settings?.storeName,
               storeEmail: settings?.storeEmail,
               storePhone: settings?.storePhone,
+              timeZone,
             });
           } else if (format === 'excel') {
             await wrote(exportSalesSummaryToExcel(payload));
@@ -395,7 +396,7 @@ export default function AdminExports() {
         case 'sales-mom': {
           const data = generateSalesMoMReport(filteredOrders, timeZone);
           if (format === 'pdf') {
-            await exportSalesMoMToPDF(data);
+            await exportSalesMoMToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Month over Month', data }], 'sales-mom.xlsx'));
           } else {
@@ -407,7 +408,7 @@ export default function AdminExports() {
         case 'sales-wow': {
           const data = generateSalesWoWReport(filteredOrders, timeZone);
           if (format === 'pdf') {
-            await exportSalesWoWToPDF(data);
+            await exportSalesWoWToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Week over Week', data }], 'sales-wow.xlsx'));
           } else {
@@ -419,7 +420,7 @@ export default function AdminExports() {
         case 'sales-customer': {
           const data = generateSalesByCustomerReport(filteredOrders, customers);
           if (format === 'pdf') {
-            await exportSalesByCustomerToPDF(data);
+            await exportSalesByCustomerToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Sales by Customer', data }], 'sales-by-customer.xlsx'));
           } else {
@@ -431,7 +432,7 @@ export default function AdminExports() {
         case 'sales-item': {
           const data = generateSalesByItemReport(filteredOrders);
           if (format === 'pdf') {
-            await exportSalesByItemToPDF(data);
+            await exportSalesByItemToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Sales by Item', data }], 'sales-by-item.xlsx'));
           } else {
@@ -443,7 +444,7 @@ export default function AdminExports() {
         case 'trending': {
           const { productTrends, serviceTrends } = generateTrendingReport(filteredOrders, filteredQuotes, 30, timeZone);
           if (format === 'pdf') {
-            await exportTrendingToPDF(productTrends, serviceTrends);
+            await exportTrendingToPDF(productTrends, serviceTrends, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([
               { name: 'Product Trends', data: productTrends },
@@ -459,7 +460,7 @@ export default function AdminExports() {
         case 'customer-list': {
           const data = generateCustomerListReport(customers, timeZone);
           if (format === 'pdf') {
-            await exportCustomerListToPDF(data);
+            await exportCustomerListToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Customers', data }], 'customers.xlsx'));
           } else {
@@ -516,7 +517,7 @@ export default function AdminExports() {
         case 'services-type': {
           const data = generateServicesByTypeReport(services);
           if (format === 'pdf') {
-            await exportServicesToPDF(data);
+            await exportServicesToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Services', data }], 'services.xlsx'));
           } else {
@@ -552,7 +553,7 @@ export default function AdminExports() {
             );
             await wrote(exportToExcel([{ name: 'Inventory', data }], 'inventory.xlsx'));
           } else {
-            await wrote(exportInventoryToCSV(products));
+            await wrote(exportInventoryToCSV(products, timeZone));
           }
           break;
         }
@@ -561,7 +562,7 @@ export default function AdminExports() {
           const filteredReturns = filterByDateRange(returns);
           const data = generateReturnsReport(filteredReturns, timeZone);
           if (format === 'pdf') {
-            await exportReturnsToPDF(filteredReturns);
+            await exportReturnsToPDF(filteredReturns, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Returns', data }], 'returns.xlsx'));
           } else {
@@ -574,7 +575,7 @@ export default function AdminExports() {
           const filteredReturns = filterByDateRange(returns);
           const data = generateReturnsByCustomerReport(filteredReturns, customers);
           if (format === 'pdf') {
-            await exportReturnsByCustomerToPDF(data);
+            await exportReturnsByCustomerToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Returns by Customer', data }], 'returns-by-customer.xlsx'));
           } else {
@@ -598,7 +599,7 @@ export default function AdminExports() {
           const filteredReturns = filterByDateRange(returns);
           const data = generateReturnsByReasonReport(filteredReturns);
           if (format === 'pdf') {
-            await exportReturnsByReasonToPDF(data);
+            await exportReturnsByReasonToPDF(data, { timeZone });
           } else if (format === 'excel') {
             await wrote(exportToExcel([{ name: 'Returns by Reason', data }], 'returns-by-reason.xlsx'));
           } else {

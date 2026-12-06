@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest';
 
 /**
  * The PDF and spreadsheet exporters, actually executed.
@@ -82,6 +82,7 @@ const {
   exportToExcel,
   exportTrendingToPDF,
 } = await import('../export-utils');
+const { generatedStamp } = await import('../export-core');
 
 type ExportRow = import('../export-utils').ExportRow;
 type Order = import('../export-utils').Order;
@@ -309,5 +310,35 @@ describe('exportToExcel', () => {
 
     expect(workbookBlobs).toHaveLength(1);
     expect(await isXlsx(workbookBlobs[0])).toBe(true);
+  });
+});
+
+describe('store-day file names and Generated line', () => {
+  // 23:30 in Los Angeles (UTC-8 in December) is 07:30 UTC the next day.
+  const LA_EVENING = Date.UTC(2026, 11, 6, 7, 30);
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: LA_EVENING }));
+  afterEach(() => vi.useRealTimers());
+
+  it('names an orders PDF for the store day, not the UTC day', async () => {
+    await exportOrdersToPDF([ORDER], [ORDER_ITEM], { ...SETTINGS, timeZone: 'America/Los_Angeles' }, { start: 0, end: 1 });
+    expect(saved[0].name).toBe('orders-report-2026-12-05.pdf');
+  });
+
+  it('names a customer-list PDF for the store day', async () => {
+    await exportCustomerListToPDF([], { timeZone: 'America/Los_Angeles' });
+    expect(saved[0].name).toBe('customers-2026-12-05.pdf');
+  });
+
+  it('falls back to UTC for a blank or unknown zone', async () => {
+    await exportCustomerListToPDF([], { timeZone: 'Not/AZone' });
+    await exportCustomerListToPDF([]);
+    expect(saved.map((f) => f.name)).toEqual(['customers-2026-12-06.pdf', 'customers-2026-12-06.pdf']);
+  });
+
+  it('prints the store-zone date, time and zone name on the Generated line', () => {
+    expect(generatedStamp('America/Los_Angeles')).toBe('Generated: 2026-12-05 23:30 America/Los_Angeles');
+    expect(generatedStamp('Not/AZone')).toBe('Generated: 2026-12-06 07:30 UTC');
+    expect(generatedStamp()).toBe('Generated: 2026-12-06 07:30 UTC');
   });
 });

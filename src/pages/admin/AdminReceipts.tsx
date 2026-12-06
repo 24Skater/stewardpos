@@ -356,7 +356,7 @@ export default function AdminReceipts() {
         exportOrdersToPDF(
           receipts,
           receiptItems,
-          { storeName: settings.storeName || 'Steward · Register', storePhone: '' },
+          { storeName: settings.storeName || 'Steward · Register', storePhone: '', timeZone },
           { start: Math.min(...timestamps), end: Math.max(...timestamps) }
         );
       }

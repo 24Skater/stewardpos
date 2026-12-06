@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { pdfDocs, FAKE_TABLE_HEIGHT } from '@/test/fake-pdf-kit';
+import { toDateInput } from '@/lib/report-range';
 
 /**
  * The report builders and what their PDFs say.
@@ -402,7 +403,7 @@ describe('exportInventoryToCSV', () => {
 });
 
 describe('PDF content', () => {
-  const today = new Date().toISOString().split('T')[0];
+  const today = toDateInput(Date.now());
 
   it('orders report states the store, range, totals and one row per order', async () => {
     await exportOrdersToPDF(
@@ -422,7 +423,7 @@ describe('PDF content', () => {
         'hi@shop.test',
         '555-0100',
         'Orders Report',
-        `${new Date(at(2026, 0, 1)).toLocaleDateString()} - ${new Date(at(2026, 0, 31)).toLocaleDateString()}`,
+        `${toDateInput(at(2026, 0, 1))} - ${toDateInput(at(2026, 0, 31))}`,
         'Total Orders: 2',
         'Total Revenue: $32.40',
         'Average Ticket: $16.20',

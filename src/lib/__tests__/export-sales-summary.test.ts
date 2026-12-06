@@ -278,6 +278,18 @@ describe('exporting', () => {
     expect(saved[0].bytes.byteLength).toBeGreaterThan(2000);
   });
 
+  it('prints the Generated line in the store zone: 23:30 in Los Angeles is still that day', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 6, 7, 30) });
+    try {
+      await exportSalesSummaryToPDF({ ...PAYLOAD, timeZone: 'America/Los_Angeles' }, SETTINGS);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const text = new TextDecoder('latin1').decode(saved[0].bytes);
+    expect(text).toContain('Generated: 2026-12-05 23:30 America/Los_Angeles');
+  });
+
   it('renders a PDF for an empty period rather than throwing', async () => {
     // Every optional section is skipped; without the guard the second
     // `autoTable` would read `lastAutoTable` off a document that has none.
