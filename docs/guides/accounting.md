@@ -47,7 +47,7 @@ Reports, exports and the books all count a day the same way: a calendar day in t
 - **Locations can have their own time zone.** A sale counts on the calendar day of its register's location zone; a location with no zone of its own ("Same as store" on the location screen, the default) uses the store zone, and so do sales with no register or location (invoices, online orders, membership payments). Org-wide and filtered reports count each sale on its own local day, so the reports for each location add up to the org-wide total. The 366-day limit counts those local dates.
 - The hourly report reads the register's location zone, falling back to the store zone, and shows the hours of that zone's days. Locations left on the old UTC default now follow the store zone.
 - Changing a location's zone re-counts that location's past days in reports (the screen asks first when the location has sales). The accounting journal and QuickBooks entries stay on the store zone, because the books are one set and posted days must not move; a sale near midnight at a location in another zone can therefore fall on a different day in Reports than in the journal. When every location follows (or matches) the store zone, they agree.
-- "Today" on the dashboard counts the store's current date at every location, each in its own zone.
+- "Today" on the dashboard (and the portfolio card) is each location's own today, summed: the server resolves it (`period=today`), so a location already in tomorrow counts its own new day.
 - "Generated" dates and file names on exports are not yet store days.
 
 ## Not covered yet

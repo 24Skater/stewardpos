@@ -111,6 +111,33 @@ describe('parseRange with location zones', () => {
   });
 });
 
+describe('parseRange period=today', () => {
+  // 2026-12-06T05:30Z: 21:30 on 5 December in Los Angeles, 00:30 on 6 December in New York.
+  const NOW = Date.parse('2026-12-06T05:30:00.000Z');
+  const inRange = (range: Awaited<ReturnType<typeof reports.parseRange>>, iso: string, zone?: string) => {
+    const t = Date.parse(iso);
+    const b = range.zones?.find((z) => z.timezone === zone) ?? range;
+    return t >= b.from && t <= b.to;
+  };
+
+  it("uses each location's own today: New York is already on 6 December, Los Angeles is not", async () => {
+    listLocationTimezones.mockResolvedValue(['America/New_York']);
+
+    const range = await reports.parseRange({ period: 'today' }, NOW);
+
+    expect(inRange(range, '2026-12-06T05:30:00.000Z', 'America/New_York')).toBe(true); // 00:30 Dec 6 in New York
+    expect(inRange(range, '2026-12-06T04:00:00.000Z', 'America/New_York')).toBe(false); // 23:00 Dec 5 in New York
+    expect(inRange(range, '2026-12-06T06:00:00.000Z')).toBe(true); // 22:00 Dec 5 in Los Angeles
+    expect(inRange(range, '2026-12-05T07:59:00.000Z')).toBe(false); // 23:59 Dec 4 in Los Angeles
+  });
+
+  it('is the store day alone when no location has its own zone, and ignores from and to', async () => {
+    const range = await reports.parseRange({ period: 'today', from: '2020-01-01', to: '2020-01-02' }, NOW);
+
+    expect(range).toEqual({ from: Date.parse('2026-12-05T08:00:00.000Z'), to: Date.parse('2026-12-06T07:59:59.999Z') });
+  });
+});
+
 describe('range SQL', () => {
   const range = {
     from: 1000,

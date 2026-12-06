@@ -3,7 +3,7 @@ import { toCents, toDollars } from './pricing';
 import db from './database';
 import { liabilityToDollars } from './giftCards';
 import { MAX_RANGE_DAYS } from './journal';
-import { addDays, dayRangeMs, startOfDayInZone, storeTimezone, storeToday } from './invoices';
+import { addDays, dateInZone, dayRangeMs, startOfDayInZone, storeTimezone, storeToday } from './invoices';
 import { effectiveZone, isKnownZone } from '../adapters/db/timezoneBucketing';
 import { AGING_BUCKETS, type BucketTotals } from '../adapters/db/arAging';
 import type {
@@ -99,15 +99,20 @@ export async function parseInstantParam(
  * The zones to count the range's days in besides the store's: each location zone that differs, with
  * that zone's own bounds for the same calendar days (a bound that was an instant stays that instant).
  */
-async function zoneBounds(from: Bound, to: Bound, storeZone?: string): Promise<NonNullable<ReportRange['zones']>> {
+async function zoneBounds(from: Bound, to: Bound, storeZone?: string, todayIn?: (zone: string) => string): Promise<NonNullable<ReportRange['zones']>> {
   if (!from.date && !to.date) return [];
   const own = effectiveZone(undefined, storeZone);
   const zones = new Set((await db.getAdapter().listLocationTimezones()).filter((z) => isKnownZone(z) && z !== own));
-  return [...zones].sort().map((timezone) => ({
-    timezone,
-    from: from.date ? startOfDayInZone(from.date, timezone) : from.ms,
-    to: to.date ? startOfDayInZone(addDays(to.date, 1), timezone) - 1 : to.ms,
-  }));
+  return [...zones].sort().map((timezone) => {
+    const own = todayIn?.(timezone);
+    const fromDate = own ?? from.date;
+    const toDate = own ?? to.date;
+    return {
+      timezone,
+      from: fromDate ? startOfDayInZone(fromDate, timezone) : from.ms,
+      to: toDate ? startOfDayInZone(addDays(toDate, 1), timezone) - 1 : to.ms,
+    };
+  });
 }
 
 /**
@@ -119,10 +124,13 @@ async function zoneBounds(from: Bound, to: Bound, storeZone?: string): Promise<N
  * zone's bounds so each sale counts on its own location's day (`ReportRange.zones`).
  */
 export async function parseRange(
-  query: { from?: string; to?: string },
+  query: { from?: string; to?: string; period?: 'today' },
   now: number = Date.now()
 ): Promise<ReportRange> {
   const timeZone = await storeTimezone();
+  // `period=today`: the store's today for the store bounds, and each location zone's own today for its bounds.
+  const isToday = query.period === 'today';
+  if (isToday) query = { from: dateInZone(now, timeZone), to: dateInZone(now, timeZone) };
   const toB: Bound = query.to === undefined ? { ms: now } : parseBoundValue(query.to, 'to', true, timeZone);
   const fromB: Bound =
     query.from === undefined
@@ -143,7 +151,7 @@ export async function parseRange(
     throw new ValidationError(`A report covers at most ${MAX_RANGE_DAYS} days`);
   }
 
-  const zones = await zoneBounds(fromB, toB, timeZone);
+  const zones = await zoneBounds(fromB, toB, timeZone, isToday ? (zone) => dateInZone(now, zone) : undefined);
   return zones.length ? { from, to, zones } : { from, to };
 }
 

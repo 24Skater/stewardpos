@@ -30,6 +30,8 @@ import type { RegisterStatus, RegisterType } from './registers';
 export interface ReportRangeQuery {
   from?: string;
   to?: string;
+  /** `today`: the server counts today at each location in its own zone; `from` and `to` are then ignored. */
+  period?: 'today';
   registerIds?: string[];
   locationIds?: string[];
   cashierUserIds?: string[];
