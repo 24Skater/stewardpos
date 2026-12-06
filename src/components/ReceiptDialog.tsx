@@ -7,7 +7,9 @@ import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
 import { adminApi, receiptsApi } from '@/lib/api';
 import type { OrderItemModifier } from '@/lib/api';
-import { Mail, Printer } from "lucide-react";
+import { Mail, MessageSquare, Printer } from "lucide-react";
+import PhoneInput from '@/components/PhoneInput';
+import { phoneDigits } from '@/lib/phone';
 import Barcode from '@/components/Barcode';
 import { printReceipt } from '@/lib/print-receipt';
 
@@ -25,6 +27,14 @@ interface ReceiptSettings {
   receiptFooterText?: string;
   receiptShowLogo?: boolean;
   receiptShowBarcode?: boolean;
+  /** `providers.sms` is a provider name or `{ provider }`; absent or 'off' means texting is not set up. */
+  providers?: { sms?: string | { provider?: string } };
+}
+
+function smsIsSetUp(settings: ReceiptSettings): boolean {
+  const entry = settings.providers?.sms;
+  const provider = typeof entry === 'string' ? entry : entry?.provider;
+  return Boolean(provider) && provider !== 'off';
 }
 
 interface CartItem {
@@ -52,6 +62,8 @@ interface ReceiptDialogProps {
   paymentReferences?: Array<{ name: string; reference: string }>;
   authCode?: string;
   items?: CartItem[];
+  /** The sale's customer phone, to prefill the Text box. */
+  customerPhone?: string;
 }
 
 export default function ReceiptDialog({
@@ -66,13 +78,21 @@ export default function ReceiptDialog({
   paymentMethod = 'cash',
   paymentReferences = [],
   authCode,
-  items = []
+  items = [],
+  customerPhone = ""
 }: ReceiptDialogProps) {
   const [email, setEmail] = useState("");
   const [sending, setSending] = useState(false);
+  const [phone, setPhone] = useState(phoneDigits(customerPhone));
+  const [texting, setTexting] = useState(false);
   const [settings, setSettings] = useState<ReceiptSettings>({});
   const { toast } = useToast();
   const receiptRef = useRef<HTMLDivElement>(null);
+
+  // A new sale gets its own customer's number, not the last one typed.
+  useEffect(() => {
+    setPhone(phoneDigits(customerPhone));
+  }, [orderId, customerPhone]);
 
   useEffect(() => {
     if (open) {
@@ -112,6 +132,26 @@ export default function ReceiptDialog({
       });
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleText = async () => {
+    setTexting(true);
+    try {
+      const { status, detail } = await receiptsApi.text(orderId, phone);
+      if (status === 'sent') {
+        toast({ title: "Text sent" });
+      } else {
+        toast({ title: status === 'suppressed' ? "Not sent" : "Text failed", description: detail, variant: "destructive" });
+      }
+    } catch (error) {
+      toast({
+        title: "Text failed",
+        description: error instanceof Error ? error.message : "The receipt could not be texted",
+        variant: "destructive",
+      });
+    } finally {
+      setTexting(false);
     }
   };
 
@@ -298,6 +338,23 @@ export default function ReceiptDialog({
               </Button>
             </div>
           </div>
+          {smsIsSetUp(settings) && (
+            <div className="space-y-2">
+              <Label htmlFor="receipt-phone" className="text-foreground">Text Receipt</Label>
+              <div className="flex gap-2">
+                <PhoneInput
+                  id="receipt-phone"
+                  value={phone}
+                  onChange={setPhone}
+                  className="bg-background border-border flex-1"
+                />
+                <Button onClick={handleText} disabled={texting || phone.length !== 10} className="bg-primary text-primary-foreground">
+                  <MessageSquare className="w-4 h-4 mr-2" />
+                  Text receipt
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
         <DialogFooter className="flex gap-2">

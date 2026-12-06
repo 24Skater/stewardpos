@@ -11,9 +11,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 
 const getSettings = vi.fn();
 const resend = vi.fn();
+const textReceipt = vi.fn();
 vi.mock('@/lib/api', () => ({
   adminApi: { settings: { get: () => getSettings() } },
-  receiptsApi: { resend: (id: string, email: string) => resend(id, email) },
+  receiptsApi: {
+    resend: (id: string, email: string) => resend(id, email),
+    text: (id: string, phone: string) => textReceipt(id, phone),
+  },
 }));
 
 const printReceipt = vi.fn();
@@ -55,6 +59,7 @@ function renderReceipt(props: Props = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   resend.mockReset();
+  textReceipt.mockReset();
   getSettings.mockResolvedValue({});
 });
 
@@ -182,6 +187,77 @@ describe('ReceiptDialog store details', () => {
     render(<ReceiptDialog open={false} onClose={vi.fn()} orderId="o1" total={0} />);
 
     expect(getSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReceiptDialog text receipt', () => {
+  const smsOn = { providers: { sms: { provider: 'twilio' } } };
+  const textButton = (dialog: HTMLElement) => within(dialog).findByRole('button', { name: /text receipt/i });
+
+
+  it('is hidden when SMS is off or unset', async () => {
+    getSettings.mockResolvedValue({ storeName: 'Shop', providers: { sms: { provider: 'off' } } });
+    const { dialog } = renderReceipt();
+    await within(dialog).findByText('Shop');
+    expect(within(dialog).queryByRole('button', { name: /text receipt/i })).not.toBeInTheDocument();
+  });
+
+  it('shows once SMS is set up, prefilled with the customer phone', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    const { dialog } = renderReceipt({ customerPhone: '5551234567' });
+    expect(await textButton(dialog)).toBeEnabled();
+    expect(within(dialog).getByLabelText('Text Receipt')).toHaveValue('(555) 123-4567');
+  });
+
+  it('needs a full number before it can be sent', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    const { dialog } = renderReceipt();
+    expect(await textButton(dialog)).toBeDisabled();
+  });
+
+  it('toasts "Text sent" on success', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    textReceipt.mockResolvedValue({ status: 'sent', detail: 'ok' });
+    const { dialog } = renderReceipt({ customerPhone: '5551234567' });
+    fireEvent.click(await textButton(dialog));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'Text sent' })));
+    expect(textReceipt).toHaveBeenCalledWith('abcdef1234567890', '5551234567');
+  });
+
+  it('shows the detail when suppressed or failed', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    const { dialog } = renderReceipt({ customerPhone: '5551234567' });
+    const button = await textButton(dialog);
+
+    textReceipt.mockResolvedValueOnce({ status: 'suppressed', detail: 'This number opted out of texts' });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ description: 'This number opted out of texts' }))
+    );
+
+    textReceipt.mockResolvedValueOnce({ status: 'failed', detail: 'Twilio: bad number (error 21211)' });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith(expect.objectContaining({ description: 'Twilio: bad number (error 21211)' }))
+    );
+  });
+
+  it('shows the server refusal for a large donation', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    textReceipt.mockImplementation(() => new Promise((_, reject) => setTimeout(() => reject(new Error('Send this receipt by email: donations of $250 or more need a full acknowledgment')), 0)));
+    const { dialog } = renderReceipt({ customerPhone: '5551234567' });
+    fireEvent.click(await textButton(dialog));
+    await waitFor(() => expect(toastSpy).toHaveBeenCalled());
+    expect(toastSpy.mock.calls[0][0].description).toContain('Send this receipt by email');
+  });
+
+  it('disables the button while sending', async () => {
+    getSettings.mockResolvedValue(smsOn);
+    textReceipt.mockReturnValue(new Promise(() => {}));
+    const { dialog } = renderReceipt({ customerPhone: '5551234567' });
+    const button = await textButton(dialog);
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
   });
 });
 

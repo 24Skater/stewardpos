@@ -43,6 +43,9 @@ export const receiptsApi = {
     apiClient.post<{ sentTo: string; status: 'sent' | 'logged'; receiptContent: unknown }>(`/api/receipts/${id}/resend`, {
       email,
     }),
+  /** Texts a short receipt. `suppressed` and `failed` are outcomes, not errors; a refusal (such as a large donation) throws. */
+  text: (id: string, phone: string) =>
+    apiClient.post<{ status: 'sent' | 'suppressed' | 'failed'; detail: string }>(`/api/receipts/${id}/text`, { phone }),
   history: (id: string) => apiClient.get<ReceiptEmailLog[]>(`/api/receipts/${id}/history`),
   /** Returns the order pre-shaped as returnable line items. */
   startReturn: (id: string) => apiClient.post<unknown>(`/api/receipts/${id}/start-return`),

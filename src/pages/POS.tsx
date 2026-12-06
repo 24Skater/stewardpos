@@ -338,6 +338,7 @@ export default function POS() {
   const [lastOrderPaymentMethod, setLastOrderPaymentMethod] = useState("");
   const [lastOrderReferences, setLastOrderReferences] = useState<Array<{ name: string; reference: string }>>([]);
   const [lastOrderItems, setLastOrderItems] = useState<CartItem[]>([]);
+  const [lastOrderPhone, setLastOrderPhone] = useState("");
   const barcodeRef = useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -1182,6 +1183,7 @@ export default function POS() {
       setLastOrderPaymentMethod(customTender?.name ?? selectedPaymentMethod);
       setLastOrderReferences(customReferences(response));
       setLastOrderItems(receiptLinesFrom(response));
+      setLastOrderPhone(response.customerPhone ?? "");
       setLastOrderAuthCode(undefined);
       finishGiftCards(response.giftCardsIssued);
       setCart([]);
@@ -1430,6 +1432,7 @@ export default function POS() {
       setLastOrderDiscount(response.discountTotal);
       setLastOrderPaymentMethod('Card');
       setLastOrderItems(receiptLinesFrom(response));
+      setLastOrderPhone(response.customerPhone ?? "");
       setLastOrderAuthCode(authCode);
       finishGiftCards(response.giftCardsIssued);
       setCart([]);
@@ -1894,6 +1897,7 @@ export default function POS() {
         discount={lastOrderDiscount}
         paymentMethod={lastOrderPaymentMethod}
         paymentReferences={lastOrderReferences}
+        customerPhone={lastOrderPhone}
         authCode={lastOrderAuthCode}
         items={lastOrderItems.map(item => ({
           id: item.productId,
