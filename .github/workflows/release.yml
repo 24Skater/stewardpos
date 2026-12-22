@@ -10,7 +10,8 @@
 # Then, on the server:
 #   IMAGE_TAG=1.0.0 docker compose -f docker-compose.prod.yml up -d
 #
-# Nothing here fires on a branch push. Publishing is a deliberate act.
+# Nothing here fires on a branch push. Publishing is a deliberate act. A tag is
+# refused unless its commit is on main.
 
 name: Release
 
@@ -62,6 +63,18 @@ jobs:
       JWT_SECRET: test-secret-min-32-characters-long-for-ci
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Full history, so origin/main exists for the ancestor check below.
+          fetch-depth: 0
+
+      - name: The tagged commit is on main
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Commit $SHA is not on main. Tag a commit that has been merged."
+            exit 1
+          fi
 
       - uses: actions/setup-node@v6
         with:
@@ -179,19 +192,28 @@ jobs:
       - name: Create a draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
+          # Docker refuses upper case in an image name.
+          IMAGE="ghcr.io/${REPOSITORY,,}"
+
+          # A candidate (v1.0.0-rc.1) must not be presented as the latest release.
+          PRERELEASE=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then PRERELEASE=(--prerelease); fi
+
           # A draft, not a publish: the notes are worth a human read before they
           # are the first thing anyone sees.
           gh release create "$GITHUB_REF_NAME" \
             --draft \
+            "${PRERELEASE[@]}" \
             --title "$GITHUB_REF_NAME" \
             --notes "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${GITHUB_REF_NAME}/CHANGELOG.md).
 
           ## Container images
 
           \`\`\`
-          ghcr.io/${{ github.repository }}-backend:${GITHUB_REF_NAME#v}
-          ghcr.io/${{ github.repository }}-frontend:${GITHUB_REF_NAME#v}
+          ${IMAGE}-backend:${GITHUB_REF_NAME#v}
+          ${IMAGE}-frontend:${GITHUB_REF_NAME#v}
           \`\`\`
 
           Run them with:

@@ -174,7 +174,8 @@ and `up -d` again. Images are published to
 `ghcr.io/24skater/stewardpos-{backend,frontend}` when a version tag is pushed.
 
 Note that a release candidate is **not** tagged `latest`. An install that has not
-pinned a version will not be pulled onto one by accident.
+pinned a version will not be pulled onto one by accident. Its GitHub release is
+marked as a pre-release.
 
 Read `CHANGELOG.md` before a major version. Anything that needs an operator
 decision — a setting that changes meaning, a manual step — is called out there.
