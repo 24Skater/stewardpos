@@ -23,7 +23,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io
@@ -129,6 +128,10 @@ jobs:
     name: Build and push images
     needs: verify
     runs-on: ubuntu-latest
+    # packages: write is granted to this job only, the one that pushes.
+    permissions:
+      contents: read
+      packages: write
     strategy:
       matrix:
         include:
