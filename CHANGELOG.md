@@ -142,6 +142,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Hosted installs: a console that hangs, or stops partway through an answer, no longer holds up every request. Each attempt is cut off after 5 seconds and the console is not asked again for 30 seconds.
 - Resetting the demo database now also removes paired customer displays and their stored sales and closes open display streams.
 - Saving Settings no longer drops config keys the screen does not edit (tip presets, gift card presets, open-price bounds and the like).
 - **Archiving or permanently deleting a customer no longer fails when they have a loyalty account, returns, store credit or discount usage.** Those rows pointed at the customer and blocked the delete. Archiving now keeps returns, store credit and discount usage as unlinked ledger rows, like orders, and removes the loyalty account; permanent delete removes the loyalty account and discount usage too.

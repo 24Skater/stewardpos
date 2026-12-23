@@ -47,6 +47,8 @@ const REFUSAL_STATUSES = new Set([401, 403, 404]);
 /** Stand-in for a billing period when the console sent no paid-through date. */
 const BILLING_MONTH_MS = 30 * DAY_MS;
 const DEFAULT_TIMEOUT_MS = 5_000;
+/** How long after a failed refresh before the console is asked again. */
+const FAILURE_BACKOFF_MS = 30_000;
 
 /** The console answered, and the answer was no (401, 403, 404) or could not be trusted (bad token). Not an outage. */
 class ConsoleRefusedError extends Error {}
@@ -93,6 +95,7 @@ export class PlatformClient {
   private readonly consoleUrl: string;
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inFlight = new Map<string, Promise<EntryResult>>();
+  private readonly failures = new Map<string, { at: number; error: unknown }>();
   private jwks: JSONWebKeySet | null = null;
   private jwksFetchedAt = 0;
   private readonly doFetch: typeof globalThis.fetch;
@@ -154,6 +157,10 @@ export class PlatformClient {
     const cached = this.cache.get(orgId);
     if (cached && this.now() - cached.fetchedAt < this.refreshIntervalMs) return { entry: cached, outcome: 'fresh' };
 
+    // A console that just failed is not asked again straight away, or every request would sit out the timeout.
+    const failure = this.failures.get(orgId);
+    if (failure && this.now() - failure.at < FAILURE_BACKOFF_MS) return this.fallback(orgId, cached, failure.error);
+
     const existing = this.inFlight.get(orgId);
     if (existing) return existing;
     const request = this.refresh(orgId, cached).finally(() => this.inFlight.delete(orgId));
@@ -165,17 +172,23 @@ export class PlatformClient {
     try {
       const entry = await this.fetchAndVerify(orgId);
       this.cache.set(orgId, entry);
+      this.failures.delete(orgId);
       return { entry, outcome: 'fresh' };
     } catch (error) {
-      if (!cached) throw new PlatformUnavailableError(orgId, error);
-      if (error instanceof ConsoleRefusedError) {
-        // A definite answer is not an outage: no grace, the last state is kept as it was.
+      this.failures.set(orgId, { at: this.now(), error });
+      if (cached && error instanceof ConsoleRefusedError) {
         this.onError(`The console refused the entitlement request (${error.message}); keeping the last synced state without any outage grace.`, error);
-        return { entry: cached, outcome: 'refused' };
+      } else if (cached) {
+        this.onWarning('Serving the last synced entitlement; the console is unreachable.', error);
       }
-      this.onWarning('Serving the last synced entitlement; the console is unreachable.', error);
-      return { entry: cached, outcome: 'offline' };
+      return this.fallback(orgId, cached, error);
     }
+  }
+
+  /** The answer when the console cannot give one. A definite answer is not an outage: no grace for it. */
+  private fallback(orgId: string, cached: CacheEntry | undefined, error: unknown): EntryResult {
+    if (!cached) throw new PlatformUnavailableError(orgId, error);
+    return { entry: cached, outcome: error instanceof ConsoleRefusedError ? 'refused' : 'offline' };
   }
 
   private async fetchAndVerify(orgId: string): Promise<CacheEntry> {
@@ -189,15 +202,14 @@ export class PlatformClient {
     }
 
     try {
-      return await this.verifyToken(orgId, response);
+      return await this.verifyToken(orgId, response.body as { token: string });
     } catch (error) {
       if (!isTokenError(error)) throw error;
       throw new ConsoleRefusedError(`token not accepted: ${error.message}`);
     }
   }
 
-  private async verifyToken(orgId: string, response: Response): Promise<CacheEntry> {
-    const body = (await response.json()) as { token: string };
+  private async verifyToken(orgId: string, body: { token: string }): Promise<CacheEntry> {
     let kid: string | undefined;
     try {
       kid = decodeProtectedHeader(body.token).kid;
@@ -225,21 +237,27 @@ export class PlatformClient {
 
   private async getJwks(force: boolean): Promise<JSONWebKeySet> {
     if (!force && this.jwks && this.now() - this.jwksFetchedAt < DEFAULT_JWKS_CACHE_MS) return this.jwks;
-    const response = await this.request(`${this.consoleUrl}/.well-known/jwks.json`, {});
-    if (!response.ok) {
-      if (this.jwks) return this.jwks;
-      throw new Error(`JWKS request failed with ${response.status}.`);
+    try {
+      const response = await this.request(`${this.consoleUrl}/.well-known/jwks.json`, {});
+      if (!response.ok) throw new Error(`JWKS request failed with ${response.status}.`);
+      this.jwks = response.body as JSONWebKeySet;
+    } catch (error) {
+      // Keys already held cannot verify a new kid: that is an outage, not a token to refuse.
+      if (this.jwks && !force) return this.jwks;
+      throw error;
     }
-    this.jwks = (await response.json()) as JSONWebKeySet;
     this.jwksFetchedAt = this.now();
     return this.jwks;
   }
 
-  private async request(url: string, init: RequestInit): Promise<Response> {
+  private async request(url: string, init: RequestInit): Promise<{ ok: boolean; status: number; body?: unknown }> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
     try {
-      return await this.doFetch(url, { ...init, signal: controller.signal });
+      const response = await this.doFetch(url, { ...init, signal: controller.signal });
+      // Read here, so a body that stalls is cut off by the same timer.
+      const body: unknown = response.ok ? await response.json() : undefined;
+      return { ok: response.ok, status: response.status, body };
     } finally {
       clearTimeout(timer);
     }
