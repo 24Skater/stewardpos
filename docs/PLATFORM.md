@@ -58,7 +58,7 @@ org. All answer 401, so a caller learns nothing about which org an account is in
 
 Checked on every credential that names an org: sessions, API keys, register tokens, display tokens (the
 stream included, which closes on its next keepalive once the subscription is revoked) and pairing (checked before the code is spent). Keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
-and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open, following the last successful sync (T-58).** Only a network error, a timeout or a 5xx counts as an outage; what happens then depends on what the console last synced:
+and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open, following the last successful sync (T-58).** Only a network error, a timeout or a 5xx counts as an outage. A failed fetch of the console's signing keys counts too, whatever its status, as does a 200 with no keys in it; keys already held are still used where they can be. What happens in an outage depends on what the console last synced:
 
 | Last synced state | Console unreachable |
 |---|---|
@@ -67,7 +67,7 @@ and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subsc
 | GRACE, no `expiresAt` | As synced |
 | READ_ONLY, REVOKED | As synced. Never REVOKED by an outage |
 
-A successful sync always wins: REVOKED or READ_ONLY from the console applies at once. A definite answer from the console (401, 403, 404, or a token that does not verify or names another org) is not an outage: no grace is applied, requests keep the last cached state as it was, jobs skip the org, and an error naming the status is logged. Jobs using `forEachOrg(..., { requires: 'active' })` follow the same rule (this replaces T-57's 15-minute cut-off). If the console has never been reachable for an org (nothing cached), requests are allowed rather than refused and jobs skip it, the same as steward-display. The cache is in memory, so a restart during an outage forgets the last sync. A church is never locked out of its till by a billing outage. Standalone installs are unchanged. Needs `PLATFORM_CONSOLE_URL` and `PLATFORM_SERVICE_TOKEN`. The token is verified with the configured
+After a failed or refused request the console is not asked again about that org for 30 seconds, so a console that hangs does not delay every request. A successful sync always wins: REVOKED or READ_ONLY from the console applies at once. A definite answer from the console (401, 403, 404, or a token that does not verify or names another org) is not an outage: no grace is applied, requests keep the last cached state as it was, jobs skip the org, and an error naming the status is logged. Jobs using `forEachOrg(..., { requires: 'active' })` follow the same rule (this replaces T-57's 15-minute cut-off). If the console has never been reachable for an org (nothing cached), requests are allowed rather than refused and jobs skip it, the same as steward-display. The cache is in memory, so a restart during an outage forgets the last sync. A church is never locked out of its till by a billing outage. Standalone installs are unchanged. Needs `PLATFORM_CONSOLE_URL` and `PLATFORM_SERVICE_TOKEN`. The token is verified with the configured
 console URL as its issuer, and must name the org that was asked about.
 
 ### Open console item: paid_through
