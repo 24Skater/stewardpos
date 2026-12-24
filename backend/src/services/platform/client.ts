@@ -240,7 +240,9 @@ export class PlatformClient {
     try {
       const response = await this.request(`${this.consoleUrl}/.well-known/jwks.json`, {});
       if (!response.ok) throw new Error(`JWKS request failed with ${response.status}.`);
-      this.jwks = response.body as JSONWebKeySet;
+      const body = response.body as JSONWebKeySet | undefined;
+      if (!Array.isArray(body?.keys)) throw new Error('JWKS response has no keys array.');
+      this.jwks = body;
     } catch (error) {
       // Keys already held cannot verify a new kid: that is an outage, not a token to refuse.
       if (this.jwks && !force) return this.jwks;
@@ -260,6 +262,8 @@ export class PlatformClient {
       return { ok: response.ok, status: response.status, body };
     } finally {
       clearTimeout(timer);
+      // An error answer is never read, and would keep its socket open.
+      controller.abort();
     }
   }
 }

@@ -58,7 +58,7 @@ org. All answer 401, so a caller learns nothing about which org an account is in
 
 Checked on every credential that names an org: sessions, API keys, register tokens, display tokens (the
 stream included, which closes on its next keepalive once the subscription is revoked) and pairing (checked before the code is spent). Keyed by product `pos`. ACTIVE and GRACE: full access. READ_ONLY: reads
-and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open, following the last successful sync (T-58).** Only a network error, a timeout or a 5xx counts as an outage; what happens then depends on what the console last synced:
+and sign-out only, writes 403 (`SUBSCRIPTION_READ_ONLY`). REVOKED or never subscribed: 403. Signing out and refreshing a session are exempt from READ_ONLY. **A console outage fails open, following the last successful sync (T-58).** Only a network error, a timeout or a 5xx counts as an outage. A failed fetch of the console's signing keys counts too, whatever its status, as does a 200 with no keys in it; keys already held are still used where they can be. What happens in an outage depends on what the console last synced:
 
 | Last synced state | Console unreachable |
 |---|---|
