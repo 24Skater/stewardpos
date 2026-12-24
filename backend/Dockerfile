@@ -1,5 +1,5 @@
 # Stage 1: Dependencies
-FROM node:20-alpine AS deps
+FROM node:24.24.0-alpine AS deps
 
 WORKDIR /app
 
@@ -14,7 +14,7 @@ RUN apk add --no-cache --virtual .native-build python3 make g++ && \
     apk del .native-build
 
 # Stage 2: Builder
-FROM node:20-alpine AS builder
+FROM node:24.24.0-alpine AS builder
 
 WORKDIR /app
 
@@ -28,7 +28,7 @@ COPY . .
 RUN npm run build
 
 # Stage 3: Production
-FROM node:20-alpine AS runner
+FROM node:24.24.0-alpine AS runner
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && \

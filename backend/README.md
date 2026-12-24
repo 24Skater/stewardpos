@@ -12,7 +12,7 @@ Production-ready backend API for StewardPOS with PostgreSQL and SQLite support.
 
 ### Prerequisites
 
-- Node.js 18+ and npm
+- Node.js 20+ and npm
 - PostgreSQL 14+ (optional, SQLite works out of the box)
 
 ### Installation (5 minutes)

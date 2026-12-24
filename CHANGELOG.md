@@ -11,6 +11,7 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Node 24 is now the version the Docker images, CI and releases use, and the minimum is Node 20 (Node 18 no longer worked with the libraries the backend ships). Docker installs: rebuild the images. Installs without Docker: run `npm ci` in `backend/` again after upgrading, because the SQLite library is native code. Existing SQLite database files open as they are. No migration.
 - SMS is now opt-out for the app's informational texts (pickup ready, membership reminder, test): a number is texted unless it is recorded as opted out. The customer form box is now "Don't send this customer text messages" and is only saved when changed (API field `smsOptedOut` replaces `smsConsent`). Migrations 079 Postgres and 076 SQLite clear the opt-outs the old form made by saving with the box unticked (`sms_consent` rows with source `customer_form`); STOP replies (`twilio_stop`) are kept. A reply of NO now opts a number out like STOP, and every text gets " Reply STOP to opt out." appended unless it already says STOP.
 
 ### Added

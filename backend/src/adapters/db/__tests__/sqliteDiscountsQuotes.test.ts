@@ -253,4 +253,16 @@ describeSqlite('quotes on SQLite', () => {
     expect(updated).toMatchObject({ status: 'sent', notes: 'n' });
     expect(updated!.items).toEqual([expect.objectContaining({ description: 'Revised', lineTotal: 20 })]);
   });
+
+  it('leaves the quote as it was when a line fails halfway through an update', async () => {
+    const created = await quoteFor();
+    const before = await h.adapter.getQuoteById(String(created.id));
+    const good = { description: 'Kept', quantity: 1, unitPrice: 5, lineTotal: 5 };
+
+    await expect(
+      h.adapter.updateQuote(String(created.id), { status: 'sent', items: [good, { ...good, description: null }] })
+    ).rejects.toThrow('Failed to update quote');
+
+    expect(await h.adapter.getQuoteById(String(created.id))).toEqual(before);
+  });
 });

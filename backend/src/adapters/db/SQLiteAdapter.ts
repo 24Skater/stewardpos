@@ -5058,7 +5058,7 @@ export class SQLiteAdapter {
         .get(id) as any;
 
       if (!existing) {
-        return null;
+        return false;
       }
 
       this.db
@@ -5096,11 +5096,12 @@ export class SQLiteAdapter {
         }
       }
 
-      return this.getQuoteById(id);
+      return true;
     });
 
     try {
-      return transaction()();
+      // Read back after the commit: better-sqlite3 refuses a transaction that returns a promise.
+      return transaction()() ? this.getQuoteById(id) : null;
     } catch (error) {
       logger.error('Error updating quote:', error);
       throw new DatabaseError('Failed to update quote');

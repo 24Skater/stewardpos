@@ -159,7 +159,7 @@ See [docs/guides/demo.md](docs/guides/demo.md).
 
 <br>
 
-**Requires** Node.js 18+, PostgreSQL 14+, pnpm.
+**Requires** Node.js 20+ (Node 24 recommended; the Docker images use 24), PostgreSQL 14+, pnpm.
 
 ```bash
 # API — http://localhost:3002

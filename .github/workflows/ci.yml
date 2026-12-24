@@ -39,7 +39,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
 
@@ -98,7 +98,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
@@ -249,7 +249,7 @@ jobs:
       - uses: actions/setup-node@v6
         if: steps.deps.outputs.changed == 'true'
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'pnpm'
       - name: Install frontend
         if: steps.deps.outputs.changed == 'true'
@@ -286,7 +286,7 @@ jobs:
           version: 9
       - uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install chromium --with-deps
