@@ -1,5 +1,5 @@
 # Multi-stage build for production
-FROM node:24.24.0-alpine AS builder
+FROM node:26.15.1-alpine AS builder
 
 # Install pnpm (v9 matches pnpm-lock.yaml lockfileVersion 9.0)
 RUN npm install -g pnpm@9
